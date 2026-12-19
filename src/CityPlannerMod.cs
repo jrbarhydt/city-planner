@@ -14,6 +14,7 @@ public sealed class CityPlannerMod : Mod
     private NetChannel? _channel;
     private MaterialCatalog? _catalog;
     private BaseScanner? _scanner;
+    private RoadPlanner? _planner;
     private PlannerMode? _mode;
     private ModConfig<PlannerServerConfig>? _serverConfig;
     private ModConfig<PlannerClientConfig>? _clientConfig;
@@ -22,6 +23,8 @@ public sealed class CityPlannerMod : Mod
     private readonly Dictionary<EntityId, PlannerState> _told = [];
     private readonly HashSet<EntityId> _catalogSent = [];
     private readonly HashSet<EntityId> _scanning = [];
+    private readonly HashSet<EntityId> _previewing = [];
+    private readonly Dictionary<EntityId, RoadPreviewRequest> _queuedPreview = [];
 
     private static bool RunsWorld => !(Client.Available && Client.IsRemote) && World.Available;
 
@@ -31,19 +34,22 @@ public sealed class CityPlannerMod : Mod
         _catalog = new MaterialCatalog(Log);
         _scanner = new BaseScanner(_catalog, Context.Scheduler, Log);
         _serverConfig = Config.Register<PlannerServerConfig>(ConfigKind.Server);
+        _planner = new RoadPlanner(_catalog, () => _serverConfig.Value, Context.Scheduler, Log);
 
         if (Ui.Available)
         {
             _clientConfig = Config.Register<PlannerClientConfig>(ConfigKind.Client);
-            _mode = new PlannerMode(Log, _clientConfig, SendToServer, Context.Scheduler.Post);
+            _mode = new PlannerMode(Log, _clientConfig, SendToServer, SendToServer, Context.Scheduler.Post);
         }
 
         // Register in the same order on both sides; raise the version whenever a message changes.
-        _channel = Network.Channel(ChannelName, "1", maxMessageBytes: 512 * 1024)
+        _channel = Network.Channel(ChannelName, "2", maxMessageBytes: 512 * 1024)
             .Register<PlannerState>((m, _) => _mode?.OnState(m), NetDirection.ToClient)
             .Register<MaterialList>((m, _) => _mode?.OnMaterials(m), NetDirection.ToClient)
             .Register<MapRequest>((m, ctx) => Context.Scheduler.Post(() => _ = HandleMapRequest(ctx.Player, m)), NetDirection.ToServer)
             .Register<MapSnapshot>((m, _) => _mode?.OnMapSnapshot(m), NetDirection.ToClient)
+            .Register<RoadPreviewRequest>((m, ctx) => Context.Scheduler.Post(() => _ = HandleRoadPreviewRequest(ctx.Player, m)), NetDirection.ToServer)
+            .Register<RoadPreviewResult>((m, _) => _mode?.OnRoadPreview(m), NetDirection.ToClient)
             .Register<Notice>((m, _) => _mode?.OnNotice(m), NetDirection.ToClient);
 
         Commands.Register("cityplanner", ctx =>
@@ -79,6 +85,8 @@ public sealed class CityPlannerMod : Mod
         _told.Remove(e.Player.Entity);
         _catalogSent.Remove(e.Player.Entity);
         _scanning.Remove(e.Player.Entity);
+        _previewing.Remove(e.Player.Entity);
+        _queuedPreview.Remove(e.Player.Entity);
     }
 
     // ---- Server tick ----
@@ -124,6 +132,41 @@ public sealed class CityPlannerMod : Mod
         finally
         {
             _scanning.Remove(playerId);
+        }
+    }
+
+    private async Task HandleRoadPreviewRequest(EntityId playerId, RoadPreviewRequest request)
+    {
+        // Coalesce rapid preview requests per player so only the latest plan runs.
+        if (!_previewing.Add(playerId))
+        {
+            _queuedPreview[playerId] = request;
+            return;
+        }
+        try
+        {
+            var current = request;
+            while (true)
+            {
+                if (Players.Find(playerId) is not { } player) return;
+                var result = await _planner!.PreviewAsync(player, current);
+                _channel!.SendTo(playerId, result);
+
+                if (_queuedPreview.Remove(playerId, out var next))
+                    current = next;
+                else
+                    break;
+            }
+        }
+        catch (Exception e)
+        {
+            Log.Warn($"road preview failed for player {playerId.Value}: {e}");
+            _channel!.SendTo(playerId, new RoadPreviewResult(request.Seq, false, "Road preview failed. See kiln.log.", false, request.MaterialId, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0f, 0f));
+        }
+        finally
+        {
+            _previewing.Remove(playerId);
+            _queuedPreview.Remove(playerId);
         }
     }
 

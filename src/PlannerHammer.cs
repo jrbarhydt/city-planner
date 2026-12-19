@@ -11,6 +11,7 @@ internal static class PlannerHammer
     public const string HammerItem = "Tool_Quickbuilder_Hammer";
     public const string ItemName = "CityPlanner_PlannerHammer";
     public const string RecipeName = "CityPlanner_PlannerHammer_Recipe";
+    public const string IconPath = "assets/planner-hammer.png";
 
     // Fixed forever: saves keep the ids.
     private static readonly Guid ItemGuid = Guid.Parse("8d3f6c41-9b2a-4e87-a154-3f62c8d04e72");
@@ -37,6 +38,7 @@ internal static class PlannerHammer
                 Guid = ItemGuid,
                 Name = ItemName,
                 BaseOn = HammerItem,
+                Icon = IconPath,
                 DisplayName = DisplayName,
                 Description = Description,
                 Texts = new Dictionary<string, ItemTexts>

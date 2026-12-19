@@ -4,14 +4,20 @@ namespace CityPlanner;
 
 /// <summary>
 /// Client half of City Planner: tracks the held item, claims Tab / LT while the Planner Hammer is held, captures
-/// mouse wheel zoom while the menu is open, and manages the topographic map texture and snapshots.
+/// mouse wheel zoom and WASD panning while the menu is open, and manages topographic map textures and road plans.
 /// </summary>
 internal sealed partial class PlannerMode(
     Logger log,
     ModConfig<PlannerClientConfig> config,
     Action<MapRequest> requestMap,
+    Action<RoadPreviewRequest> requestPreview,
     Action<Action> onTick) : IDisposable
 {
+    private const int PanBitW = 1 << 0;
+    private const int PanBitS = 1 << 1;
+    private const int PanBitA = 1 << 2;
+    private const int PanBitD = 1 << 3;
+
     private volatile PlannerState? _state;
     private volatile IReadOnlyList<RoadMaterial>? _materials;
     private volatile DecodedMap? _map;
@@ -19,18 +25,27 @@ internal sealed partial class PlannerMode(
     private volatile bool _scanning;
     private volatile bool _configDirty;
 
-    // Written on the main thread when a new PNG is ready, picked up and uploaded on the render thread.
+    // Cached base topographic RGBA pixels for the current (map, contours) so road footprint updates composite fast.
+    private byte[]? _basePixels;
     private volatile byte[]? _pendingPng;
-    private bool _pendingContours;
     private UiImage? _mapImage;
-    private int _renderedSeq;
     private bool _renderedContours;
 
+    // Road plan state (mutated on the render thread inside DrawMenu / cleared on fresh map if base changed).
+    private readonly List<List<RoadPoint>> _chains = [];
+    private List<RoadPoint>? _activeChain;
+    private RoadGeometry.Footprint _footprint;
+    private volatile RoadPreviewResult? _preview;
+    private volatile bool _previewLoading;
+    private int _previewSeq;
+    private long _previewDueMs;
+
     private KeyBinding? _openKey;
-    private KeyListener? _wheelListener;
+    private KeyListener? _inputListener;
     private UiScreen? _menu;
     private long _openedAt;
     private int _wheelNotches;
+    private int _panKeys;
     private int _mapSeq;
 
     // Diagnostics so we only log transitions.
@@ -53,8 +68,26 @@ internal sealed partial class PlannerMode(
 
         try
         {
-            _wheelListener = KeyInput.Listen(p =>
+            _inputListener = KeyInput.Listen(p =>
             {
+                // Always clear pan key bits on key release so focus/close changes never leave a key stuck.
+                var panBit = p.VirtualKey switch
+                {
+                    0x57 => PanBitW, // W
+                    0x53 => PanBitS, // S
+                    0x41 => PanBitA, // A
+                    0x44 => PanBitD, // D
+                    _ => 0,
+                };
+                if (panBit != 0)
+                {
+                    if (!p.Down)
+                        Interlocked.And(ref _panKeys, ~panBit);
+                    else if (p.Captured && !p.TextInput && _menu is { IsOpen: true })
+                        Interlocked.Or(ref _panKeys, panBit);
+                    return false;
+                }
+
                 if (!p.Down || !p.Captured || _menu is not { IsOpen: true }) return false;
                 if (p.VirtualKey == 0x100) Interlocked.Increment(ref _wheelNotches);
                 else if (p.VirtualKey == 0x101) Interlocked.Decrement(ref _wheelNotches);
@@ -63,7 +96,7 @@ internal sealed partial class PlannerMode(
         }
         catch (Exception e)
         {
-            log.Info($"wheel listener unavailable ({e.GetType().Name}: {e.Message})");
+            log.Info($"input listener unavailable ({e.GetType().Name}: {e.Message})");
         }
 
         LoadMenu();
@@ -71,16 +104,19 @@ internal sealed partial class PlannerMode(
 
     public void Dispose()
     {
-        _wheelListener?.Dispose();
-        _wheelListener = null;
+        _inputListener?.Dispose();
+        _inputListener = null;
         _mapImage?.Dispose();
         _mapImage = null;
     }
 
     public void OnState(PlannerState state)
     {
+        var creativeChanged = _state is { } prev && prev.Creative != state.Creative;
         _state = state;
         Follow();
+        if (creativeChanged && HasAnySegments())
+            SchedulePreview(immediate: true);
     }
 
     public void OnMaterials(MaterialList list)
@@ -104,21 +140,42 @@ internal sealed partial class PlannerMode(
         if (!snapshot.Ok)
         {
             _map = null;
+            _basePixels = null;
             _scanStatus = snapshot.Message;
             log.Info($"map scan refused: {snapshot.Message}");
             return;
         }
 
+        var prev = _map;
+        var sameBase = prev is not null &&
+            prev.Snapshot.BaseMinCellX == snapshot.BaseMinCellX &&
+            prev.Snapshot.BaseMaxCellX == snapshot.BaseMaxCellX &&
+            prev.Snapshot.BaseMinCellZ == snapshot.BaseMinCellZ &&
+            prev.Snapshot.BaseMaxCellZ == snapshot.BaseMaxCellZ;
+
         var decoded = new DecodedMap(snapshot);
         _map = decoded;
         _scanStatus = null;
-        ResetViewToMap(decoded);
+        if (!sameBase)
+        {
+            ClearRoadPlanInternal(rerender: false);
+            ResetViewToMap(decoded);
+        }
 
         var showContours = config.Value.ShowContours;
-        _pendingContours = showContours;
-        _pendingPng = TopoRenderer.RenderPng(decoded, showContours, log);
-        _renderedSeq = (int)snapshot.Seq;
         _renderedContours = showContours;
+        _basePixels = TopoRenderer.RenderBasePixels(decoded, showContours);
+        RecomputeFootprintAndComposite(decoded, logTiming: true);
+        if (HasAnySegments())
+            SchedulePreview(immediate: true);
+    }
+
+    public void OnRoadPreview(RoadPreviewResult result)
+    {
+        if (result.Seq != (uint)Volatile.Read(ref _previewSeq))
+            return;
+        _preview = result;
+        _previewLoading = false;
     }
 
     public void OnNotice(Notice notice)
@@ -176,6 +233,7 @@ internal sealed partial class PlannerMode(
         if (_menu is not { } menu || menu.IsOpen) return;
         Interlocked.Exchange(ref _openedAt, Environment.TickCount64);
         Interlocked.Exchange(ref _wheelNotches, 0);
+        Interlocked.Exchange(ref _panKeys, 0);
         RequestFreshMap();
         menu.Open();
     }
@@ -192,15 +250,163 @@ internal sealed partial class PlannerMode(
     {
         if (_map is not { } map) return;
         var showContours = config.Value.ShowContours;
-        _pendingContours = showContours;
-        _pendingPng = TopoRenderer.RenderPng(map, showContours, log);
         _renderedContours = showContours;
+        _basePixels = TopoRenderer.RenderBasePixels(map, showContours);
+        RecomputeFootprintAndComposite(map, logTiming: true);
     }
 
-    private void SaveConfigLater()
+    // ---- Road plan mutations (render thread) ----
+
+    private bool HasAnySegments()
     {
-        _configDirty = true;
+        foreach (var c in _chains)
+            if (c.Count >= 2) return true;
+        return false;
     }
+
+    private int TotalWaypointCount()
+    {
+        var n = 0;
+        foreach (var c in _chains) n += c.Count;
+        return n;
+    }
+
+    private void AddWaypoint(RoadPoint pt)
+    {
+        if (_activeChain is null)
+        {
+            if (_chains.Count >= RoadPreviewRequest.MaxChains) return;
+            _activeChain = [pt];
+            _chains.Add(_activeChain);
+        }
+        else
+        {
+            if (_activeChain[^1] == pt) return;
+            if (_activeChain.Count >= RoadPreviewRequest.MaxPointsPerChain) return;
+            _activeChain.Add(pt);
+        }
+
+        OnPlanEdited(immediatePreview: true);
+    }
+
+    private bool FinishActiveChain()
+    {
+        if (_activeChain is null) return false;
+        if (_activeChain.Count < 2)
+            _chains.Remove(_activeChain);
+        _activeChain = null;
+        OnPlanEdited(immediatePreview: false);
+        return true;
+    }
+
+    private void UndoLastPoint()
+    {
+        if (_activeChain is { Count: > 0 })
+        {
+            _activeChain.RemoveAt(_activeChain.Count - 1);
+            if (_activeChain.Count == 0)
+            {
+                _chains.Remove(_activeChain);
+                _activeChain = null;
+            }
+            OnPlanEdited(immediatePreview: true);
+            return;
+        }
+
+        while (_chains.Count > 0)
+        {
+            var last = _chains[^1];
+            if (last.Count > 0)
+            {
+                last.RemoveAt(last.Count - 1);
+                if (last.Count < 2)
+                    _chains.RemoveAt(_chains.Count - 1);
+                OnPlanEdited(immediatePreview: true);
+                return;
+            }
+            _chains.RemoveAt(_chains.Count - 1);
+        }
+    }
+
+    private void ClearRoadPlan() => ClearRoadPlanInternal(rerender: true);
+
+    private void ClearRoadPlanInternal(bool rerender)
+    {
+        _chains.Clear();
+        _activeChain = null;
+        _footprint = default;
+        _preview = null;
+        _previewLoading = false;
+        _previewDueMs = 0;
+        Interlocked.Increment(ref _previewSeq);
+        if (rerender && _map is { } map && _basePixels is not null)
+            _pendingPng = TopoRenderer.EncodeWithOverlay(map, _basePixels, null, log);
+    }
+
+    private void OnPlanEdited(bool immediatePreview)
+    {
+        if (_map is { } map)
+            RecomputeFootprintAndComposite(map, logTiming: false);
+
+        if (HasAnySegments())
+        {
+            SchedulePreview(immediatePreview);
+        }
+        else
+        {
+            _preview = null;
+            _previewLoading = false;
+            _previewDueMs = 0;
+            Interlocked.Increment(ref _previewSeq);
+        }
+    }
+
+    private void RecomputeFootprintAndComposite(DecodedMap map, bool logTiming)
+    {
+        var s = config.Value;
+        _footprint = RoadGeometry.Rasterize(_chains, Math.Clamp(s.RoadWidthMetres, 1, 8), s.HugTerrain, map.SampleWorldSurfaceCellY);
+        if (_basePixels is { } basePx)
+            _pendingPng = TopoRenderer.EncodeWithOverlay(map, basePx, _footprint.Columns, log, logTiming);
+    }
+
+    private void SchedulePreview(bool immediate)
+    {
+        var now = Environment.TickCount64;
+        _previewDueMs = immediate ? now : now + 160;
+        _previewLoading = true;
+    }
+
+    private void PumpDebouncedPreview()
+    {
+        var due = _previewDueMs;
+        if (due == 0 || Environment.TickCount64 < due) return;
+        _previewDueMs = 0;
+
+        if (!HasAnySegments())
+        {
+            _preview = null;
+            _previewLoading = false;
+            return;
+        }
+
+        var s = config.Value;
+        var seq = (uint)Interlocked.Increment(ref _previewSeq);
+        var copy = new List<List<RoadPoint>>(_chains.Count);
+        foreach (var c in _chains)
+            if (c.Count >= 2) copy.Add([.. c]);
+
+        if (copy.Count == 0)
+        {
+            _preview = null;
+            _previewLoading = false;
+            return;
+        }
+
+        var req = new RoadPreviewRequest(seq, (byte)Math.Clamp(s.SelectedMaterial, 0, 255), Math.Clamp(s.RoadWidthMetres, 1, 8), s.HugTerrain, copy);
+        Client.Post(() => requestPreview(req));
+    }
+
+    private void SaveConfigLater() => _configDirty = true;
 
     private static string NameOfItem(uint itemId)
     {
@@ -209,8 +415,5 @@ internal sealed partial class PlannerMode(
         return Items.DisplayName(new ItemId(itemId)) ?? $"0x{itemId:x8}";
     }
 
-    public void OnRenderFrame(RenderFrameEvent e)
-    {
-        Follow();
-    }
+    public void OnRenderFrame(RenderFrameEvent e) => Follow();
 }

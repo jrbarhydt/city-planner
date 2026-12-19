@@ -8,14 +8,17 @@ public sealed class PlannerClientConfig
     [Comment("Show the snap grid over the topographic map.")]
     public bool GridEnabled { get; set; } = true;
 
-    [Comment("Grid spacing in metres: 1, 2, 4 or 8.")]
-    public int GridSizeMetres { get; set; } = 2;
+    [Comment("Grid spacing in metres: 0.5, 1, 2, 4 or 8 (1 block = 0.5 m).")]
+    public float GridSizeMetres { get; set; } = 2f;
 
     [Comment("Draw elevation contour lines on the topographic map.")]
     public bool ShowContours { get; set; } = true;
 
     [Comment("Default road width in metres (1 to 8).")]
     public int RoadWidthMetres { get; set; } = 3;
+
+    [Comment("Follow existing terrain elevation instead of grading smooth slopes between waypoints.")]
+    public bool HugTerrain { get; set; }
 
     [Comment("Last selected road voxel material id (0 = pick the first road material).")]
     public int SelectedMaterial { get; set; }

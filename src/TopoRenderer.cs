@@ -50,6 +50,16 @@ internal sealed class DecodedMap
 
     public float ElevMetresFromQ(int hq) => Snapshot.OriginCellY * 0.5f + (hq - 1) * 0.125f;
 
+    public float? SampleWorldSurfaceCellY(int worldCellX, int worldCellZ)
+    {
+        var lx = worldCellX - Snapshot.OriginCellX;
+        var lz = worldCellZ - Snapshot.OriginCellZ;
+        if (lx < 0 || lz < 0 || lx >= Width || lz >= Depth) return null;
+        var hq = HeightsQ[lz * Width + lx];
+        if (hq == 0) return null;
+        return Snapshot.OriginCellY + (hq - 1) * 0.25f;
+    }
+
     public bool TrySample(int wx, int wz, out float elevMetres, out byte material, out TopoFlags flags)
     {
         if (wx < 0 || wz < 0 || wx >= Width || wz >= Depth)
@@ -70,7 +80,8 @@ internal sealed class DecodedMap
 
 /// <summary>
 /// Renders a <see cref="DecodedMap"/> into a shaded-relief topographic PNG (North = +Z at top, East = +X at right):
-/// directional hillshade, optional 2 m / 10 m contour lines, terrain/road/water/building tints, and altar border.
+/// directional hillshade, optional 2 m / 10 m contour lines, terrain/road/water/building tints, altar border, and
+/// optional planned-road footprint overlay.
 /// </summary>
 internal static class TopoRenderer
 {
@@ -78,9 +89,9 @@ internal static class TopoRenderer
     private const int MinorContourQ = 16;
     private const int MajorContourQ = 80;
 
-    public static byte[] RenderPng(DecodedMap map, bool showContours, Logger log)
+    /// <summary>Renders the base topographic RGBA buffer once per (map, contours) so road edits composite cheaply.</summary>
+    public static byte[] RenderBasePixels(DecodedMap map, bool showContours)
     {
-        var sw = Stopwatch.StartNew();
         var w = map.Width;
         var d = map.Depth;
         var pixels = new byte[w * d * 4];
@@ -121,11 +132,9 @@ internal static class TopoRenderer
                 var mat = mats[idx];
                 var (r, g, b) = BaseColor(mat, f);
 
-                // Subtle hypsometric lift so higher ridges read brighter and valleys slightly deeper.
                 var elevNorm = Math.Clamp((map.ElevMetresFromQ(hq) - map.MinElevMetres) / elevSpan, 0f, 1f);
                 var hypso = 0.88f + elevNorm * 0.24f;
 
-                // Hillshade from central-difference gradient (each step is 0.5 m horizontally, 0.125 m vertically per Q).
                 var hL = SampleQ(heights, w, d, wx - 1, wz, hq);
                 var hR = SampleQ(heights, w, d, wx + 1, wz, hq);
                 var hS = SampleQ(heights, w, d, wx, wz - 1, hq);
@@ -133,7 +142,6 @@ internal static class TopoRenderer
                 var dzdx = (hR - hL) * 0.125f / 1.0f;
                 var dzdz = (hN - hS) * 0.125f / 1.0f;
 
-                // Surface normal (-dzdx, 1, -dzdz) normalized.
                 var invLen = 1f / MathF.Sqrt(dzdx * dzdx + dzdz * dzdz + 1f);
                 var nx = -dzdx * invLen;
                 var ny = invLen;
@@ -145,7 +153,6 @@ internal static class TopoRenderer
                 g = ClampByte(g * shade);
                 b = ClampByte(b * shade);
 
-                // Building footprint edge outline so structures stand out cleanly against terrain.
                 if (f.HasFlag(TopoFlags.Building))
                 {
                     if (IsDifferentBuildingEdge(flags, w, d, wx, wz))
@@ -157,7 +164,6 @@ internal static class TopoRenderer
                 }
                 else if (showContours && !f.HasFlag(TopoFlags.Water))
                 {
-                    // Contour lines: draw on the upper side of every 2 m (minor) or 10 m (major) elevation band boundary.
                     var band = hq / MinorContourQ;
                     var lowerNeighbour =
                         (hL > 0 && hL / MinorContourQ < band) ||
@@ -176,7 +182,6 @@ internal static class TopoRenderer
                     }
                 }
 
-                // Crisp gold border along the Flame Altar build zone edges.
                 if (wx == bMinX || wx == bMaxX || wz == bMinZ || wz == bMaxZ)
                 {
                     r = Blend(r, 226, 0.75f);
@@ -191,9 +196,90 @@ internal static class TopoRenderer
             }
         }
 
+        return pixels;
+    }
+
+    /// <summary>Composites the optional planned-road footprint onto a copy of <paramref name="basePixels"/> and encodes PNG.</summary>
+    public static byte[] EncodeWithOverlay(DecodedMap map, byte[] basePixels, IReadOnlyDictionary<(int X, int Z), float>? roadColumns, Logger log, bool logTiming = false)
+    {
+        var sw = logTiming ? Stopwatch.StartNew() : null;
+        var w = map.Width;
+        var d = map.Depth;
+        byte[] pixels;
+        if (roadColumns is null || roadColumns.Count == 0)
+        {
+            pixels = basePixels;
+        }
+        else
+        {
+            pixels = new byte[basePixels.Length];
+            Buffer.BlockCopy(basePixels, 0, pixels, 0, basePixels.Length);
+
+            var ox = map.Snapshot.OriginCellX;
+            var oz = map.Snapshot.OriginCellZ;
+            var bMinX = map.Snapshot.BaseMinCellX;
+            var bMaxX = map.Snapshot.BaseMaxCellX;
+            var bMinZ = map.Snapshot.BaseMinCellZ;
+            var bMaxZ = map.Snapshot.BaseMaxCellZ;
+
+            foreach (var (cx, cz) in roadColumns.Keys)
+            {
+                var wx = cx - ox;
+                var wz = cz - oz;
+                if (wx < 0 || wz < 0 || wx >= w || wz >= d) continue;
+
+                var py = d - 1 - wz;
+                var pOff = (py * w + wx) * 4;
+                var f = map.Flags[wz * w + wx];
+                var outside = cx < bMinX || cx > bMaxX || cz < bMinZ || cz > bMaxZ;
+
+                var isEdge =
+                    !roadColumns.ContainsKey((cx - 1, cz)) ||
+                    !roadColumns.ContainsKey((cx + 1, cz)) ||
+                    !roadColumns.ContainsKey((cx, cz - 1)) ||
+                    !roadColumns.ContainsKey((cx, cz + 1));
+
+                byte tr, tg, tb;
+                float mix;
+                if (outside)
+                {
+                    tr = 210; tg = 86; tb = 86;
+                    mix = isEdge ? 0.85f : 0.45f;
+                }
+                else if (f.HasFlag(TopoFlags.Building))
+                {
+                    // Building conflict warning (buildings are preserved when building).
+                    tr = 242; tg = 94; tb = 74;
+                    mix = isEdge ? 0.90f : 0.65f;
+                }
+                else if (f.HasFlag(TopoFlags.Water))
+                {
+                    tr = 112; tg = 214; tb = 244;
+                    mix = isEdge ? 0.88f : 0.58f;
+                }
+                else if (isEdge)
+                {
+                    tr = 255; tg = 242; tb = 188;
+                    mix = 0.88f;
+                }
+                else
+                {
+                    tr = 232; tg = 196; tb = 104;
+                    mix = 0.62f;
+                }
+
+                pixels[pOff] = Blend(pixels[pOff], tr, mix);
+                pixels[pOff + 1] = Blend(pixels[pOff + 1], tg, mix);
+                pixels[pOff + 2] = Blend(pixels[pOff + 2], tb, mix);
+            }
+        }
+
         var png = PngEncoder.EncodeRgba(w, d, pixels);
-        sw.Stop();
-        log.Info($"topo render: {w}x{d} px, contours {(showContours ? "on" : "off")}, {png.Length / 1024.0:0.0} KiB PNG in {sw.Elapsed.TotalMilliseconds:0.0} ms");
+        if (sw is not null)
+        {
+            sw.Stop();
+            log.Info($"topo render: {w}x{d} px, {roadColumns?.Count ?? 0} planned road cols, {png.Length / 1024.0:0.0} KiB PNG in {sw.Elapsed.TotalMilliseconds:0.0} ms");
+        }
         return png;
     }
 
@@ -221,19 +307,12 @@ internal static class TopoRenderer
 
         return mat switch
         {
-            // Grass / fertile soils / moss / foliage
             1 or 10 or 12 or 52 or 59 or 70 or 79 or 80 or 88 or 103 or 105 or 110 => (98, 126, 86),
-            // Farm soils
             39 or 41 or 45 or 77 or 111 => (108, 92, 72),
-            // Sand / sandstone / desert
             9 or 28 or 46 or 74 or 75 or 95 or 108 => (178, 158, 118),
-            // Snow / ice
             56 or 57 => (196, 210, 224),
-            // Stone / granite / limestone / basalt / rubble
             2 or 8 or 13 or 40 or 42 or 66 or 67 or 69 or 81 or 86 or 87 or 100 or 102 or 106 or 107 or 109 => (126, 128, 132),
-            // Luminous / glowing
             32 or 93 => (84, 156, 172),
-            // Default natural dirt / terrain
             _ => (116, 114, 94),
         };
     }

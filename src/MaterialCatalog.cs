@@ -10,6 +10,7 @@ internal sealed class MaterialCatalog(Logger log)
 {
     private List<RoadMaterial>? _materials;
     private HashSet<byte>? _roadTerrains;
+    private Dictionary<byte, uint>? _itemByMaterial;
 
     public IReadOnlyList<RoadMaterial> All => EnsureLoaded();
 
@@ -17,6 +18,12 @@ internal sealed class MaterialCatalog(Logger log)
     {
         EnsureLoaded();
         return _roadTerrains?.Contains(material) == true;
+    }
+
+    public uint ItemIdFor(byte material)
+    {
+        EnsureLoaded();
+        return _itemByMaterial is not null && _itemByMaterial.TryGetValue(material, out var id) ? id : 0;
     }
 
     private List<RoadMaterial> EnsureLoaded()
@@ -35,8 +42,10 @@ internal sealed class MaterialCatalog(Logger log)
 
         var list = new List<RoadMaterial>();
         var roadTerrains = new HashSet<byte>();
+        var itemByMat = new Dictionary<byte, uint>();
         foreach (var (mat, item) in byMaterial.OrderBy(e => e.Key))
         {
+            itemByMat[mat] = item.Id.Value;
             var isBuilding = mat >= 128;
             var isRoadTerrain = !isBuilding && IsRoadName(item.Name, item.DisplayName);
             if (isRoadTerrain) roadTerrains.Add(mat);
@@ -52,6 +61,7 @@ internal sealed class MaterialCatalog(Logger log)
         });
 
         _roadTerrains = roadTerrains;
+        _itemByMaterial = itemByMat;
         _materials = list;
         log.Info($"road catalog: {roadTerrains.Count} terrain road materials, {list.Count - roadTerrains.Count} building block materials");
         return list;

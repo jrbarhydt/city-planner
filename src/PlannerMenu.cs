@@ -16,19 +16,24 @@ internal sealed partial class PlannerMode
     private bool _mapFocus = true;       // controller focus: true = map canvas, false = sidebar
     private MaterialFilter _filter = MaterialFilter.Roads;
 
-    // Mouse pan tracking on the map canvas.
+    // Mouse pan & click tracking on the map canvas.
     private bool _panning;
+    private Vector2 _panStartPointer;
     private Vector2 _panLastPointer;
-    private bool _panButtonWasDown;
+    private bool _panMoved;
+    private bool _rightButtonWasDown;
+    private bool _middleButtonWasDown;
+    private bool _leftButtonWasDown;
+    private bool _padAWasDown;
 
-    private static readonly int[] GridSizes = [1, 2, 4, 8];
+    private static readonly float[] GridSizes = [0.5f, 1f, 2f, 4f, 8f];
     private const float MinZoom = 1f;
     private const float MaxZoom = 12f;
 
     // Game-matched palette.
     private static readonly Color Clear = new(0, 0, 0, 0);
     private static readonly Color PanelBg = new(24, 30, 46, 242);
-    private static readonly Color CardBg = new(14, 18, 28, 175);
+    private static readonly Color CardBg = new(14, 18, 28, 185);
     private static readonly Color MapBg = new(12, 16, 24, 255);
     private static readonly Color Gold = new(226, 196, 116, 255);
     private static readonly Color GoldSoft = new(226, 196, 116, 95);
@@ -36,8 +41,11 @@ internal sealed partial class PlannerMode
     private static readonly Color Soft = new(220, 224, 234, 160);
     private static readonly Color AccentBlue = new(96, 196, 255, 255);
     private static readonly Color CreativeGreen = new(132, 226, 112, 255);
+    private static readonly Color WarnAmber = new(246, 196, 86, 255);
+    private static readonly Color ErrorCoral = new(244, 108, 92, 255);
     private static readonly Color ButtonFill = new(44, 54, 78, 220);
     private static readonly Color ButtonActive = new(74, 90, 126, 245);
+    private static readonly Color ButtonDisabled = new(32, 38, 54, 170);
     private static readonly Color SelectedFill = new(226, 196, 116, 55);
 
     private void LoadMenu()
@@ -70,12 +78,17 @@ internal sealed partial class PlannerMode
         _menu.Opened += () =>
         {
             Interlocked.Exchange(ref _openedAt, Environment.TickCount64);
+            Interlocked.Exchange(ref _panKeys, 0);
             _panning = false;
+            _panMoved = false;
+            _leftButtonWasDown = true; // ignore any click held when opening
+            _padAWasDown = true;
             log.Info("planner menu opened");
         };
 
         _menu.Closed += () =>
         {
+            Interlocked.Exchange(ref _panKeys, 0);
             _panning = false;
             if (_configDirty)
             {
@@ -100,6 +113,8 @@ internal sealed partial class PlannerMode
 
     private void DrawMenu(UiDraw ui)
     {
+        PumpDebouncedPreview();
+
         // Upload any newly rendered topographic PNG on the render thread and dispose the previous texture.
         var png = Interlocked.Exchange(ref _pendingPng, null);
         if (png is not null)
@@ -129,13 +144,25 @@ internal sealed partial class PlannerMode
         var padY = ui.KeyPressed(UiKey.GamepadY, claim: true);
         var padLB = ui.KeyPressed(UiKey.GamepadLB, claim: true);
         var padRB = ui.KeyPressed(UiKey.GamepadRB, claim: true);
+        var padADown = gamepad && PadInput.Available && PadInput.Read() is { Connected: true } padState && padState.IsDown(PadButtons.A);
+        var padPlace = canClose && gamepad && _mapFocus && padADown && !_padAWasDown;
+        _padAWasDown = padADown;
 
         if (canClose)
         {
-            if (padB || ui.KeyPressed(UiKey.Tab, claim: true))
+            if (ui.KeyPressed(UiKey.Tab, claim: true))
             {
                 ui.CloseScreen();
                 return;
+            }
+            if (padB)
+            {
+                // If actively drawing a road chain, B finishes it first; pressing B again closes the menu.
+                if (!FinishActiveChain())
+                {
+                    ui.CloseScreen();
+                    return;
+                }
             }
             if (padLB) _mapFocus = !_mapFocus;
             if (padRB) CycleGridSize(s);
@@ -144,8 +171,17 @@ internal sealed partial class PlannerMode
                 s.GridEnabled = !s.GridEnabled;
                 SaveConfigLater();
             }
-            if (padX || ui.KeyPressed(UiKey.R, claim: true))
+            if (padX)
+            {
+                if (TotalWaypointCount() > 0) UndoLastPoint();
+                else RequestFreshMap();
+            }
+            if (ui.KeyPressed(UiKey.R, claim: true))
                 RequestFreshMap();
+            if (ui.KeyPressed(UiKey.Z, claim: true) || ui.KeyPressed(UiKey.Backspace, claim: true))
+                UndoLastPoint();
+            if (ui.KeyPressed(UiKey.C, claim: true))
+                ClearRoadPlan();
         }
 
         // Responsive unit based on 16:9 canvas height.
@@ -153,29 +189,29 @@ internal sealed partial class PlannerMode
         var h = ui.Height;
         var u = Math.Min(h, w / 1.78f);
 
-        var outerPad = 0.032f * u;
-        var panelX = (w - Math.Min(w - 2 * outerPad, 1.66f * u)) / 2f;
+        var outerPad = 0.030f * u;
+        var panelW = Math.Min(w - 2 * outerPad, 1.68f * u);
+        var panelX = (w - panelW) / 2f;
         var panelY = outerPad;
-        var panelW = Math.Min(w - 2 * outerPad, 1.66f * u);
         var panelH = h - 2 * outerPad;
 
         // Main outer frame.
         ui.DrawRect(UiLayer.Window, panelX, panelY, panelX + panelW, panelY + panelH, PanelBg, 0.008f * u, 0);
         ui.DrawRect(UiLayer.Window, panelX, panelY, panelX + panelW, panelY + panelH, GoldSoft, 0.008f * u, 1.5f);
 
-        var pad = 0.022f * u;
-        var footerH = 0.044f * u;
+        var pad = 0.020f * u;
+        var footerH = 0.042f * u;
         var bodyTop = panelY + pad;
-        var bodyBottom = panelY + panelH - footerH - 0.012f * u;
+        var bodyBottom = panelY + panelH - footerH - 0.010f * u;
         var bodyH = bodyBottom - bodyTop;
 
-        var sideW = Math.Clamp(panelW * 0.28f, 0.34f * u, 0.48f * u);
+        var sideW = Math.Clamp(panelW * 0.29f, 0.36f * u, 0.50f * u);
         var sideX = panelX + pad;
-        var mapX = sideX + sideW + 0.018f * u;
+        var mapX = sideX + sideW + 0.016f * u;
         var mapW = panelX + panelW - pad - mapX;
 
         DrawSidebar(ui, s, sideX, bodyTop, sideW, bodyH, u, gamepad);
-        DrawMapArea(ui, s, mapX, bodyTop, mapW, bodyH, u, gamepad);
+        DrawMapArea(ui, s, mapX, bodyTop, mapW, bodyH, u, gamepad, padPlace);
         DrawFooter(ui, panelX + pad, panelX + panelW - pad, panelY + panelH - footerH, u, gamepad);
     }
 
@@ -184,120 +220,144 @@ internal sealed partial class PlannerMode
         var right = x + w;
         var curY = y;
 
-        // Highlight sidebar border when controller focuses sidebar.
         if (gamepad && !_mapFocus)
             ui.DrawRect(UiLayer.Window, x - 4, y - 4, right + 4, y + h + 4, Gold, 0.006f * u, 2f);
 
         using (ui.Font(UiFont.GameBold))
-            ui.DrawText(UiLayer.Window, x, curY, "City Planner", White, 0.036f * u);
+            ui.DrawText(UiLayer.Window, x, curY, "City Planner", White, 0.034f * u);
 
         var creative = _state?.Creative == true;
         var modeText = creative ? "CREATIVE" : "SURVIVAL";
-        var modeW = ui.MeasureText(modeText, 0.016f * u).Width;
-        ui.DrawText(UiLayer.Window, right - modeW, curY + 0.012f * u, modeText, creative ? CreativeGreen : Gold, 0.016f * u);
-        curY += 0.044f * u;
+        var modeW = ui.MeasureText(modeText, 0.0155f * u).Width;
+        ui.DrawText(UiLayer.Window, right - modeW, curY + 0.010f * u, modeText, creative ? CreativeGreen : Gold, 0.0155f * u);
+        curY += 0.040f * u;
 
         var map = _map;
         var subtitle = map is not null
             ? $"{map.Snapshot.BaseName} · {map.Width * 0.5f:0.#} × {map.Depth * 0.5f:0.#} m · Elev {map.MinElevMetres:0.#}–{map.MaxElevMetres:0.#} m"
             : _scanStatus ?? "No base scanned yet.";
-        ui.DrawText(UiLayer.Window, x, curY, subtitle, Soft, 0.017f * u, w);
-        curY += 0.034f * u;
+        ui.DrawText(UiLayer.Window, x, curY, subtitle, Soft, 0.016f * u, w);
+        curY += 0.030f * u;
 
         ui.DrawRect(UiLayer.Window, x, curY, right, curY + 1.5f, GoldSoft, 0, 0);
-        curY += 0.012f * u;
+        curY += 0.010f * u;
 
         // ---- MAP VIEW CONTROLS ----
-        ui.DrawText(UiLayer.Window, x, curY, "MAP VIEW", Gold, 0.016f * u);
-        curY += 0.024f * u;
+        ui.DrawText(UiLayer.Window, x, curY, "MAP VIEW", Gold, 0.015f * u);
+        curY += 0.021f * u;
 
-        // Zoom row: -, current %, +, Fit
-        var btnH = 0.032f * u;
-        var gap = 0.008f * u;
+        var btnH = 0.029f * u;
+        var gap = 0.007f * u;
         var zBtnW = (w - 3 * gap) / 4f;
         if (DrawButton(ui, "zoom_out", "-", x, curY, zBtnW, btnH, u, false))
             AdjustZoom(1f / 1.35f);
         ui.DrawRect(UiLayer.Window, x + zBtnW + gap, curY, x + 2 * zBtnW + gap, curY + btnH, CardBg, 0.004f * u, 0);
         var zoomLabel = $"{_zoom * 100f:0}%";
-        var zlW = ui.MeasureText(zoomLabel, 0.018f * u).Width;
-        ui.DrawText(UiLayer.Window, x + zBtnW + gap + (zBtnW - zlW) / 2f, curY + 0.006f * u, zoomLabel, White, 0.018f * u);
+        var zlW = ui.MeasureText(zoomLabel, 0.017f * u).Width;
+        ui.DrawText(UiLayer.Window, x + zBtnW + gap + (zBtnW - zlW) / 2f, curY + 0.005f * u, zoomLabel, White, 0.017f * u);
         if (DrawButton(ui, "zoom_in", "+", x + 2 * (zBtnW + gap), curY, zBtnW, btnH, u, false))
             AdjustZoom(1.35f);
         if (DrawButton(ui, "zoom_fit", "Fit", x + 3 * (zBtnW + gap), curY, zBtnW, btnH, u, false) && map is not null)
             ResetViewToMap(map);
-        curY += btnH + 0.010f * u;
+        curY += btnH + 0.008f * u;
 
-        // Toggles: Snap Grid + Contours + Refresh
-        var halfW = (w - gap) / 2f;
-        if (DrawButton(ui, "grid_toggle", s.GridEnabled ? "Grid: ON" : "Grid: OFF", x, curY, halfW, btnH, u, s.GridEnabled))
+        // Toggles: Grid + Contours + Refresh
+        var triW = (w - 2 * gap) / 3f;
+        if (DrawButton(ui, "grid_toggle", s.GridEnabled ? "Grid: ON" : "Grid: OFF", x, curY, triW, btnH, u, s.GridEnabled))
         {
             s.GridEnabled = !s.GridEnabled;
             SaveConfigLater();
         }
-        if (DrawButton(ui, "topo_toggle", s.ShowContours ? "Contours: ON" : "Contours: OFF", x + halfW + gap, curY, halfW, btnH, u, s.ShowContours))
+        if (DrawButton(ui, "topo_toggle", s.ShowContours ? "Contours" : "Flat", x + triW + gap, curY, triW, btnH, u, s.ShowContours))
         {
             s.ShowContours = !s.ShowContours;
             SaveConfigLater();
             RequestContourRerender();
         }
+        if (DrawButton(ui, "refresh_map", _scanning ? "..." : "Refresh", x + 2 * (triW + gap), curY, triW, btnH, u, false))
+            RequestFreshMap();
         curY += btnH + 0.008f * u;
 
-        // Grid size buttons: 1 m, 2 m, 4 m, 8 m
-        ui.DrawText(UiLayer.Window, x, curY + 0.006f * u, "Grid Size", Soft, 0.017f * u);
-        var gsStart = x + 0.095f * u;
+        // Grid size buttons: 0.5m, 1m, 2m, 4m, 8m
+        ui.DrawText(UiLayer.Window, x, curY + 0.005f * u, "Grid", Soft, 0.016f * u);
+        var gsStart = x + 0.048f * u;
         var gsW = (right - gsStart - (GridSizes.Length - 1) * gap) / GridSizes.Length;
         for (var i = 0; i < GridSizes.Length; i++)
         {
             var sizeM = GridSizes[i];
             var bx = gsStart + i * (gsW + gap);
-            if (DrawButton(ui, $"gs_{sizeM}", $"{sizeM}m", bx, curY, gsW, btnH, u, s.GridSizeMetres == sizeM))
+            var active = MathF.Abs(s.GridSizeMetres - sizeM) < 0.05f;
+            var label = sizeM < 1f ? "0.5m" : $"{sizeM:0}m";
+            if (DrawButton(ui, $"gs_{i}", label, bx, curY, gsW, btnH, u, active))
             {
                 s.GridSizeMetres = sizeM;
                 SaveConfigLater();
             }
         }
-        curY += btnH + 0.010f * u;
-
-        if (DrawButton(ui, "refresh_map", _scanning ? "Scanning..." : "Refresh Map", x, curY, w, btnH, u, false))
-            RequestFreshMap();
-        curY += btnH + 0.016f * u;
+        curY += btnH + 0.012f * u;
 
         ui.DrawRect(UiLayer.Window, x, curY, right, curY + 1.5f, GoldSoft, 0, 0);
-        curY += 0.012f * u;
+        curY += 0.010f * u;
 
-        // ---- ROAD TYPE & WIDTH ----
-        ui.DrawText(UiLayer.Window, x, curY, "ROAD SETTINGS", Gold, 0.016f * u);
-        curY += 0.024f * u;
+        // ---- ROAD SETTINGS ----
+        ui.DrawText(UiLayer.Window, x, curY, "ROAD SETTINGS", Gold, 0.015f * u);
+        curY += 0.021f * u;
 
+        // Width slider
         var widthVal = Math.Clamp(s.RoadWidthMetres, 1, 8);
-        ui.DrawText(UiLayer.Window, x, curY + 0.005f * u, $"Width: {widthVal} m", White, 0.018f * u);
-        using (ui.FontSize(0.018f * u))
+        ui.DrawText(UiLayer.Window, x, curY + 0.004f * u, $"Width: {widthVal} m", White, 0.017f * u);
+        using (ui.FontSize(0.017f * u))
         using (ui.PushColor(UiColorSlot.FrameBg, CardBg))
         using (ui.PushColor(UiColorSlot.SliderGrab, Gold))
         {
-            Place(ui, x + 0.11f * u, curY);
-            ui.NextItemWidth(right - (x + 0.11f * u));
+            Place(ui, x + 0.105f * u, curY);
+            ui.NextItemWidth(right - (x + 0.105f * u));
             if (ui.Slider("##road_width", ref widthVal, 1, 8))
             {
                 s.RoadWidthMetres = widthVal;
                 SaveConfigLater();
+                OnPlanEdited(immediatePreview: false);
             }
         }
-        curY += 0.036f * u;
+        curY += 0.032f * u;
+
+        // Grade mode: Graded Slope vs. Hug Terrain
+        var halfW = (w - gap) / 2f;
+        if (DrawButton(ui, "grade_smooth", "Graded Slope", x, curY, halfW, btnH, u, !s.HugTerrain))
+        {
+            if (s.HugTerrain)
+            {
+                s.HugTerrain = false;
+                SaveConfigLater();
+                OnPlanEdited(immediatePreview: true);
+            }
+        }
+        if (DrawButton(ui, "grade_hug", "Hug Terrain", x + halfW + gap, curY, halfW, btnH, u, s.HugTerrain))
+        {
+            if (!s.HugTerrain)
+            {
+                s.HugTerrain = true;
+                SaveConfigLater();
+                OnPlanEdited(immediatePreview: true);
+            }
+        }
+        curY += btnH + 0.008f * u;
 
         // Material filter tabs: Roads | Blocks | All
         var tabW = (w - 2 * gap) / 3f;
-        if (DrawButton(ui, "tab_roads", "Roads", x, curY, tabW, btnH * 0.9f, u, _filter == MaterialFilter.Roads))
+        if (DrawButton(ui, "tab_roads", "Roads", x, curY, tabW, btnH * 0.88f, u, _filter == MaterialFilter.Roads))
             _filter = MaterialFilter.Roads;
-        if (DrawButton(ui, "tab_blocks", "Blocks", x + tabW + gap, curY, tabW, btnH * 0.9f, u, _filter == MaterialFilter.Blocks))
+        if (DrawButton(ui, "tab_blocks", "Blocks", x + tabW + gap, curY, tabW, btnH * 0.88f, u, _filter == MaterialFilter.Blocks))
             _filter = MaterialFilter.Blocks;
-        if (DrawButton(ui, "tab_all", "All", x + 2 * (tabW + gap), curY, tabW, btnH * 0.9f, u, _filter == MaterialFilter.All))
+        if (DrawButton(ui, "tab_all", "All", x + 2 * (tabW + gap), curY, tabW, btnH * 0.88f, u, _filter == MaterialFilter.All))
             _filter = MaterialFilter.All;
-        curY += btnH * 0.9f + 0.010f * u;
+        curY += btnH * 0.88f + 0.008f * u;
 
-        // Scrollable material list with game item icons.
-        var listBottom = y + h - 0.056f * u;
-        var listH = Math.Max(0.12f * u, listBottom - curY);
+        // Reserve bottom space for the Plan Summary & Actions card.
+        var planCardH = 0.205f * u;
+        var listBottom = y + h - planCardH - 0.010f * u;
+        var listH = Math.Max(0.11f * u, listBottom - curY);
+
         ui.DrawRect(UiLayer.Window, x, curY, right, curY + listH, CardBg, 0.005f * u, 0);
         Place(ui, x + 4, curY + 4);
         if (ui.BeginChild("mat_list", w - 8, listH - 8, UiChildFlags.NavFlattened))
@@ -305,27 +365,37 @@ internal sealed partial class PlannerMode
             var all = _materials;
             if (all is null || all.Count == 0)
             {
-                ui.DrawText(UiLayer.Window, x + 12, curY + 12, "Loading road materials...", Soft, 0.018f * u);
+                ui.DrawText(UiLayer.Window, x + 12, curY + 12, "Loading road materials...", Soft, 0.017f * u);
             }
             else
             {
-                var rowH = 0.038f * u;
-                var iconSize = 0.030f * u;
+                var rowH = 0.035f * u;
+                var iconSize = 0.027f * u;
+                float? nextRowY = null;
+                var startX = ui.Cursor.X;
                 foreach (var m in all)
                 {
                     if (_filter == MaterialFilter.Roads && !m.IsRoadTerrain) continue;
                     if (_filter == MaterialFilter.Blocks && !m.IsBuilding) continue;
 
+                    // Restore cursor before submitting the next row (never after the last row) so ImGui bounds stay clean.
+                    if (nextRowY is { } ny)
+                        ui.SetCursor(startX, ny);
+
                     var selected = s.SelectedMaterial == m.MaterialId;
                     var clicked = ui.Selectable($"##mat_{m.MaterialId}", selected, 0, rowH);
                     var itemRect = ui.LastItem;
-                    if (selected)
-                        ui.DrawRect(UiLayer.Window, itemRect.MinX, itemRect.MinY, itemRect.MaxX, itemRect.MaxY, SelectedFill, 0.004f * u, 0);
-                    else if (itemRect.Hovered || itemRect.Focused)
-                        ui.DrawRect(UiLayer.Window, itemRect.MinX, itemRect.MinY, itemRect.MaxX, itemRect.MaxY, new Color(255, 255, 255, 24), 0.004f * u, 0);
+                    nextRowY = ui.Cursor.Y;
 
                     if (selected)
+                    {
+                        ui.DrawRect(UiLayer.Window, itemRect.MinX, itemRect.MinY, itemRect.MaxX, itemRect.MaxY, SelectedFill, 0.004f * u, 0);
                         ui.DrawRect(UiLayer.Window, itemRect.MinX, itemRect.MinY, itemRect.MaxX, itemRect.MaxY, Gold, 0.004f * u, 1.5f);
+                    }
+                    else if (itemRect.Hovered || itemRect.Focused)
+                    {
+                        ui.DrawRect(UiLayer.Window, itemRect.MinX, itemRect.MinY, itemRect.MaxX, itemRect.MaxY, new Color(255, 255, 255, 24), 0.004f * u, 0);
+                    }
 
                     var icon = Ui.ItemImage(new ItemId(m.ItemId));
                     if (icon is not null)
@@ -333,17 +403,17 @@ internal sealed partial class PlannerMode
                         var cur = ui.Cursor;
                         ui.SetCursor(itemRect.MinX + 4 - cur.WindowX, itemRect.MinY + (rowH - iconSize) / 2f - cur.WindowY);
                         ui.ImageTrimmed(icon, iconSize, iconSize);
-                        ui.SetCursor(cur.X, cur.Y);
                     }
 
                     var label = Items.DisplayName(new ItemId(m.ItemId)) ?? $"Material {m.MaterialId}";
-                    ui.DrawText(UiLayer.Window, itemRect.MinX + iconSize + 10, itemRect.MinY + (rowH - 0.019f * u) / 2f,
-                        label, selected ? White : Soft, 0.018f * u, itemRect.Width - iconSize - 14);
+                    ui.DrawText(UiLayer.Window, itemRect.MinX + iconSize + 10, itemRect.MinY + (rowH - 0.0175f * u) / 2f,
+                        label, selected ? White : Soft, 0.017f * u, itemRect.Width - iconSize - 14);
 
                     if (clicked)
                     {
                         s.SelectedMaterial = m.MaterialId;
                         SaveConfigLater();
+                        if (HasAnySegments()) SchedulePreview(immediate: true);
                         log.Info($"selected road material: {m.MaterialId} ({label})");
                     }
                 }
@@ -351,14 +421,107 @@ internal sealed partial class PlannerMode
         }
         ui.EndChild();
 
-        // Status note at bottom of sidebar.
-        var noteY = listBottom + 0.008f * u;
-        ui.DrawText(UiLayer.Window, x, noteY,
-            "Road drawing & build arrive in Step 2. Test the map, topography, zoom, pan, grid & materials first.",
-            Soft, 0.0155f * u, w);
+        // ---- PLAN SUMMARY & ACTIONS CARD ----
+        DrawPlanSummaryCard(ui, s, x, listBottom + 0.010f * u, w, planCardH, u, creative);
     }
 
-    private void DrawMapArea(UiDraw ui, PlannerClientConfig s, float x, float y, float w, float h, float u, bool gamepad)
+    private void DrawPlanSummaryCard(UiDraw ui, PlannerClientConfig s, float x, float y, float w, float h, float u, bool creative)
+    {
+        var right = x + w;
+        ui.DrawRect(UiLayer.Window, x, y, right, y + h, CardBg, 0.006f * u, 0);
+        ui.DrawRect(UiLayer.Window, x, y, right, y + h, GoldSoft, 0.006f * u, 1f);
+
+        var pad = 0.010f * u;
+        var ix = x + pad;
+        var iw = w - 2 * pad;
+        var curY = y + pad;
+        var textSz = 0.016f * u;
+
+        ui.DrawText(UiLayer.Window, ix, curY, "ROAD PLAN", Gold, 0.015f * u);
+        var pts = TotalWaypointCount();
+        var segs = _footprint.SegmentCount;
+        var countLabel = segs > 0
+            ? $"{segs} seg{(segs == 1 ? "" : "s")} · {_footprint.TotalLengthMetres:0.#} m"
+            : pts > 0 ? "Click next point..." : "Click map to start";
+        var clW = ui.MeasureText(countLabel, 0.015f * u).Width;
+        ui.DrawText(UiLayer.Window, ix + iw - clW, curY, countLabel, segs > 0 ? White : Soft, 0.015f * u);
+        curY += 0.022f * u;
+
+        var preview = _preview;
+        if (segs == 0)
+        {
+            ui.DrawText(UiLayer.Window, ix, curY,
+                "Left-click on the map to place road waypoints. Right-click finishes a road segment so you can start another.",
+                Soft, 0.0155f * u, iw);
+        }
+        else if (_previewLoading && preview is null)
+        {
+            ui.DrawText(UiLayer.Window, ix, curY, "Calculating material cost & terrain cuts...", Soft, textSz, iw);
+        }
+        else if (preview is { Ok: false })
+        {
+            ui.DrawText(UiLayer.Window, ix, curY, preview.Message, ErrorCoral, textSz, iw);
+        }
+        else if (preview is not null)
+        {
+            var slopeColor = preview.MaxSlopePercent > 30f ? ErrorCoral : preview.MaxSlopePercent > 15f ? WarnAmber : CreativeGreen;
+            var statsLine = $"Max slope {preview.MaxSlopePercent:0.#}% · Place {preview.CellsToPlace} · Cut {preview.CellsToCarve}";
+            ui.DrawText(UiLayer.Window, ix, curY, statsLine, slopeColor, 0.0155f * u, iw);
+            curY += 0.021f * u;
+
+            var matName = preview.ItemId != 0
+                ? Items.DisplayName(new ItemId(preview.ItemId)) ?? $"Material {preview.MaterialId}"
+                : $"Material {preview.MaterialId}";
+
+            if (creative || preview.Creative)
+            {
+                ui.DrawText(UiLayer.Window, ix, curY, $"Cost: FREE (Creative) · {matName}", CreativeGreen, textSz, iw);
+                curY += 0.021f * u;
+            }
+            else
+            {
+                var have = preview.ItemsInBag + preview.ItemsInBaseChests + preview.ItemsInOtherBases;
+                var enough = have >= preview.ItemsNeeded;
+                var costText = enough
+                    ? $"Need {preview.ItemsNeeded} {matName} (Have {have})"
+                    : $"Need {preview.ItemsNeeded} {matName} (Short {preview.ItemsNeeded - have})";
+                ui.DrawText(UiLayer.Window, ix, curY, costText, enough ? CreativeGreen : ErrorCoral, textSz, iw);
+                curY += 0.020f * u;
+
+                var stockLine = preview.ItemsInOtherBases > 0
+                    ? $"Stock: Bag {preview.ItemsInBag} · Base {preview.ItemsInBaseChests} · Other {preview.ItemsInOtherBases}"
+                    : $"Stock: Bag {preview.ItemsInBag} · Base Magic Chests {preview.ItemsInBaseChests}";
+                ui.DrawText(UiLayer.Window, ix, curY, stockLine, Soft, 0.0145f * u, iw);
+                curY += 0.019f * u;
+            }
+
+            if (preview.BuildingConflicts > 0 || preview.OutsideBaseColumns > 0)
+            {
+                var warn = preview.BuildingConflicts > 0 && preview.OutsideBaseColumns > 0
+                    ? $"{preview.BuildingConflicts} building cells preserved · {preview.OutsideBaseColumns} outside base"
+                    : preview.BuildingConflicts > 0
+                        ? $"{preview.BuildingConflicts} cells overlap buildings (preserved)"
+                        : $"{preview.OutsideBaseColumns} cells outside Flame Altar (skipped)";
+                ui.DrawText(UiLayer.Window, ix, curY, warn, WarnAmber, 0.0145f * u, iw);
+            }
+        }
+
+        // Action buttons pinned to bottom of card.
+        var btnH = 0.030f * u;
+        var gap = 0.007f * u;
+        var row2Y = y + h - pad - btnH;
+        var row1Y = row2Y - gap - btnH;
+        var halfW = (iw - gap) / 2f;
+
+        if (DrawButton(ui, "undo_pt", "Undo Point", ix, row1Y, halfW, btnH, u, false, enabled: pts > 0))
+            UndoLastPoint();
+        if (DrawButton(ui, "clear_plan", "Clear Plan", ix + halfW + gap, row1Y, halfW, btnH, u, false, enabled: pts > 0))
+            ClearRoadPlan();
+
+        DrawButton(ui, "build_road_soon", "Build Road (Coming in Step 3)", ix, row2Y, iw, btnH, u, false, enabled: false);
+    }
+
+    private void DrawMapArea(UiDraw ui, PlannerClientConfig s, float x, float y, float w, float h, float u, bool gamepad, bool padPlace)
     {
         var telemetryH = 0.036f * u;
         var mapH = h - telemetryH - 0.008f * u;
@@ -398,8 +561,8 @@ internal sealed partial class PlannerMode
         var drawX = x + (w - drawW) / 2f;
         var drawY = y + (mapH - drawH) / 2f;
 
-        // Handle wheel zoom & drag pan & controller sticks.
-        HandleMapInput(ui, s, map, drawX, drawY, drawW, drawH, gamepad);
+        // Handle wheel zoom, WASD pan, drag pan, controller sticks, and mouse clicks.
+        var clickAction = HandleMapInput(ui, s, map, drawX, drawY, drawW, drawH, gamepad);
 
         // Compute visible UV window from _zoom and _viewCenter.
         var halfSpan = 0.5f / _zoom;
@@ -413,32 +576,12 @@ internal sealed partial class PlannerMode
         Place(ui, drawX, drawY);
         ui.ImagePart(img, drawW, drawH, u0, v0, u1, v1);
 
-        // Optional snap grid aligned to whole world metres.
+        // Optional snap grid aligned to world blocks (0.5 m to 8 m).
         if (s.GridEnabled)
             DrawGridOverlay(ui, map, s.GridSizeMetres, drawX, drawY, drawW, drawH, u0, v0, u1, v1);
 
-        // Player position & heading marker.
-        var playerU = (map.Snapshot.PlayerCellX - map.Snapshot.OriginCellX + 0.5f) / map.Width;
-        var playerV = 1f - (map.Snapshot.PlayerCellZ - map.Snapshot.OriginCellZ + 0.5f) / map.Depth;
-        if (playerU >= u0 && playerU <= u1 && playerV >= v0 && playerV <= v1)
-        {
-            var px = drawX + (playerU - u0) / (u1 - u0) * drawW;
-            var py = drawY + (playerV - v0) / (v1 - v0) * drawH;
-            var markerR = Math.Max(4f, 0.006f * u);
-            ui.DrawRect(UiLayer.Window, px - markerR - 1, py - markerR - 1, px + markerR + 1, py + markerR + 1, new Color(0, 0, 0, 220), 2f, 0);
-            ui.DrawRect(UiLayer.Window, px - markerR, py - markerR, px + markerR, py + markerR, Gold, 2f, 0);
-
-            if (Render.Camera.Valid)
-            {
-                var rad = (float)(Render.Camera.Heading * (Math.PI / 180.0));
-                var fx = px + MathF.Sin(rad) * markerR * 2.1f;
-                var fy = py - MathF.Cos(rad) * markerR * 2.1f;
-                ui.DrawRect(UiLayer.Window, fx - 2.5f, fy - 2.5f, fx + 2.5f, fy + 2.5f, White, 1f, 0);
-            }
-        }
-
-        // Map cursor (mouse hover inside map, or controller stick cursor).
-        (int CellX, int CellZ)? cursorCell = null;
+        // Resolve snapped cursor cell (mouse hover or controller cursor).
+        (int LocalX, int LocalZ, int WorldX, int WorldZ)? cursorCell = null;
         float? cursorU = null, cursorV = null;
         if (gamepad && _mapFocus)
         {
@@ -457,40 +600,163 @@ internal sealed partial class PlannerMode
             var rawCellZ = map.Snapshot.OriginCellZ + (int)MathF.Floor((1f - cv) * map.Depth);
             if (s.GridEnabled)
             {
-                var stepCells = Math.Max(1, s.GridSizeMetres * 2);
+                var stepCells = GridStepCells(s.GridSizeMetres);
                 rawCellX = (int)MathF.Round(rawCellX / (float)stepCells) * stepCells;
                 rawCellZ = (int)MathF.Round(rawCellZ / (float)stepCells) * stepCells;
             }
             var localX = Math.Clamp(rawCellX - map.Snapshot.OriginCellX, 0, map.Width - 1);
             var localZ = Math.Clamp(rawCellZ - map.Snapshot.OriginCellZ, 0, map.Depth - 1);
-            cursorCell = (localX, localZ);
+            cursorCell = (localX, localZ, map.Snapshot.OriginCellX + localX, map.Snapshot.OriginCellZ + localZ);
+        }
 
-            var snapU = (localX + 0.5f) / map.Width;
-            var snapV = 1f - (localZ + 0.5f) / map.Depth;
-            if (snapU >= u0 && snapU <= u1 && snapV >= v0 && snapV <= v1)
+        // Apply map clicks (left-click / pad A places waypoint, right quick-click finishes active chain).
+        if ((clickAction == MapClickAction.Place || padPlace) && cursorCell is { } cc)
+            AddWaypoint(new RoadPoint(cc.WorldX, cc.WorldZ));
+        else if (clickAction == MapClickAction.FinishChain)
+            FinishActiveChain();
+
+        // Draw planned waypoint pins & live rubber-band segment preview.
+        DrawPlannedRoadsOverlay(ui, s, map, drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, cursorCell);
+
+        // Player position & heading marker.
+        if (WorldCellToScreen(map, map.Snapshot.PlayerCellX, map.Snapshot.PlayerCellZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1, out var px, out var py))
+        {
+            var markerR = Math.Max(4f, 0.006f * u);
+            ui.DrawRect(UiLayer.Window, px - markerR - 1, py - markerR - 1, px + markerR + 1, py + markerR + 1, new Color(0, 0, 0, 220), 2f, 0);
+            ui.DrawRect(UiLayer.Window, px - markerR, py - markerR, px + markerR, py + markerR, Gold, 2f, 0);
+
+            if (Render.Camera.Valid)
             {
-                var sx = drawX + (snapU - u0) / (u1 - u0) * drawW;
-                var sy = drawY + (snapV - v0) / (v1 - v0) * drawH;
-                var arm = 0.010f * u;
-                ui.DrawRect(UiLayer.Window, sx - arm, sy - 1f, sx + arm, sy + 1f, AccentBlue, 0, 0);
-                ui.DrawRect(UiLayer.Window, sx - 1f, sy - arm, sx + 1f, sy + arm, AccentBlue, 0, 0);
-                ui.DrawRect(UiLayer.Window, sx - 4f, sy - 4f, sx + 4f, sy + 4f, White, 1f, 1.5f);
+                var rad = (float)(Render.Camera.Heading * (Math.PI / 180.0));
+                var fx = px + MathF.Sin(rad) * markerR * 2.1f;
+                var fy = py - MathF.Cos(rad) * markerR * 2.1f;
+                ui.DrawRect(UiLayer.Window, fx - 2.5f, fy - 2.5f, fx + 2.5f, fy + 2.5f, White, 1f, 0);
             }
         }
 
-        // North badge & legend inside top corners of the map.
-        var badgeSize = 0.032f * u;
+        // Crosshair at snapped cursor cell.
+        if (cursorCell is { } cur && WorldCellToScreen(map, cur.WorldX, cur.WorldZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1, out var sx, out var sy))
+        {
+            var arm = 0.010f * u;
+            ui.DrawRect(UiLayer.Window, sx - arm, sy - 1f, sx + arm, sy + 1f, AccentBlue, 0, 0);
+            ui.DrawRect(UiLayer.Window, sx - 1f, sy - arm, sx + 1f, sy + arm, AccentBlue, 0, 0);
+            ui.DrawRect(UiLayer.Window, sx - 4f, sy - 4f, sx + 4f, sy + 4f, White, 1f, 1.5f);
+        }
+
+        // North badge inside top-right corner of the map.
+        var badgeSize = 0.030f * u;
         ui.DrawRect(UiLayer.Window, mapRight - badgeSize - 10, y + 10, mapRight - 10, y + 10 + badgeSize, new Color(10, 14, 24, 200), 4f, 0);
         ui.DrawRect(UiLayer.Window, mapRight - badgeSize - 10, y + 10, mapRight - 10, y + 10 + badgeSize, GoldSoft, 4f, 1f);
-        var nw = ui.MeasureText("N", 0.019f * u).Width;
-        ui.DrawText(UiLayer.Window, mapRight - 10 - (badgeSize + nw) / 2f, y + 10 + 0.005f * u, "N", Gold, 0.019f * u);
+        var nw = ui.MeasureText("N", 0.018f * u).Width;
+        ui.DrawText(UiLayer.Window, mapRight - 10 - (badgeSize + nw) / 2f, y + 10 + 0.005f * u, "N", Gold, 0.018f * u);
 
-        DrawTelemetryBar(ui, x, mapBottom + 0.008f * u, w, telemetryH, u, map, cursorCell);
+        DrawTelemetryBar(ui, x, mapBottom + 0.008f * u, w, telemetryH, u, map, cursorCell is { } c ? (c.LocalX, c.LocalZ) : null);
     }
 
-    private void HandleMapInput(UiDraw ui, PlannerClientConfig s, DecodedMap map, float drawX, float drawY, float drawW, float drawH, bool gamepad)
+    private void DrawPlannedRoadsOverlay(
+        UiDraw ui, PlannerClientConfig s, DecodedMap map,
+        float drawX, float drawY, float drawW, float drawH,
+        float u0, float v0, float u1, float v1, float u,
+        (int LocalX, int LocalZ, int WorldX, int WorldZ)? cursorCell)
+    {
+        var mapRight = drawX + drawW;
+        var mapBottom = drawY + drawH;
+
+        // Live rubber-band preview from the active chain's tail to the hovered cursor.
+        if (_activeChain is { Count: > 0 } active && cursorCell is { } cur)
+        {
+            var tail = active[^1];
+            var target = new RoadPoint(cur.WorldX, cur.WorldZ);
+            if (tail != target)
+            {
+                var p0 = WorldCellToUnclampedScreen(map, tail.CellX, tail.CellZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1);
+                var p1 = WorldCellToUnclampedScreen(map, target.CellX, target.CellZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1);
+                var diff = p1 - p0;
+                var pxLen = diff.Length();
+                if (pxLen > 2f)
+                {
+                    var stats = RoadGeometry.MeasureSegment(tail, target, map.SampleWorldSurfaceCellY);
+                    var segColor = stats.SlopePercent > 30f ? ErrorCoral : stats.SlopePercent > 15f ? WarnAmber : AccentBlue;
+                    var pxPerCell = drawW / ((u1 - u0) * map.Width);
+                    var halfRoadPx = Math.Clamp(s.RoadWidthMetres, 1, 8) * pxPerCell;
+                    var perp = new Vector2(-diff.Y / pxLen, diff.X / pxLen);
+
+                    var steps = Math.Clamp((int)(pxLen / 7f), 2, 180);
+                    for (var i = 0; i <= steps; i++)
+                    {
+                        var t = i / (float)steps;
+                        var pt = p0 + diff * t;
+                        if (pt.X >= drawX && pt.X <= mapRight && pt.Y >= drawY && pt.Y <= mapBottom)
+                            ui.DrawRect(UiLayer.Window, pt.X - 2f, pt.Y - 2f, pt.X + 2f, pt.Y + 2f, segColor, 1f, 0);
+
+                        if (halfRoadPx >= 4f && (i & 1) == 0)
+                        {
+                            var eL = pt + perp * halfRoadPx;
+                            var eR = pt - perp * halfRoadPx;
+                            var edgeCol = new Color(segColor.R, segColor.G, segColor.B, 145);
+                            if (eL.X >= drawX && eL.X <= mapRight && eL.Y >= drawY && eL.Y <= mapBottom)
+                                ui.DrawRect(UiLayer.Window, eL.X - 1.5f, eL.Y - 1.5f, eL.X + 1.5f, eL.Y + 1.5f, edgeCol, 0, 0);
+                            if (eR.X >= drawX && eR.X <= mapRight && eR.Y >= drawY && eR.Y <= mapBottom)
+                                ui.DrawRect(UiLayer.Window, eR.X - 1.5f, eR.Y - 1.5f, eR.X + 1.5f, eR.Y + 1.5f, edgeCol, 0, 0);
+                        }
+                    }
+
+                    // Live floating readout near the cursor: length, elevation change, grade %.
+                    var sign = stats.DeltaElevMetres >= 0.05f ? "+" : "";
+                    var tag = $"{stats.LengthMetres:0.#} m · {sign}{stats.DeltaElevMetres:0.#} m ({stats.SlopePercent:0}%)";
+                    var tagSz = 0.0155f * u;
+                    var (tw, th) = ui.MeasureText(tag, tagSz);
+                    var bx = Math.Clamp(p1.X + 14f, drawX + 6f, mapRight - tw - 18f);
+                    var by = Math.Clamp(p1.Y - th - 16f, drawY + 6f, mapBottom - th - 14f);
+                    ui.DrawRect(UiLayer.Window, bx - 6f, by - 4f, bx + tw + 6f, by + th + 4f, new Color(10, 14, 24, 225), 4f, 0);
+                    ui.DrawRect(UiLayer.Window, bx - 6f, by - 4f, bx + tw + 6f, by + th + 4f, segColor, 4f, 1.2f);
+                    ui.DrawText(UiLayer.Window, bx, by, tag, White, tagSz);
+                }
+            }
+        }
+
+        // Draw waypoint pins for every placed chain.
+        var pinR = Math.Max(3.5f, 0.0048f * u);
+        foreach (var chain in _chains)
+        {
+            for (var i = 0; i < chain.Count; i++)
+            {
+                var wp = chain[i];
+                if (!WorldCellToScreen(map, wp.CellX, wp.CellZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1, out var wx, out var wy))
+                    continue;
+
+                var isActiveTail = ReferenceEquals(chain, _activeChain) && i == chain.Count - 1;
+                var fill = isActiveTail ? AccentBlue : White;
+                var rim = isActiveTail ? White : Gold;
+                ui.DrawRect(UiLayer.Window, wx - pinR - 1.5f, wy - pinR - 1.5f, wx + pinR + 1.5f, wy + pinR + 1.5f, new Color(0, 0, 0, 210), 2f, 0);
+                ui.DrawRect(UiLayer.Window, wx - pinR, wy - pinR, wx + pinR, wy + pinR, fill, 2f, 0);
+                ui.DrawRect(UiLayer.Window, wx - pinR - 1f, wy - pinR - 1f, wx + pinR + 1f, wy + pinR + 1f, rim, 2f, 1.2f);
+            }
+        }
+    }
+
+    private enum MapClickAction { None, Place, FinishChain }
+
+    private MapClickAction HandleMapInput(UiDraw ui, PlannerClientConfig s, DecodedMap map, float drawX, float drawY, float drawW, float drawH, bool gamepad)
     {
         var dt = (float)Math.Clamp(ui.DeltaSeconds, 0.001, 0.1);
+        var span = 1f / _zoom;
+        var action = MapClickAction.None;
+
+        // Smooth WASD panning scaled to current zoom.
+        var panBits = Volatile.Read(ref _panKeys);
+        if (panBits != 0)
+        {
+            var vx = ((panBits & PanBitD) != 0 ? 1f : 0f) - ((panBits & PanBitA) != 0 ? 1f : 0f);
+            var vy = ((panBits & PanBitS) != 0 ? 1f : 0f) - ((panBits & PanBitW) != 0 ? 1f : 0f);
+            var len = MathF.Sqrt(vx * vx + vy * vy);
+            if (len > 0.001f)
+            {
+                const float wasdSpeed = 0.68f;
+                _viewCenterX += (vx / len) * wasdSpeed * span * dt;
+                _viewCenterY += (vy / len) * wasdSpeed * span * dt;
+            }
+        }
 
         // Mouse wheel zoom around pointer.
         var wheel = Interlocked.Exchange(ref _wheelNotches, 0);
@@ -510,28 +776,52 @@ internal sealed partial class PlannerMode
             _viewCenterY = mapV - (relY - 0.5f) * (2f * halfAfter);
         }
 
-        // Right-drag or middle-drag to pan the map.
-        var panDown = ui.ButtonHeld(UiMouseButton.Right) || ui.ButtonHeld(UiMouseButton.Middle);
+        // Mouse interactions over map: Left-click places waypoint; Right/Middle drag pans; quick Right-click finishes chain.
+        var leftDown = ui.ButtonHeld(UiMouseButton.Left);
+        var rightDown = ui.ButtonHeld(UiMouseButton.Right);
+        var middleDown = ui.ButtonHeld(UiMouseButton.Middle);
+        var panDown = rightDown || middleDown;
+
         if (ui.Pointer is { } ptr)
         {
             var overMap = ptr.X >= drawX && ptr.X <= drawX + drawW && ptr.Y >= drawY && ptr.Y <= drawY + drawH;
-            if (!_panning && panDown && !_panButtonWasDown && overMap)
+
+            if (leftDown && !_leftButtonWasDown && overMap && !_panning)
+                action = MapClickAction.Place;
+
+            var panJustPressed = (rightDown && !_rightButtonWasDown) || (middleDown && !_middleButtonWasDown);
+            if (!_panning && panJustPressed && overMap)
             {
                 _panning = true;
+                _panStartPointer = ptr;
                 _panLastPointer = ptr;
+                _panMoved = false;
             }
             if (_panning && panDown)
             {
                 var dx = ptr.X - _panLastPointer.X;
                 var dy = ptr.Y - _panLastPointer.Y;
                 _panLastPointer = ptr;
-                var span = 1f / _zoom;
-                _viewCenterX -= (dx / drawW) * span;
-                _viewCenterY -= (dy / drawH) * span;
+                if (Vector2.Distance(ptr, _panStartPointer) > 6f)
+                    _panMoved = true;
+                if (_panMoved)
+                {
+                    _viewCenterX -= (dx / drawW) * span;
+                    _viewCenterY -= (dy / drawH) * span;
+                }
             }
+            if (!rightDown && _rightButtonWasDown && _panning && !_panMoved && overMap)
+                action = MapClickAction.FinishChain;
         }
-        if (!panDown) _panning = false;
-        _panButtonWasDown = panDown;
+
+        if (!panDown)
+        {
+            _panning = false;
+            _panMoved = false;
+        }
+        _leftButtonWasDown = leftDown;
+        _rightButtonWasDown = rightDown;
+        _middleButtonWasDown = middleDown;
 
         // Controller sticks & triggers while Map has focus.
         if (gamepad && _mapFocus && PadInput.Available)
@@ -539,25 +829,24 @@ internal sealed partial class PlannerMode
             var pad = PadInput.Read();
             if (pad.Connected)
             {
-                var span = 1f / _zoom;
                 if (pad.RightTrigger > 0.08f)
                     _zoom = Math.Clamp(_zoom * (1f + pad.RightTrigger * 1.6f * dt), MinZoom, MaxZoom);
                 if (pad.LeftTrigger > 0.08f)
                     _zoom = Math.Clamp(_zoom / (1f + pad.LeftTrigger * 1.6f * dt), MinZoom, MaxZoom);
 
+                var curSpan = 1f / _zoom;
                 if (pad.RightStick.LengthSquared() > 0.01f)
                 {
-                    _viewCenterX += pad.RightStick.X * 0.65f * span * dt;
-                    _viewCenterY -= pad.RightStick.Y * 0.65f * span * dt;
+                    _viewCenterX += pad.RightStick.X * 0.65f * curSpan * dt;
+                    _viewCenterY -= pad.RightStick.Y * 0.65f * curSpan * dt;
                 }
                 if (pad.LeftStick.LengthSquared() > 0.01f)
                 {
-                    _padCursorX = Math.Clamp(_padCursorX + pad.LeftStick.X * 0.55f * span * dt, 0f, 1f);
-                    _padCursorY = Math.Clamp(_padCursorY - pad.LeftStick.Y * 0.55f * span * dt, 0f, 1f);
+                    _padCursorX = Math.Clamp(_padCursorX + pad.LeftStick.X * 0.55f * curSpan * dt, 0f, 1f);
+                    _padCursorY = Math.Clamp(_padCursorY - pad.LeftStick.Y * 0.55f * curSpan * dt, 0f, 1f);
                 }
 
-                // D-pad nudges cursor by 1 grid step (or 1 cell if grid is off).
-                var stepCells = s.GridEnabled ? Math.Max(1, s.GridSizeMetres * 2) : 1;
+                var stepCells = s.GridEnabled ? GridStepCells(s.GridSizeMetres) : 1;
                 var stepU = stepCells / (float)Math.Max(1, map.Width);
                 var stepV = stepCells / (float)Math.Max(1, map.Depth);
                 if (ui.KeyPressed(UiKey.GamepadDpadLeft, repeat: true, claim: true)) _padCursorX = Math.Clamp(_padCursorX - stepU, 0f, 1f);
@@ -566,18 +855,49 @@ internal sealed partial class PlannerMode
                 if (ui.KeyPressed(UiKey.GamepadDpadDown, repeat: true, claim: true)) _padCursorY = Math.Clamp(_padCursorY + stepV, 0f, 1f);
             }
         }
+
+        return action;
     }
 
-    private static void DrawGridOverlay(UiDraw ui, DecodedMap map, int gridSizeMetres, float drawX, float drawY, float drawW, float drawH,
+    private static int GridStepCells(float gridSizeMetres) => Math.Max(1, (int)MathF.Round(gridSizeMetres * 2f));
+
+    private static Vector2 WorldCellToUnclampedScreen(DecodedMap map, int worldX, int worldZ,
+        float drawX, float drawY, float drawW, float drawH, float u0, float v0, float u1, float v1)
+    {
+        var mapU = (worldX - map.Snapshot.OriginCellX + 0.5f) / map.Width;
+        var mapV = 1f - (worldZ - map.Snapshot.OriginCellZ + 0.5f) / map.Depth;
+        return new Vector2(
+            drawX + (mapU - u0) / (u1 - u0) * drawW,
+            drawY + (mapV - v0) / (v1 - v0) * drawH);
+    }
+
+    private static bool WorldCellToScreen(DecodedMap map, int worldX, int worldZ,
+        float drawX, float drawY, float drawW, float drawH, float u0, float v0, float u1, float v1,
+        out float sx, out float sy)
+    {
+        var mapU = (worldX - map.Snapshot.OriginCellX + 0.5f) / map.Width;
+        var mapV = 1f - (worldZ - map.Snapshot.OriginCellZ + 0.5f) / map.Depth;
+        if (mapU < u0 || mapU > u1 || mapV < v0 || mapV > v1)
+        {
+            sx = 0;
+            sy = 0;
+            return false;
+        }
+        sx = drawX + (mapU - u0) / (u1 - u0) * drawW;
+        sy = drawY + (mapV - v0) / (v1 - v0) * drawH;
+        return true;
+    }
+
+    private static void DrawGridOverlay(UiDraw ui, DecodedMap map, float gridSizeMetres, float drawX, float drawY, float drawW, float drawH,
         float u0, float v0, float u1, float v1)
     {
-        var stepCells = Math.Max(2, gridSizeMetres * 2);
+        var stepCells = GridStepCells(gridSizeMetres);
         var pxPerCellX = drawW / ((u1 - u0) * map.Width);
         var pxPerCellZ = drawH / ((v1 - v0) * map.Depth);
         var pxStep = Math.Min(pxPerCellX, pxPerCellZ) * stepCells;
-        if (pxStep < 6f) return; // avoid visual clutter when very dense
+        if (pxStep < 5f) return;
 
-        var alpha = (byte)Math.Clamp((int)((pxStep - 4f) * 3.5f), 18, 70);
+        var alpha = (byte)Math.Clamp((int)((pxStep - 3.5f) * 3.5f), 16, 70);
         var color = new Color(255, 255, 255, alpha);
 
         var minWorldX = map.Snapshot.OriginCellX + (int)MathF.Floor(u0 * map.Width);
@@ -619,42 +939,43 @@ internal sealed partial class PlannerMode
         }
         else
         {
-            text = "Move cursor over the map to inspect coordinates and elevation.";
+            text = "Click map to place road waypoints · Move cursor to inspect elevation.";
         }
-        ui.DrawText(UiLayer.Window, x + 0.012f * u, y + (h - 0.018f * u) / 2f, text, White, 0.018f * u);
+        ui.DrawText(UiLayer.Window, x + 0.012f * u, y + (h - 0.0175f * u) / 2f, text, White, 0.0175f * u);
     }
 
     private void DrawFooter(UiDraw ui, float left, float right, float y, float u, bool gamepad)
     {
         ui.DrawRect(UiLayer.Window, left, y - 0.006f * u, right, y - 0.0045f * u, GoldSoft, 0, 0);
-        var midY = y + 0.018f * u;
-        var textSize = 0.017f * u;
+        var midY = y + 0.017f * u;
+        var textSize = 0.0165f * u;
 
         if (gamepad)
         {
             (UiPadButton Button, string Label)[] hints =
             [
-                (UiPadButton.TriggerLeft, "Zoom Out"),
-                (UiPadButton.TriggerRight, "Zoom In"),
+                (UiPadButton.FaceBottom, _mapFocus ? "Place Point" : "Select"),
+                (UiPadButton.FaceRight, _activeChain is not null ? "Finish Road" : "Close"),
+                (UiPadButton.FaceLeft, TotalWaypointCount() > 0 ? "Undo Pt" : "Refresh"),
+                (UiPadButton.FaceTop, "Grid"),
                 (UiPadButton.ShoulderLeft, _mapFocus ? "Sidebar" : "Map"),
                 (UiPadButton.ShoulderRight, "Grid Size"),
-                (UiPadButton.FaceTop, "Grid"),
-                (UiPadButton.FaceLeft, "Refresh"),
-                (UiPadButton.FaceRight, "Close"),
+                (UiPadButton.TriggerLeft, "Zoom Out"),
+                (UiPadButton.TriggerRight, "Zoom In"),
             ];
             var curX = left;
-            var gh = 0.024f * u;
+            var gh = 0.023f * u;
             foreach (var (btn, label) in hints)
             {
                 var gw = PadHints.DrawGlyph(ui, curX, midY, gh, btn);
-                curX += (gw > 0 ? gw + 6 : 0);
+                curX += (gw > 0 ? gw + 5 : 0);
                 ui.DrawText(UiLayer.Window, curX, midY - textSize * 0.55f, label, Soft, textSize);
-                curX += ui.MeasureText(label, textSize).Width + 0.024f * u;
+                curX += ui.MeasureText(label, textSize).Width + 0.020f * u;
             }
         }
         else
         {
-            var hint = "Wheel: Zoom   ·   Right / Middle Drag: Pan   ·   G: Grid   ·   R: Refresh   ·   Tab / Esc: Close";
+            var hint = "L-Click: Place Point  ·  R-Click: Finish Road  ·  WASD / R-Drag: Pan  ·  Wheel: Zoom  ·  Z: Undo Pt  ·  G: Grid  ·  Tab / Esc: Close";
             ui.DrawText(UiLayer.Window, left, midY - textSize * 0.55f, hint, Soft, textSize);
         }
     }
@@ -663,23 +984,31 @@ internal sealed partial class PlannerMode
 
     private void CycleGridSize(PlannerClientConfig s)
     {
-        var idx = Array.IndexOf(GridSizes, s.GridSizeMetres);
+        var idx = -1;
+        for (var i = 0; i < GridSizes.Length; i++)
+            if (MathF.Abs(GridSizes[i] - s.GridSizeMetres) < 0.05f) { idx = i; break; }
         s.GridSizeMetres = GridSizes[(idx + 1) % GridSizes.Length];
         SaveConfigLater();
     }
 
-    private static bool DrawButton(UiDraw ui, string id, string label, float x, float y, float w, float h, float u, bool active)
+    private static bool DrawButton(UiDraw ui, string id, string label, float x, float y, float w, float h, float u, bool active, bool enabled = true)
     {
         Place(ui, x, y);
-        var clicked = ui.Selectable($"##{id}", active, w, h);
+        var clicked = ui.Selectable($"##{id}", active, w, h) && enabled;
         var r = ui.LastItem;
-        var bg = active ? ButtonActive : r.Hovered || r.Focused ? new Color(62, 76, 108, 235) : ButtonFill;
-        var edge = active || r.Focused ? Gold : GoldSoft;
+        var bg = !enabled ? ButtonDisabled
+            : active ? ButtonActive
+            : r.Hovered || r.Focused ? new Color(62, 76, 108, 235)
+            : ButtonFill;
+        var edge = !enabled ? new Color(160, 160, 175, 45)
+            : active || r.Focused ? Gold
+            : GoldSoft;
         ui.DrawRect(UiLayer.Window, r.MinX, r.MinY, r.MaxX, r.MaxY, bg, 0.004f * u, 0);
-        ui.DrawRect(UiLayer.Window, r.MinX, r.MinY, r.MaxX, r.MaxY, edge, 0.004f * u, active || r.Focused ? 1.5f : 1f);
-        var size = 0.0175f * u;
+        ui.DrawRect(UiLayer.Window, r.MinX, r.MinY, r.MaxX, r.MaxY, edge, 0.004f * u, enabled && (active || r.Focused) ? 1.5f : 1f);
+        var size = 0.0165f * u;
         var (tw, th) = ui.MeasureText(label, size);
-        ui.DrawText(UiLayer.Window, r.MinX + (w - tw) / 2f, r.MinY + (h - th) / 2f, label, active ? White : new Color(235, 235, 240, 235), size);
+        var textColor = !enabled ? new Color(180, 184, 196, 120) : active ? White : new Color(235, 235, 240, 235);
+        ui.DrawText(UiLayer.Window, r.MinX + (w - tw) / 2f, r.MinY + (h - th) / 2f, label, textColor, size);
         return clicked;
     }
 

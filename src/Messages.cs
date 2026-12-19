@@ -120,6 +120,115 @@ public sealed record MapSnapshot(
             r.Bytes(MaxPayloadBytes));
 }
 
+/// <summary>One world-cell waypoint on a planned road chain.</summary>
+public readonly record struct RoadPoint(int CellX, int CellZ);
+
+/// <summary>Player to server: compute exact voxel changes, building conflicts and material costs for a planned road.</summary>
+public sealed record RoadPreviewRequest(
+    uint Seq,
+    byte MaterialId,
+    int WidthMetres,
+    bool HugTerrain,
+    List<List<RoadPoint>> Chains) : INetMessage<RoadPreviewRequest>
+{
+    public const int MaxChains = 32;
+    public const int MaxPointsPerChain = 64;
+
+    public void Encode(NetWriter w)
+    {
+        w.UInt32(Seq).Byte(MaterialId).Int32(WidthMetres).Bool(HugTerrain);
+        var chainCount = Math.Min(Chains.Count, MaxChains);
+        w.UInt16((ushort)chainCount);
+        for (var i = 0; i < chainCount; i++)
+        {
+            var chain = Chains[i];
+            var ptCount = Math.Min(chain.Count, MaxPointsPerChain);
+            w.UInt16((ushort)ptCount);
+            for (var j = 0; j < ptCount; j++)
+                w.Int32(chain[j].CellX).Int32(chain[j].CellZ);
+        }
+    }
+
+    public static RoadPreviewRequest Decode(ref NetReader r)
+    {
+        var seq = r.UInt32();
+        var mat = r.Byte();
+        var width = Math.Clamp(r.Int32(), 1, 8);
+        var hug = r.Bool();
+        var chainCount = Math.Min((int)r.UInt16(), MaxChains);
+        var chains = new List<List<RoadPoint>>(chainCount);
+        for (var i = 0; i < chainCount; i++)
+        {
+            var ptCount = Math.Min((int)r.UInt16(), MaxPointsPerChain);
+            var chain = new List<RoadPoint>(ptCount);
+            for (var j = 0; j < ptCount; j++)
+                chain.Add(new RoadPoint(r.Int32(), r.Int32()));
+            chains.Add(chain);
+        }
+        return new RoadPreviewRequest(seq, mat, width, hug, chains);
+    }
+}
+
+/// <summary>Server to player: exact voxel & material cost preview for the current road plan.</summary>
+public sealed record RoadPreviewResult(
+    uint Seq,
+    bool Ok,
+    string Message,
+    bool Creative,
+    byte MaterialId,
+    uint ItemId,
+    int FootprintColumns,
+    int CellsToPlace,
+    int CellsToCarve,
+    int BuildingConflicts,
+    int OutsideBaseColumns,
+    int ItemsNeeded,
+    int ItemsInBag,
+    int ItemsInBaseChests,
+    int ItemsInOtherBases,
+    float TotalLengthMetres,
+    float MaxSlopePercent) : INetMessage<RoadPreviewResult>
+{
+    public void Encode(NetWriter w) =>
+        w.UInt32(Seq)
+         .Bool(Ok)
+         .String(Message)
+         .Bool(Creative)
+         .Byte(MaterialId)
+         .UInt32(ItemId)
+         .Int32(FootprintColumns)
+         .Int32(CellsToPlace)
+         .Int32(CellsToCarve)
+         .Int32(BuildingConflicts)
+         .Int32(OutsideBaseColumns)
+         .Int32(ItemsNeeded)
+         .Int32(ItemsInBag)
+         .Int32(ItemsInBaseChests)
+         .Int32(ItemsInOtherBases)
+         .Single(TotalLengthMetres)
+         .Single(MaxSlopePercent);
+
+    public static RoadPreviewResult Decode(ref NetReader r) =>
+        new(
+            r.UInt32(),
+            r.Bool(),
+            r.String(300),
+            r.Bool(),
+            r.Byte(),
+            r.UInt32(),
+            r.Int32(),
+            r.Int32(),
+            r.Int32(),
+            r.Int32(),
+            r.Int32(),
+            r.Int32(),
+            r.Int32(),
+            r.Int32(),
+            r.Int32(),
+            r.Single(),
+            r.Single());
+}
+
 /// <summary>Server to player: a short message for the menu or toast.</summary>
 public sealed record Notice(string Text, byte Kind) : INetMessage<Notice>
 {

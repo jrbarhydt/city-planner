@@ -25,7 +25,7 @@
     <KilnRef Include="Blocks;Build;Chat;Client;Content;Game;Gameplay;Items;Network;Players;Queries;Rules;Saves;Ui;World" />
     <None Include="kiln.mod.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="mod-icon.png" Condition="Exists('mod-icon.png')" CopyToOutputDirectory="PreserveNewest" />
-    <EmbeddedResource Include="assets\*.png" LogicalName="%(Filename)%(Extension)" />
+    <None Include="assets\**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <Target Name="AddKilnReferences" BeforeTargets="ResolveAssemblyReferences">
@@ -41,8 +41,10 @@
     <ItemGroup>
       <ModFile Include="$(OutDir)$(AssemblyName).dll;$(OutDir)$(AssemblyName).pdb;$(OutDir)kiln.mod.json" />
       <ModFile Include="$(OutDir)mod-icon.png" Condition="Exists('$(OutDir)mod-icon.png')" />
+      <ModAsset Include="$(OutDir)assets\**" />
     </ItemGroup>
     <Copy SourceFiles="@(ModFile)" DestinationFolder="$(KilnDir)\mods\$(KilnModId)" />
+    <Copy SourceFiles="@(ModAsset)" DestinationFolder="$(KilnDir)\mods\$(KilnModId)\assets\%(RecursiveDir)" Condition="'@(ModAsset)' != ''" />
     <Message Importance="high" Text="Copied $(KilnModId) to $(KilnDir)\mods\$(KilnModId)" />
   </Target>
 
@@ -58,9 +60,11 @@
     <ItemGroup>
       <PackFile Include="$(OutDir)$(AssemblyName).dll;$(OutDir)kiln.mod.json;README.md;LICENSE" />
       <PackFile Include="$(OutDir)mod-icon.png" Condition="Exists('$(OutDir)mod-icon.png')" />
+      <PackAsset Include="$(OutDir)assets\**" />
     </ItemGroup>
     <RemoveDir Directories="$(KilnPackStage)" />
     <Copy SourceFiles="@(PackFile)" DestinationFolder="$(KilnPackStage)$(KilnModId)" />
+    <Copy SourceFiles="@(PackAsset)" DestinationFolder="$(KilnPackStage)$(KilnModId)\assets\%(RecursiveDir)" Condition="'@(PackAsset)' != ''" />
     <MakeDir Directories="$(KilnPackageOutputPath)" />
     <ZipDirectory SourceDirectory="$(KilnPackStage)" DestinationFile="$(KilnPackZip)" Overwrite="true" />
     <Message Importance="high" Text="Packed $(KilnPackZip)" />
