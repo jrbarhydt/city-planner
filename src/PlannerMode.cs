@@ -4,13 +4,16 @@ namespace CityPlanner;
 
 /// <summary>
 /// Client half of City Planner: tracks the held item, claims Tab / LT while the Planner Hammer is held, captures
-/// mouse wheel zoom and WASD panning while the menu is open, and manages topographic map textures and road plans.
+/// mouse wheel zoom and WASD panning while the menu is open, and manages topographic map textures, road plans, builds,
+/// and session undo.
 /// </summary>
 internal sealed partial class PlannerMode(
     Logger log,
     ModConfig<PlannerClientConfig> config,
     Action<MapRequest> requestMap,
     Action<RoadPreviewRequest> requestPreview,
+    Action<RoadBuildRequest> requestBuild,
+    Action<RoadUndoRequest> requestUndo,
     Action<Action> onTick) : IDisposable
 {
     private const int PanBitW = 1 << 0;
@@ -31,7 +34,7 @@ internal sealed partial class PlannerMode(
     private UiImage? _mapImage;
     private bool _renderedContours;
 
-    // Road plan state (mutated on the render thread inside DrawMenu / cleared on fresh map if base changed).
+    // Road plan state (mutated on the render thread inside DrawMenu).
     private readonly List<List<RoadPoint>> _chains = [];
     private List<RoadPoint>? _activeChain;
     private RoadGeometry.Footprint _footprint;
@@ -39,6 +42,15 @@ internal sealed partial class PlannerMode(
     private volatile bool _previewLoading;
     private int _previewSeq;
     private long _previewDueMs;
+
+    // Build / undo state.
+    private volatile bool _building;
+    private volatile int _undoCount;
+    private volatile string? _actionFeedback;
+    private volatile bool _actionFeedbackError;
+    private long _actionFeedbackUntilMs;
+    private int _buildSeq;
+    private volatile bool _clearPlanOnNextFrame;
 
     private KeyBinding? _openKey;
     private KeyListener? _inputListener;
@@ -114,6 +126,7 @@ internal sealed partial class PlannerMode(
     {
         var creativeChanged = _state is { } prev && prev.Creative != state.Creative;
         _state = state;
+        _undoCount = state.UndoCount;
         Follow();
         if (creativeChanged && HasAnySegments())
             SchedulePreview(immediate: true);
@@ -158,15 +171,16 @@ internal sealed partial class PlannerMode(
         _scanStatus = null;
         if (!sameBase)
         {
-            ClearRoadPlanInternal(rerender: false);
+            _clearPlanOnNextFrame = true;
             ResetViewToMap(decoded);
         }
 
         var showContours = config.Value.ShowContours;
         _renderedContours = showContours;
         _basePixels = TopoRenderer.RenderBasePixels(decoded, showContours);
-        RecomputeFootprintAndComposite(decoded, logTiming: true);
-        if (HasAnySegments())
+        var overlayCols = sameBase && !_clearPlanOnNextFrame ? _footprint.Columns : null;
+        _pendingPng = TopoRenderer.EncodeWithOverlay(decoded, _basePixels, overlayCols, log, logTiming: true);
+        if (sameBase && !_clearPlanOnNextFrame && HasAnySegments())
             SchedulePreview(immediate: true);
     }
 
@@ -176,6 +190,35 @@ internal sealed partial class PlannerMode(
             return;
         _preview = result;
         _previewLoading = false;
+    }
+
+    public void OnRoadBuild(RoadBuildResult result)
+    {
+        if (result.Seq != (uint)Volatile.Read(ref _buildSeq))
+            return;
+        _building = false;
+        _undoCount = result.UndoCount;
+        SetFeedback(result.Message, isError: !result.Ok);
+        Hud.Toast(result.Message, result.Ok ? ToastKind.Success : ToastKind.Warning);
+
+        if (result.Ok)
+        {
+            _clearPlanOnNextFrame = true;
+            RequestFreshMap();
+        }
+    }
+
+    public void OnRoadUndo(RoadUndoResult result)
+    {
+        if (result.Seq != (uint)Volatile.Read(ref _buildSeq))
+            return;
+        _building = false;
+        _undoCount = result.UndoCount;
+        SetFeedback(result.Message, isError: !result.Ok);
+        Hud.Toast(result.Message, result.Ok ? ToastKind.Success : ToastKind.Warning);
+
+        if (result.Ok)
+            RequestFreshMap();
     }
 
     public void OnNotice(Notice notice)
@@ -255,7 +298,7 @@ internal sealed partial class PlannerMode(
         RecomputeFootprintAndComposite(map, logTiming: true);
     }
 
-    // ---- Road plan mutations (render thread) ----
+    // ---- Road plan mutations & build/undo dispatch (render thread) ----
 
     private bool HasAnySegments()
     {
@@ -271,8 +314,57 @@ internal sealed partial class PlannerMode(
         return n;
     }
 
+    private bool CanBuildNow()
+    {
+        if (_building || !HasAnySegments()) return false;
+        if (_preview is not { Ok: true } p) return false;
+        if (p.CellsToPlace == 0 && p.CellsToCarve == 0) return false;
+        if (p.Creative || _state?.Creative == true) return true;
+        return (p.ItemsInBag + p.ItemsInBaseChests + p.ItemsInOtherBases) >= p.ItemsNeeded;
+    }
+
+    private void TriggerBuildRoad()
+    {
+        if (!CanBuildNow()) return;
+        var s = config.Value;
+        var copy = new List<List<RoadPoint>>(_chains.Count);
+        foreach (var c in _chains)
+            if (c.Count >= 2) copy.Add([.. c]);
+        if (copy.Count == 0) return;
+
+        var seq = (uint)Interlocked.Increment(ref _buildSeq);
+        _building = true;
+        SetFeedback("Building road...", isError: false);
+        var req = new RoadBuildRequest(
+            seq,
+            (byte)Math.Clamp(s.SelectedMaterial, 0, 255),
+            Math.Clamp(s.RoadWidthMetres, 1, 8),
+            s.HugTerrain,
+            s.GiveBackToChests,
+            copy);
+        Client.Post(() => requestBuild(req));
+    }
+
+    private void TriggerUndoBuild()
+    {
+        if (_building || _undoCount <= 0) return;
+        var seq = (uint)Interlocked.Increment(ref _buildSeq);
+        _building = true;
+        SetFeedback("Undoing last road build...", isError: false);
+        var req = new RoadUndoRequest(seq, config.Value.GiveBackToChests);
+        Client.Post(() => requestUndo(req));
+    }
+
+    private void SetFeedback(string message, bool isError)
+    {
+        _actionFeedback = message;
+        _actionFeedbackError = isError;
+        _actionFeedbackUntilMs = Environment.TickCount64 + 6500;
+    }
+
     private void AddWaypoint(RoadPoint pt)
     {
+        if (_building) return;
         if (_activeChain is null)
         {
             if (_chains.Count >= RoadPreviewRequest.MaxChains) return;
@@ -301,6 +393,7 @@ internal sealed partial class PlannerMode(
 
     private void UndoLastPoint()
     {
+        if (_building) return;
         if (_activeChain is { Count: > 0 })
         {
             _activeChain.RemoveAt(_activeChain.Count - 1);
@@ -378,6 +471,12 @@ internal sealed partial class PlannerMode(
 
     private void PumpDebouncedPreview()
     {
+        if (_clearPlanOnNextFrame)
+        {
+            _clearPlanOnNextFrame = false;
+            ClearRoadPlanInternal(rerender: false);
+        }
+
         var due = _previewDueMs;
         if (due == 0 || Environment.TickCount64 < due) return;
         _previewDueMs = 0;

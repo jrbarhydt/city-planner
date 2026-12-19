@@ -4,7 +4,7 @@ namespace CityPlanner;
 
 /// <summary>
 /// City Planner: craft the Planner Hammer at the Workbench, hold it inside a Flame Altar base, and press Tab (LT on a
-/// controller) to open a top-down topographic map of your base and plan roads.
+/// controller) to open a top-down topographic map of your base and build roads.
 /// </summary>
 public sealed class CityPlannerMod : Mod
 {
@@ -25,6 +25,7 @@ public sealed class CityPlannerMod : Mod
     private readonly HashSet<EntityId> _scanning = [];
     private readonly HashSet<EntityId> _previewing = [];
     private readonly Dictionary<EntityId, RoadPreviewRequest> _queuedPreview = [];
+    private readonly HashSet<EntityId> _acting = [];
 
     private static bool RunsWorld => !(Client.Available && Client.IsRemote) && World.Available;
 
@@ -39,17 +40,21 @@ public sealed class CityPlannerMod : Mod
         if (Ui.Available)
         {
             _clientConfig = Config.Register<PlannerClientConfig>(ConfigKind.Client);
-            _mode = new PlannerMode(Log, _clientConfig, SendToServer, SendToServer, Context.Scheduler.Post);
+            _mode = new PlannerMode(Log, _clientConfig, SendToServer, SendToServer, SendToServer, SendToServer, Context.Scheduler.Post);
         }
 
         // Register in the same order on both sides; raise the version whenever a message changes.
-        _channel = Network.Channel(ChannelName, "2", maxMessageBytes: 512 * 1024)
+        _channel = Network.Channel(ChannelName, "3", maxMessageBytes: 512 * 1024)
             .Register<PlannerState>((m, _) => _mode?.OnState(m), NetDirection.ToClient)
             .Register<MaterialList>((m, _) => _mode?.OnMaterials(m), NetDirection.ToClient)
             .Register<MapRequest>((m, ctx) => Context.Scheduler.Post(() => _ = HandleMapRequest(ctx.Player, m)), NetDirection.ToServer)
             .Register<MapSnapshot>((m, _) => _mode?.OnMapSnapshot(m), NetDirection.ToClient)
             .Register<RoadPreviewRequest>((m, ctx) => Context.Scheduler.Post(() => _ = HandleRoadPreviewRequest(ctx.Player, m)), NetDirection.ToServer)
             .Register<RoadPreviewResult>((m, _) => _mode?.OnRoadPreview(m), NetDirection.ToClient)
+            .Register<RoadBuildRequest>((m, ctx) => Context.Scheduler.Post(() => _ = HandleRoadBuildRequest(ctx.Player, m)), NetDirection.ToServer)
+            .Register<RoadBuildResult>((m, _) => _mode?.OnRoadBuild(m), NetDirection.ToClient)
+            .Register<RoadUndoRequest>((m, ctx) => Context.Scheduler.Post(() => _ = HandleRoadUndoRequest(ctx.Player, m)), NetDirection.ToServer)
+            .Register<RoadUndoResult>((m, _) => _mode?.OnRoadUndo(m), NetDirection.ToClient)
             .Register<Notice>((m, _) => _mode?.OnNotice(m), NetDirection.ToClient);
 
         Commands.Register("cityplanner", ctx =>
@@ -87,6 +92,8 @@ public sealed class CityPlannerMod : Mod
         _scanning.Remove(e.Player.Entity);
         _previewing.Remove(e.Player.Entity);
         _queuedPreview.Remove(e.Player.Entity);
+        _acting.Remove(e.Player.Entity);
+        _planner?.Forget(e.Player.Entity);
     }
 
     // ---- Server tick ----
@@ -95,7 +102,12 @@ public sealed class CityPlannerMod : Mod
     {
         foreach (var player in Players.All)
         {
-            var state = new PlannerState(player.HeldItem.Id, PlannerHammer.Id, Creative.IsOn(player.Entity));
+            var state = new PlannerState(
+                player.HeldItem.Id,
+                PlannerHammer.Id,
+                Creative.IsOn(player.Entity),
+                _planner!.UndoCount(player.Entity));
+
             if (!_told.TryGetValue(player.Entity, out var had) || had != state)
                 if (_channel!.SendTo(player.Entity, state)) _told[player.Entity] = state;
 
@@ -137,7 +149,6 @@ public sealed class CityPlannerMod : Mod
 
     private async Task HandleRoadPreviewRequest(EntityId playerId, RoadPreviewRequest request)
     {
-        // Coalesce rapid preview requests per player so only the latest plan runs.
         if (!_previewing.Add(playerId))
         {
             _queuedPreview[playerId] = request;
@@ -167,6 +178,54 @@ public sealed class CityPlannerMod : Mod
         {
             _previewing.Remove(playerId);
             _queuedPreview.Remove(playerId);
+        }
+    }
+
+    private async Task HandleRoadBuildRequest(EntityId playerId, RoadBuildRequest request)
+    {
+        if (!_acting.Add(playerId))
+        {
+            _channel!.SendTo(playerId, new RoadBuildResult(request.Seq, false, "Another road build or undo is still finishing.", 0, 0, 0, _planner!.UndoCount(playerId)));
+            return;
+        }
+        try
+        {
+            if (Players.Find(playerId) is not { } player) return;
+            var result = await _planner!.BuildAsync(player, request);
+            _channel!.SendTo(playerId, result);
+        }
+        catch (Exception e)
+        {
+            Log.Warn($"road build failed for player {playerId.Value}: {e}");
+            _channel!.SendTo(playerId, new RoadBuildResult(request.Seq, false, "Road build failed. See kiln.log.", 0, 0, 0, _planner!.UndoCount(playerId)));
+        }
+        finally
+        {
+            _acting.Remove(playerId);
+        }
+    }
+
+    private async Task HandleRoadUndoRequest(EntityId playerId, RoadUndoRequest request)
+    {
+        if (!_acting.Add(playerId))
+        {
+            _channel!.SendTo(playerId, new RoadUndoResult(request.Seq, false, "Another road build or undo is still finishing.", _planner!.UndoCount(playerId)));
+            return;
+        }
+        try
+        {
+            if (Players.Find(playerId) is not { } player) return;
+            var result = await _planner!.UndoAsync(player, request);
+            _channel!.SendTo(playerId, result);
+        }
+        catch (Exception e)
+        {
+            Log.Warn($"road undo failed for player {playerId.Value}: {e}");
+            _channel!.SendTo(playerId, new RoadUndoResult(request.Seq, false, "Road undo failed. See kiln.log.", _planner!.UndoCount(playerId)));
+        }
+        finally
+        {
+            _acting.Remove(playerId);
         }
     }
 

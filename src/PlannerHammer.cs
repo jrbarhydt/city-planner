@@ -4,16 +4,16 @@ namespace CityPlanner;
 
 /// <summary>
 /// The Planner Hammer: a copy of the Construction Hammer crafted at the Workbench. While it is in hand, Tab (LT on a
-/// controller) opens the City Planner menu instead of the game's building mode.
+/// controller) opens the City Planner menu instead of the game's building mode. Its custom icon is registered at boot
+/// via assets/assets.json under <see cref="ItemGuid"/>.
 /// </summary>
 internal static class PlannerHammer
 {
     public const string HammerItem = "Tool_Quickbuilder_Hammer";
     public const string ItemName = "CityPlanner_PlannerHammer";
     public const string RecipeName = "CityPlanner_PlannerHammer_Recipe";
-    public const string IconPath = "assets/planner-hammer.png";
 
-    // Fixed forever: saves keep the ids.
+    // Fixed forever: saves and assets/assets.json keep this GUID.
     private static readonly Guid ItemGuid = Guid.Parse("8d3f6c41-9b2a-4e87-a154-3f62c8d04e72");
     private static readonly Guid RecipeGuid = Guid.Parse("4e7a19b5-2c83-4d6f-9b12-7a48e0c53f19");
 
@@ -25,7 +25,7 @@ internal static class PlannerHammer
     private const string Description =
         "<b>Hammer of the Architect:</b> A Flame-touched hammer that surveys your Flame Altar's lands from above.\n\n" +
         "Hold it inside a base and press <b>Tab</b> to open a <b>top-down topographic map</b>, pick a road material, " +
-        "and plan roads across your settlement.";
+        "and build roads across your settlement.";
 
     public static bool Is(uint item) => item != 0 && item == Id;
 
@@ -38,7 +38,6 @@ internal static class PlannerHammer
                 Guid = ItemGuid,
                 Name = ItemName,
                 BaseOn = HammerItem,
-                Icon = IconPath,
                 DisplayName = DisplayName,
                 Description = Description,
                 Texts = new Dictionary<string, ItemTexts>

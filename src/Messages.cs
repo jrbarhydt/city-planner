@@ -5,11 +5,11 @@ namespace CityPlanner;
 // Every message is read back field by field with limits. Both sides register them in the same order in
 // CityPlannerMod.OnLoad; raise the channel version whenever a field changes.
 
-/// <summary>Server to player, when it changes: what the player holds, the Planner Hammer id, and creative state.</summary>
-public sealed record PlannerState(uint Held, uint PlannerHammerId, bool Creative) : INetMessage<PlannerState>
+/// <summary>Server to player, when it changes: held item, Planner Hammer id, creative state, and session undo count.</summary>
+public sealed record PlannerState(uint Held, uint PlannerHammerId, bool Creative, int UndoCount) : INetMessage<PlannerState>
 {
-    public void Encode(NetWriter w) => w.UInt32(Held).UInt32(PlannerHammerId).Bool(Creative);
-    public static PlannerState Decode(ref NetReader r) => new(r.UInt32(), r.UInt32(), r.Bool());
+    public void Encode(NetWriter w) => w.UInt32(Held).UInt32(PlannerHammerId).Bool(Creative).Int32(UndoCount);
+    public static PlannerState Decode(ref NetReader r) => new(r.UInt32(), r.UInt32(), r.Bool(), r.Int32());
 }
 
 /// <summary>One selectable road material (terrain road block or building block).</summary>
@@ -123,25 +123,18 @@ public sealed record MapSnapshot(
 /// <summary>One world-cell waypoint on a planned road chain.</summary>
 public readonly record struct RoadPoint(int CellX, int CellZ);
 
-/// <summary>Player to server: compute exact voxel changes, building conflicts and material costs for a planned road.</summary>
-public sealed record RoadPreviewRequest(
-    uint Seq,
-    byte MaterialId,
-    int WidthMetres,
-    bool HugTerrain,
-    List<List<RoadPoint>> Chains) : INetMessage<RoadPreviewRequest>
+internal static class RoadWire
 {
     public const int MaxChains = 32;
     public const int MaxPointsPerChain = 64;
 
-    public void Encode(NetWriter w)
+    public static void WriteChains(NetWriter w, List<List<RoadPoint>> chains)
     {
-        w.UInt32(Seq).Byte(MaterialId).Int32(WidthMetres).Bool(HugTerrain);
-        var chainCount = Math.Min(Chains.Count, MaxChains);
+        var chainCount = Math.Min(chains.Count, MaxChains);
         w.UInt16((ushort)chainCount);
         for (var i = 0; i < chainCount; i++)
         {
-            var chain = Chains[i];
+            var chain = chains[i];
             var ptCount = Math.Min(chain.Count, MaxPointsPerChain);
             w.UInt16((ushort)ptCount);
             for (var j = 0; j < ptCount; j++)
@@ -149,12 +142,8 @@ public sealed record RoadPreviewRequest(
         }
     }
 
-    public static RoadPreviewRequest Decode(ref NetReader r)
+    public static List<List<RoadPoint>> ReadChains(ref NetReader r)
     {
-        var seq = r.UInt32();
-        var mat = r.Byte();
-        var width = Math.Clamp(r.Int32(), 1, 8);
-        var hug = r.Bool();
         var chainCount = Math.Min((int)r.UInt16(), MaxChains);
         var chains = new List<List<RoadPoint>>(chainCount);
         for (var i = 0; i < chainCount; i++)
@@ -165,8 +154,29 @@ public sealed record RoadPreviewRequest(
                 chain.Add(new RoadPoint(r.Int32(), r.Int32()));
             chains.Add(chain);
         }
-        return new RoadPreviewRequest(seq, mat, width, hug, chains);
+        return chains;
     }
+}
+
+/// <summary>Player to server: compute exact voxel changes, building conflicts and material costs for a planned road.</summary>
+public sealed record RoadPreviewRequest(
+    uint Seq,
+    byte MaterialId,
+    int WidthMetres,
+    bool HugTerrain,
+    List<List<RoadPoint>> Chains) : INetMessage<RoadPreviewRequest>
+{
+    public const int MaxChains = RoadWire.MaxChains;
+    public const int MaxPointsPerChain = RoadWire.MaxPointsPerChain;
+
+    public void Encode(NetWriter w)
+    {
+        w.UInt32(Seq).Byte(MaterialId).Int32(WidthMetres).Bool(HugTerrain);
+        RoadWire.WriteChains(w, Chains);
+    }
+
+    public static RoadPreviewRequest Decode(ref NetReader r) =>
+        new(r.UInt32(), r.Byte(), Math.Clamp(r.Int32(), 1, 8), r.Bool(), RoadWire.ReadChains(ref r));
 }
 
 /// <summary>Server to player: exact voxel & material cost preview for the current road plan.</summary>
@@ -227,6 +237,56 @@ public sealed record RoadPreviewResult(
             r.Int32(),
             r.Single(),
             r.Single());
+}
+
+/// <summary>Player to server: build the planned road inside the current Flame Altar base.</summary>
+public sealed record RoadBuildRequest(
+    uint Seq,
+    byte MaterialId,
+    int WidthMetres,
+    bool HugTerrain,
+    bool GiveBackToChests,
+    List<List<RoadPoint>> Chains) : INetMessage<RoadBuildRequest>
+{
+    public void Encode(NetWriter w)
+    {
+        w.UInt32(Seq).Byte(MaterialId).Int32(WidthMetres).Bool(HugTerrain).Bool(GiveBackToChests);
+        RoadWire.WriteChains(w, Chains);
+    }
+
+    public static RoadBuildRequest Decode(ref NetReader r) =>
+        new(r.UInt32(), r.Byte(), Math.Clamp(r.Int32(), 1, 8), r.Bool(), r.Bool(), RoadWire.ReadChains(ref r));
+}
+
+/// <summary>Server to player: outcome of a road build.</summary>
+public sealed record RoadBuildResult(
+    uint Seq,
+    bool Ok,
+    string Message,
+    int CellsPlaced,
+    int CellsCarved,
+    int ItemsSpent,
+    int UndoCount) : INetMessage<RoadBuildResult>
+{
+    public void Encode(NetWriter w) =>
+        w.UInt32(Seq).Bool(Ok).String(Message).Int32(CellsPlaced).Int32(CellsCarved).Int32(ItemsSpent).Int32(UndoCount);
+
+    public static RoadBuildResult Decode(ref NetReader r) =>
+        new(r.UInt32(), r.Bool(), r.String(300), r.Int32(), r.Int32(), r.Int32(), r.Int32());
+}
+
+/// <summary>Player to server: undo the player's most recent road build and refund paid materials.</summary>
+public sealed record RoadUndoRequest(uint Seq, bool GiveBackToChests) : INetMessage<RoadUndoRequest>
+{
+    public void Encode(NetWriter w) => w.UInt32(Seq).Bool(GiveBackToChests);
+    public static RoadUndoRequest Decode(ref NetReader r) => new(r.UInt32(), r.Bool());
+}
+
+/// <summary>Server to player: outcome of a road undo.</summary>
+public sealed record RoadUndoResult(uint Seq, bool Ok, string Message, int UndoCount) : INetMessage<RoadUndoResult>
+{
+    public void Encode(NetWriter w) => w.UInt32(Seq).Bool(Ok).String(Message).Int32(UndoCount);
+    public static RoadUndoResult Decode(ref NetReader r) => new(r.UInt32(), r.Bool(), r.String(300), r.Int32());
 }
 
 /// <summary>Server to player: a short message for the menu or toast.</summary>
