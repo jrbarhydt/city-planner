@@ -27,18 +27,26 @@ internal sealed partial class PlannerMode
     private bool _leftButtonWasDown;
     private bool _padAWasDown;
 
-    // Click-hold node drag state.
+    private enum DragKind : byte { None = 0, Anchor = 1, Bend = 2 }
+
+    // Click-hold anchor & curve bend handle drag state.
+    private DragKind _dragKind;
     private int _dragChainIdx = -1;
-    private int _dragPointIdx = -1;
+    private int _dragIndex = -1;
+    private DragKind _hoverKind;
     private int _hoverChainIdx = -1;
-    private int _hoverPointIdx = -1;
+    private int _hoverIndex = -1;
+
+    private bool IsDraggingHandle => _dragKind != DragKind.None && _dragChainIdx >= 0;
 
     private void CancelNodeDrag()
     {
+        _dragKind = DragKind.None;
         _dragChainIdx = -1;
-        _dragPointIdx = -1;
+        _dragIndex = -1;
+        _hoverKind = DragKind.None;
         _hoverChainIdx = -1;
-        _hoverPointIdx = -1;
+        _hoverIndex = -1;
     }
 
     private static readonly float[] GridSizes = [0.5f, 1f, 2f, 4f, 8f];
@@ -138,8 +146,8 @@ internal sealed partial class PlannerMode
         while (_retiredImages.Count > 0 && _retiredImages.Peek().FreeAtFrame <= ui.FrameNumber)
             _retiredImages.Dequeue().Image.Dispose();
 
-        // Upload any newly rendered topographic PNG on the render thread (never while actively dragging a node).
-        if (_dragChainIdx < 0)
+        // Upload any newly rendered topographic PNG on the render thread (never while actively dragging a handle).
+        if (!IsDraggingHandle)
         {
             var png = Interlocked.Exchange(ref _pendingPng, null);
             if (png is not null)
@@ -217,6 +225,12 @@ internal sealed partial class PlannerMode
                 TriggerUndoBuild();
             if (ui.KeyPressed(UiKey.C, claim: true))
                 ClearRoadPlan();
+            if (ui.KeyPressed(UiKey.V, claim: true))
+            {
+                s.CurvedRoads = !s.CurvedRoads;
+                if (!s.CurvedRoads) _pendingBend = null;
+                SaveConfigLater();
+            }
         }
 
         // Responsive unit based on 16:9 canvas height.
@@ -356,8 +370,28 @@ internal sealed partial class PlannerMode
         }
         curY += 0.032f * u;
 
-        // Grade mode: Graded Slope vs. Hug Terrain
+        // Road shape: Straight vs. Curved (Cities: Skylines style Bezier)
         var halfW = (w - gap) / 2f;
+        if (DrawButton(ui, "shape_straight", "Straight", x, curY, halfW, btnH, u, !s.CurvedRoads))
+        {
+            if (s.CurvedRoads)
+            {
+                s.CurvedRoads = false;
+                _pendingBend = null;
+                SaveConfigLater();
+            }
+        }
+        if (DrawButton(ui, "shape_curved", "Curved", x + halfW + gap, curY, halfW, btnH, u, s.CurvedRoads))
+        {
+            if (!s.CurvedRoads)
+            {
+                s.CurvedRoads = true;
+                SaveConfigLater();
+            }
+        }
+        curY += btnH + 0.007f * u;
+
+        // Grade mode: Graded Slope vs. Hug Terrain
         if (DrawButton(ui, "grade_smooth", "Graded Slope", x, curY, halfW, btnH, u, !s.HugTerrain))
         {
             if (s.HugTerrain)
@@ -513,7 +547,9 @@ internal sealed partial class PlannerMode
         var segs = _footprint.SegmentCount;
         var countLabel = segs > 0
             ? $"{segs} seg{(segs == 1 ? "" : "s")} · {_footprint.TotalLengthMetres:0.#} m"
-            : pts > 0 ? "Click next point..." : "Click map to start";
+            : _pendingBend.HasValue ? "Click curve end..."
+            : pts > 0 ? (s.CurvedRoads ? "Click curve bend..." : "Click next point...")
+            : "Click map to start";
         var clW = ui.MeasureText(countLabel, 0.015f * u).Width;
         ui.DrawText(UiLayer.Window, ix + iw - clW, curY, countLabel, segs > 0 ? White : Soft, 0.015f * u);
         curY += 0.021f * u;
@@ -529,6 +565,10 @@ internal sealed partial class PlannerMode
         {
             if (showFeedback)
                 ui.DrawText(UiLayer.Window, ix, curY, _actionFeedback!, _actionFeedbackError ? ErrorCoral : CreativeGreen, 0.0155f * u, iw);
+            else if (s.CurvedRoads)
+                ui.DrawText(UiLayer.Window, ix, curY,
+                    "Curved mode: click Start, then Bend handle, then End. Drag any node or curve handle afterwards.",
+                    Soft, 0.0155f * u, iw);
             else
                 ui.DrawText(UiLayer.Window, ix, curY,
                     "Left-click on the map to place road waypoints. Right-click finishes a road so you can start another.",
@@ -717,22 +757,35 @@ internal sealed partial class PlannerMode
             cursorCell = (localX, localZ, map.Snapshot.OriginCellX + localX, map.Snapshot.OriginCellZ + localZ);
         }
 
-        // Apply active node drag (no PNG texture churn during drag -> zero flicker), or click-to-place / finish-chain.
-        if (_dragChainIdx >= 0 && _dragChainIdx < _chains.Count && _dragPointIdx >= 0 && _dragPointIdx < _chains[_dragChainIdx].Count)
+        // Apply active anchor or curve-bend drag (no PNG texture churn during drag -> zero flicker), or click-to-place / finish-chain.
+        if (IsDraggingHandle && _dragChainIdx < _chains.Count)
         {
+            var draggedChain = _chains[_dragChainIdx];
             if (cursorCell is { } dragCell)
             {
                 var moved = new RoadPoint(dragCell.WorldX, dragCell.WorldZ);
-                if (_chains[_dragChainIdx][_dragPointIdx] != moved)
+                if (_dragKind == DragKind.Anchor && _dragIndex >= 0 && _dragIndex < draggedChain.Points.Count)
                 {
-                    _chains[_dragChainIdx][_dragPointIdx] = moved;
-                    OnPlanEdited(immediatePreview: false, recompositePng: false);
+                    if (draggedChain.Points[_dragIndex] != moved)
+                    {
+                        draggedChain.Points[_dragIndex] = moved;
+                        OnPlanEdited(immediatePreview: false, recompositePng: false);
+                    }
+                }
+                else if (_dragKind == DragKind.Bend && _dragIndex >= 0 && _dragIndex < draggedChain.Controls.Count)
+                {
+                    if (draggedChain.Controls[_dragIndex] != moved)
+                    {
+                        draggedChain.Controls[_dragIndex] = moved;
+                        OnPlanEdited(immediatePreview: false, recompositePng: false);
+                    }
                 }
             }
             if (clickAction == MapClickAction.EndDrag)
             {
+                _dragKind = DragKind.None;
                 _dragChainIdx = -1;
-                _dragPointIdx = -1;
+                _dragIndex = -1;
                 OnPlanEdited(immediatePreview: true, recompositePng: true);
             }
         }
@@ -808,41 +861,99 @@ internal sealed partial class PlannerMode
         var mapRight = drawX + drawW;
         var mapBottom = drawY + drawH;
 
-        // While dragging a node, draw the live moved segment(s) smoothly with DrawRect so the map PNG never flickers.
-        if (_dragChainIdx >= 0 && _dragChainIdx < _chains.Count)
+        // While dragging an anchor or bend handle, draw affected segment(s) smoothly with DrawRect (zero flicker).
+        if (IsDraggingHandle && _dragChainIdx < _chains.Count)
         {
             var draggedChain = _chains[_dragChainIdx];
-            if (_dragPointIdx > 0 && _dragPointIdx < draggedChain.Count)
-                DrawLiveSegmentRibbon(ui, s, map, draggedChain[_dragPointIdx - 1], draggedChain[_dragPointIdx],
-                    drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, showTag: true);
-            if (_dragPointIdx >= 0 && _dragPointIdx + 1 < draggedChain.Count)
-                DrawLiveSegmentRibbon(ui, s, map, draggedChain[_dragPointIdx], draggedChain[_dragPointIdx + 1],
-                    drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, showTag: _dragPointIdx == 0);
+            if (_dragKind == DragKind.Anchor)
+            {
+                if (_dragIndex > 0 && _dragIndex < draggedChain.Points.Count)
+                    DrawLiveSegmentOrCurve(ui, s, map, draggedChain.Points[_dragIndex - 1], draggedChain.ControlAt(_dragIndex - 1),
+                        draggedChain.Points[_dragIndex], drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, showTag: true);
+                if (_dragIndex >= 0 && _dragIndex + 1 < draggedChain.Points.Count)
+                    DrawLiveSegmentOrCurve(ui, s, map, draggedChain.Points[_dragIndex], draggedChain.ControlAt(_dragIndex),
+                        draggedChain.Points[_dragIndex + 1], drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, showTag: _dragIndex == 0);
+            }
+            else if (_dragKind == DragKind.Bend && _dragIndex >= 0 && _dragIndex + 1 < draggedChain.Points.Count)
+            {
+                DrawLiveSegmentOrCurve(ui, s, map, draggedChain.Points[_dragIndex], draggedChain.ControlAt(_dragIndex),
+                    draggedChain.Points[_dragIndex + 1], drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, showTag: true);
+            }
         }
 
-        // Suppress rubber-band line while dragging a node or hovering an existing node to drag.
-        var hoveringExistingNode = _hoverChainIdx >= 0 && _hoverPointIdx >= 0;
-        if (_dragChainIdx < 0 && !hoveringExistingNode && _activeChain is { Count: > 0 } active && cursorCell is { } cur)
+        // Live preview while placing the next point (straight segment, curve bend guide, or full Bezier curve).
+        var hoveringHandle = _hoverKind != DragKind.None;
+        if (!IsDraggingHandle && !hoveringHandle && _activeChain is { Points.Count: > 0 } active && cursorCell is { } cur)
         {
-            var tail = active[^1];
+            var tail = active.Points[^1];
             var target = new RoadPoint(cur.WorldX, cur.WorldZ);
-            if (tail != target)
-                DrawLiveSegmentRibbon(ui, s, map, tail, target, drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, showTag: true);
+            if (s.CurvedRoads)
+            {
+                if (_pendingBend is { } bend)
+                {
+                    if (tail != target)
+                        DrawLiveSegmentOrCurve(ui, s, map, tail, bend, target, drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, showTag: true);
+                    // Draw the placed bend handle pin while choosing the curve end.
+                    if (WorldCellToScreen(map, bend.CellX, bend.CellZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1, out var bx, out var by))
+                        DrawBendHandlePin(ui, bx, by, Math.Max(3.5f, 0.0046f * u), highlighted: true);
+                }
+                else if (tail != target)
+                {
+                    DrawGuideLine(ui, map, tail, target, drawX, drawY, drawW, drawH, u0, v0, u1, v1, AccentBlue);
+                    if (WorldCellToScreen(map, target.CellX, target.CellZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1, out var tx, out var ty))
+                    {
+                        var ddx = target.CellX - tail.CellX;
+                        var ddz = target.CellZ - tail.CellZ;
+                        var distM = MathF.Sqrt(ddx * ddx + ddz * ddz) * 0.5f;
+                        DrawFloatingTag(ui, tx, ty, $"Click curve bend ({distM:0.#} m)", AccentBlue, drawX, drawY, mapRight, mapBottom, u);
+                    }
+                }
+            }
+            else if (tail != target)
+            {
+                DrawLiveSegmentOrCurve(ui, s, map, tail, null, target, drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, showTag: true);
+            }
         }
 
+        // Draw bend handles & subtle tangent guide lines for every committed curved segment.
+        var bendR = Math.Max(3.2f, 0.0042f * u);
+        for (var ci = 0; ci < _chains.Count; ci++)
+        {
+            var chain = _chains[ci];
+            for (var si = 0; si < chain.SegmentCount; si++)
+            {
+                if (chain.ControlAt(si) is not { } ctrl) continue;
+                var isDragged = _dragKind == DragKind.Bend && ci == _dragChainIdx && si == _dragIndex;
+                var isHovered = _hoverKind == DragKind.Bend && ci == _hoverChainIdx && si == _hoverIndex;
+                var guideColor = isDragged || isHovered
+                    ? new Color(AccentBlue.R, AccentBlue.G, AccentBlue.B, 175)
+                    : new Color(AccentBlue.R, AccentBlue.G, AccentBlue.B, 70);
+                DrawGuideLine(ui, map, chain.Points[si], ctrl, drawX, drawY, drawW, drawH, u0, v0, u1, v1, guideColor);
+                DrawGuideLine(ui, map, ctrl, chain.Points[si + 1], drawX, drawY, drawW, drawH, u0, v0, u1, v1, guideColor);
+
+                if (!WorldCellToScreen(map, ctrl.CellX, ctrl.CellZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1, out var cx, out var cy))
+                    continue;
+
+                DrawBendHandlePin(ui, cx, cy, isDragged ? bendR * 1.4f : isHovered ? bendR * 1.25f : bendR, isDragged || isHovered);
+                if (isHovered && !IsDraggingHandle)
+                    DrawFloatingTag(ui, cx, cy, "Drag curve", AccentBlue, drawX, drawY, mapRight, mapBottom, u);
+            }
+        }
+
+        // Draw anchor pins for every chain.
         var pinR = Math.Max(3.5f, 0.0048f * u);
         for (var ci = 0; ci < _chains.Count; ci++)
         {
             var chain = _chains[ci];
-            for (var i = 0; i < chain.Count; i++)
+            for (var i = 0; i < chain.Points.Count; i++)
             {
-                var wp = chain[i];
+                var wp = chain.Points[i];
                 if (!WorldCellToScreen(map, wp.CellX, wp.CellZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1, out var wx, out var wy))
                     continue;
 
-                var isDragged = ci == _dragChainIdx && i == _dragPointIdx;
-                var isHovered = ci == _hoverChainIdx && i == _hoverPointIdx;
-                var isActiveTail = ReferenceEquals(chain, _activeChain) && i == chain.Count - 1;
+                var isDragged = _dragKind == DragKind.Anchor && ci == _dragChainIdx && i == _dragIndex;
+                var isHovered = _hoverKind == DragKind.Anchor && ci == _hoverChainIdx && i == _hoverIndex;
+                var isActiveTail = ReferenceEquals(chain, _activeChain) && i == chain.Points.Count - 1;
                 var r = isDragged ? pinR * 1.45f : isHovered ? pinR * 1.3f : pinR;
                 var fill = isDragged || isHovered ? Gold : isActiveTail ? AccentBlue : White;
                 var rim = isDragged || isHovered || isActiveTail ? White : Gold;
@@ -851,25 +962,35 @@ internal sealed partial class PlannerMode
                 ui.DrawRect(UiLayer.Window, wx - r, wy - r, wx + r, wy + r, fill, 2f, 0);
                 ui.DrawRect(UiLayer.Window, wx - r - 1f, wy - r - 1f, wx + r + 1f, wy + r + 1f, rim, 2f, isDragged || isHovered ? 1.8f : 1.2f);
 
-                if (isHovered && _dragChainIdx < 0)
-                {
-                    var tip = "Drag node";
-                    var tipSz = 0.0145f * u;
-                    var (tw, th) = ui.MeasureText(tip, tipSz);
-                    var tx = Math.Clamp(wx + 12f, drawX + 6f, mapRight - tw - 16f);
-                    var ty = Math.Clamp(wy - th - 12f, drawY + 6f, mapBottom - th - 10f);
-                    ui.DrawRect(UiLayer.Window, tx - 5f, ty - 3f, tx + tw + 5f, ty + th + 3f, new Color(10, 14, 24, 220), 3f, 0);
-                    ui.DrawRect(UiLayer.Window, tx - 5f, ty - 3f, tx + tw + 5f, ty + th + 3f, Gold, 3f, 1f);
-                    ui.DrawText(UiLayer.Window, tx, ty, tip, White, tipSz);
-                }
+                if (isHovered && !IsDraggingHandle)
+                    DrawFloatingTag(ui, wx, wy, "Drag node", Gold, drawX, drawY, mapRight, mapBottom, u);
             }
         }
     }
 
-    private static void DrawLiveSegmentRibbon(
-        UiDraw ui, PlannerClientConfig s, DecodedMap map, RoadPoint a, RoadPoint b,
-        float drawX, float drawY, float drawW, float drawH,
-        float u0, float v0, float u1, float v1, float u, bool showTag)
+    private static void DrawBendHandlePin(UiDraw ui, float cx, float cy, float r, bool highlighted)
+    {
+        var fill = highlighted ? Gold : AccentBlue;
+        var rim = White;
+        ui.DrawRect(UiLayer.Window, cx - r - 1.5f, cy - r - 1.5f, cx + r + 1.5f, cy + r + 1.5f, new Color(0, 0, 0, 210), r, 0);
+        ui.DrawRect(UiLayer.Window, cx - r, cy - r, cx + r, cy + r, fill, r, 0);
+        ui.DrawRect(UiLayer.Window, cx - r - 1f, cy - r - 1f, cx + r + 1f, cy + r + 1f, rim, r, highlighted ? 1.8f : 1.2f);
+    }
+
+    private static void DrawFloatingTag(UiDraw ui, float x, float y, string text, Color border,
+        float drawX, float drawY, float mapRight, float mapBottom, float u)
+    {
+        var tagSz = 0.015f * u;
+        var (tw, th) = ui.MeasureText(text, tagSz);
+        var bx = Math.Clamp(x + 14f, drawX + 6f, mapRight - tw - 18f);
+        var by = Math.Clamp(y - th - 14f, drawY + 6f, mapBottom - th - 12f);
+        ui.DrawRect(UiLayer.Window, bx - 6f, by - 4f, bx + tw + 6f, by + th + 4f, new Color(10, 14, 24, 225), 4f, 0);
+        ui.DrawRect(UiLayer.Window, bx - 6f, by - 4f, bx + tw + 6f, by + th + 4f, border, 4f, 1.2f);
+        ui.DrawText(UiLayer.Window, bx, by, text, White, tagSz);
+    }
+
+    private static void DrawGuideLine(UiDraw ui, DecodedMap map, RoadPoint a, RoadPoint b,
+        float drawX, float drawY, float drawW, float drawH, float u0, float v0, float u1, float v1, Color color)
     {
         var mapRight = drawX + drawW;
         var mapBottom = drawY + drawH;
@@ -878,26 +999,95 @@ internal sealed partial class PlannerMode
         var diff = p1 - p0;
         var pxLen = diff.Length();
         if (pxLen <= 2f) return;
+        var steps = Math.Clamp((int)(pxLen / 10f), 2, 120);
+        for (var i = 1; i < steps; i++)
+        {
+            var pt = p0 + diff * (i / (float)steps);
+            if (pt.X >= drawX && pt.X <= mapRight && pt.Y >= drawY && pt.Y <= mapBottom)
+                ui.DrawRect(UiLayer.Window, pt.X - 1.2f, pt.Y - 1.2f, pt.X + 1.2f, pt.Y + 1.2f, color, 0, 0);
+        }
+    }
 
-        var stats = RoadGeometry.MeasureSegment(a, b, map.SampleWorldSurfaceCellY);
+    private static void DrawLiveSegmentOrCurve(
+        UiDraw ui, PlannerClientConfig s, DecodedMap map, RoadPoint a, RoadPoint? control, RoadPoint b,
+        float drawX, float drawY, float drawW, float drawH,
+        float u0, float v0, float u1, float v1, float u, bool showTag)
+    {
+        var mapRight = drawX + drawW;
+        var mapBottom = drawY + drawH;
+        var stats = RoadGeometry.MeasureSegment(a, control, b, map.SampleWorldSurfaceCellY);
         var segColor = stats.SlopePercent > 30f ? ErrorCoral : stats.SlopePercent > 15f ? WarnAmber : AccentBlue;
         var pxPerCell = drawW / ((u1 - u0) * map.Width);
         var halfRoadPx = Math.Clamp(s.RoadWidthMetres, 1, 8) * pxPerCell;
-        var perp = new Vector2(-diff.Y / pxLen, diff.X / pxLen);
+        var edgeCol = new Color(segColor.R, segColor.G, segColor.B, 145);
 
-        var steps = Math.Clamp((int)(pxLen / 7f), 2, 180);
-        for (var i = 0; i <= steps; i++)
+        if (control is { } c)
         {
-            var t = i / (float)steps;
-            var pt = p0 + diff * t;
+            // Faint tangent guides from anchors to bend handle.
+            var guideCol = new Color(segColor.R, segColor.G, segColor.B, 95);
+            DrawGuideLine(ui, map, a, c, drawX, drawY, drawW, drawH, u0, v0, u1, v1, guideCol);
+            DrawGuideLine(ui, map, c, b, drawX, drawY, drawW, drawH, u0, v0, u1, v1, guideCol);
+
+            var p0 = WorldCellToUnclampedScreen(map, a.CellX, a.CellZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1);
+            var pc = WorldCellToUnclampedScreen(map, c.CellX, c.CellZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1);
+            var p1 = WorldCellToUnclampedScreen(map, b.CellX, b.CellZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1);
+            var approxPx = Vector2.Distance(p0, pc) + Vector2.Distance(pc, p1);
+            if (approxPx <= 2f) return;
+
+            var steps = Math.Clamp((int)(approxPx / 7f), 8, 200);
+            for (var i = 0; i <= steps; i++)
+            {
+                var t = i / (float)steps;
+                var inv = 1f - t;
+                var pt = inv * inv * p0 + 2f * inv * t * pc + t * t * p1;
+                if (pt.X >= drawX && pt.X <= mapRight && pt.Y >= drawY && pt.Y <= mapBottom)
+                    ui.DrawRect(UiLayer.Window, pt.X - 2f, pt.Y - 2f, pt.X + 2f, pt.Y + 2f, segColor, 1f, 0);
+
+                if (halfRoadPx >= 4f && (i & 1) == 0)
+                {
+                    var tan = 2f * inv * (pc - p0) + 2f * t * (p1 - pc);
+                    var tanLen = tan.Length();
+                    if (tanLen > 0.001f)
+                    {
+                        var perp = new Vector2(-tan.Y / tanLen, tan.X / tanLen);
+                        var eL = pt + perp * halfRoadPx;
+                        var eR = pt - perp * halfRoadPx;
+                        if (eL.X >= drawX && eL.X <= mapRight && eL.Y >= drawY && eL.Y <= mapBottom)
+                            ui.DrawRect(UiLayer.Window, eL.X - 1.5f, eL.Y - 1.5f, eL.X + 1.5f, eL.Y + 1.5f, edgeCol, 0, 0);
+                        if (eR.X >= drawX && eR.X <= mapRight && eR.Y >= drawY && eR.Y <= mapBottom)
+                            ui.DrawRect(UiLayer.Window, eR.X - 1.5f, eR.Y - 1.5f, eR.X + 1.5f, eR.Y + 1.5f, edgeCol, 0, 0);
+                    }
+                }
+            }
+
+            if (showTag)
+            {
+                var sign = stats.DeltaElevMetres >= 0.05f ? "+" : "";
+                var tag = $"{stats.LengthMetres:0.#} m · {sign}{stats.DeltaElevMetres:0.#} m ({stats.SlopePercent:0}%)";
+                DrawFloatingTag(ui, p1.X, p1.Y, tag, segColor, drawX, drawY, mapRight, mapBottom, u);
+            }
+            return;
+        }
+
+        // Straight segment preview.
+        var sp0 = WorldCellToUnclampedScreen(map, a.CellX, a.CellZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1);
+        var sp1 = WorldCellToUnclampedScreen(map, b.CellX, b.CellZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1);
+        var diff = sp1 - sp0;
+        var pxLen = diff.Length();
+        if (pxLen <= 2f) return;
+
+        var sPerp = new Vector2(-diff.Y / pxLen, diff.X / pxLen);
+        var sSteps = Math.Clamp((int)(pxLen / 7f), 2, 180);
+        for (var i = 0; i <= sSteps; i++)
+        {
+            var pt = sp0 + diff * (i / (float)sSteps);
             if (pt.X >= drawX && pt.X <= mapRight && pt.Y >= drawY && pt.Y <= mapBottom)
                 ui.DrawRect(UiLayer.Window, pt.X - 2f, pt.Y - 2f, pt.X + 2f, pt.Y + 2f, segColor, 1f, 0);
 
             if (halfRoadPx >= 4f && (i & 1) == 0)
             {
-                var eL = pt + perp * halfRoadPx;
-                var eR = pt - perp * halfRoadPx;
-                var edgeCol = new Color(segColor.R, segColor.G, segColor.B, 145);
+                var eL = pt + sPerp * halfRoadPx;
+                var eR = pt - sPerp * halfRoadPx;
                 if (eL.X >= drawX && eL.X <= mapRight && eL.Y >= drawY && eL.Y <= mapBottom)
                     ui.DrawRect(UiLayer.Window, eL.X - 1.5f, eL.Y - 1.5f, eL.X + 1.5f, eL.Y + 1.5f, edgeCol, 0, 0);
                 if (eR.X >= drawX && eR.X <= mapRight && eR.Y >= drawY && eR.Y <= mapBottom)
@@ -905,25 +1095,22 @@ internal sealed partial class PlannerMode
             }
         }
 
-        if (!showTag) return;
-        var sign = stats.DeltaElevMetres >= 0.05f ? "+" : "";
-        var tag = $"{stats.LengthMetres:0.#} m · {sign}{stats.DeltaElevMetres:0.#} m ({stats.SlopePercent:0}%)";
-        var tagSz = 0.0155f * u;
-        var (tw, th) = ui.MeasureText(tag, tagSz);
-        var bx = Math.Clamp(p1.X + 14f, drawX + 6f, mapRight - tw - 18f);
-        var by = Math.Clamp(p1.Y - th - 16f, drawY + 6f, mapBottom - th - 14f);
-        ui.DrawRect(UiLayer.Window, bx - 6f, by - 4f, bx + tw + 6f, by + th + 4f, new Color(10, 14, 24, 225), 4f, 0);
-        ui.DrawRect(UiLayer.Window, bx - 6f, by - 4f, bx + tw + 6f, by + th + 4f, segColor, 4f, 1.2f);
-        ui.DrawText(UiLayer.Window, bx, by, tag, White, tagSz);
+        if (showTag)
+        {
+            var sign = stats.DeltaElevMetres >= 0.05f ? "+" : "";
+            var tag = $"{stats.LengthMetres:0.#} m · {sign}{stats.DeltaElevMetres:0.#} m ({stats.SlopePercent:0}%)";
+            DrawFloatingTag(ui, sp1.X, sp1.Y, tag, segColor, drawX, drawY, mapRight, mapBottom, u);
+        }
     }
 
     private void UpdateHoveredNode(UiDraw ui, DecodedMap map, float drawX, float drawY, float drawW, float drawH,
         float u0, float v0, float u1, float v1, bool gamepad)
     {
-        if (_dragChainIdx >= 0) return;
+        if (IsDraggingHandle) return;
+        _hoverKind = DragKind.None;
         _hoverChainIdx = -1;
-        _hoverPointIdx = -1;
-        if (gamepad || _building || _panning) return;
+        _hoverIndex = -1;
+        if (gamepad || _building || _panning || _pendingBend.HasValue) return;
         if (ui.Pointer is not { } ptr) return;
         if (ptr.X < drawX || ptr.X > drawX + drawW || ptr.Y < drawY || ptr.Y > drawY + drawH) return;
 
@@ -932,19 +1119,32 @@ internal sealed partial class PlannerMode
         for (var ci = 0; ci < _chains.Count; ci++)
         {
             var chain = _chains[ci];
-            for (var pi = 0; pi < chain.Count; pi++)
+            for (var pi = 0; pi < chain.Points.Count; pi++)
             {
-                var wp = chain[pi];
+                var wp = chain.Points[pi];
                 if (!WorldCellToScreen(map, wp.CellX, wp.CellZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1, out var sx, out var sy))
                     continue;
-                var dx = ptr.X - sx;
-                var dy = ptr.Y - sy;
-                var dSq = dx * dx + dy * dy;
+                var dSq = (ptr.X - sx) * (ptr.X - sx) + (ptr.Y - sy) * (ptr.Y - sy);
                 if (dSq < bestDistSq)
                 {
                     bestDistSq = dSq;
+                    _hoverKind = DragKind.Anchor;
                     _hoverChainIdx = ci;
-                    _hoverPointIdx = pi;
+                    _hoverIndex = pi;
+                }
+            }
+            for (var si = 0; si < chain.SegmentCount; si++)
+            {
+                if (chain.ControlAt(si) is not { } ctrl) continue;
+                if (!WorldCellToScreen(map, ctrl.CellX, ctrl.CellZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1, out var sx, out var sy))
+                    continue;
+                var dSq = (ptr.X - sx) * (ptr.X - sx) + (ptr.Y - sy) * (ptr.Y - sy);
+                if (dSq < bestDistSq)
+                {
+                    bestDistSq = dSq;
+                    _hoverKind = DragKind.Bend;
+                    _hoverChainIdx = ci;
+                    _hoverIndex = si;
                 }
             }
         }
@@ -1000,21 +1200,22 @@ internal sealed partial class PlannerMode
 
             if (leftDown && !_leftButtonWasDown && overMap && !_panning)
             {
-                if (_hoverChainIdx >= 0 && _hoverPointIdx >= 0)
+                if (_hoverKind != DragKind.None)
                 {
+                    _dragKind = _hoverKind;
                     _dragChainIdx = _hoverChainIdx;
-                    _dragPointIdx = _hoverPointIdx;
+                    _dragIndex = _hoverIndex;
                 }
                 else
                 {
                     action = MapClickAction.Place;
                 }
             }
-            if (!leftDown && _leftButtonWasDown && _dragChainIdx >= 0)
+            if (!leftDown && _leftButtonWasDown && IsDraggingHandle)
                 action = MapClickAction.EndDrag;
 
             var panJustPressed = (rightDown && !_rightButtonWasDown) || (middleDown && !_middleButtonWasDown);
-            if (!_panning && _dragChainIdx < 0 && panJustPressed && overMap)
+            if (!_panning && !IsDraggingHandle && panJustPressed && overMap)
             {
                 _panning = true;
                 _panStartPointer = ptr;
@@ -1197,7 +1398,7 @@ internal sealed partial class PlannerMode
         }
         else
         {
-            var hint = "L-Click: Place  ·  Drag Node: Move  ·  R-Click: Finish  ·  WASD / R-Drag: Pan  ·  Wheel: Zoom  ·  Z: Undo Pt  ·  U: Undo Build  ·  G: Grid";
+            var hint = "L-Click: Place  ·  Drag Node/Curve: Move  ·  R-Click: Finish  ·  V: Straight/Curve  ·  WASD/R-Drag: Pan  ·  Z: Undo Pt  ·  U: Undo Build";
             ui.DrawText(UiLayer.Window, left, midY - textSize * 0.55f, hint, Soft, textSize);
         }
     }

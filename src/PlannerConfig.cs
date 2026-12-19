@@ -20,6 +20,9 @@ public sealed class PlannerClientConfig
     [Comment("Follow existing terrain elevation instead of grading smooth slopes between waypoints.")]
     public bool HugTerrain { get; set; }
 
+    [Comment("Draw curved Bezier road segments instead of straight segments.")]
+    public bool CurvedRoads { get; set; }
+
     [Comment("Last selected road voxel material id (0 = pick the first road material).")]
     public int SelectedMaterial { get; set; }
 

@@ -64,7 +64,7 @@ internal sealed class RoadPlanner(
         byte materialId,
         int widthMetres,
         bool hugTerrain,
-        List<List<RoadPoint>> chains,
+        List<RoadChain> chains,
         bool buildPatches)
     {
         if (!Build.Available || Build.Grid is not { } grid)

@@ -37,8 +37,9 @@ internal sealed partial class PlannerMode(
     private bool _renderedContours;
 
     // Road plan state (mutated on the render thread inside DrawMenu).
-    private readonly List<List<RoadPoint>> _chains = [];
-    private List<RoadPoint>? _activeChain;
+    private readonly List<RoadChain> _chains = [];
+    private RoadChain? _activeChain;
+    private RoadPoint? _pendingBend;
     private RoadGeometry.Footprint _footprint;
     private volatile RoadPreviewResult? _preview;
     private volatile bool _previewLoading;
@@ -339,14 +340,14 @@ internal sealed partial class PlannerMode(
     private bool HasAnySegments()
     {
         foreach (var c in _chains)
-            if (c.Count >= 2) return true;
+            if (c.Points.Count >= 2) return true;
         return false;
     }
 
     private int TotalWaypointCount()
     {
-        var n = 0;
-        foreach (var c in _chains) n += c.Count;
+        var n = _pendingBend.HasValue ? 1 : 0;
+        foreach (var c in _chains) n += c.Points.Count;
         return n;
     }
 
@@ -372,9 +373,9 @@ internal sealed partial class PlannerMode(
     {
         if (!CanBuildNow()) return;
         var s = config.Value;
-        var copy = new List<List<RoadPoint>>(_chains.Count);
+        var copy = new List<RoadChain>(_chains.Count);
         foreach (var c in _chains)
-            if (c.Count >= 2) copy.Add([.. c]);
+            if (c.Points.Count >= 2) copy.Add(c.Clone());
         if (copy.Count == 0) return;
 
         var seq = (uint)Interlocked.Increment(ref _buildSeq);
@@ -413,23 +414,48 @@ internal sealed partial class PlannerMode(
         if (_activeChain is null)
         {
             if (_chains.Count >= RoadPreviewRequest.MaxChains) return;
-            _activeChain = [pt];
+            _activeChain = new RoadChain();
+            _activeChain.Points.Add(pt);
             _chains.Add(_activeChain);
+            _pendingBend = null;
+            OnPlanEdited(immediatePreview: false, recompositePng: false);
+            return;
+        }
+
+        if (_activeChain.Points[^1] == pt) return;
+
+        if (config.Value.CurvedRoads)
+        {
+            if (_pendingBend is null)
+            {
+                _pendingBend = pt;
+                return;
+            }
+            if (_activeChain.Points.Count >= RoadPreviewRequest.MaxPointsPerChain) return;
+            _activeChain.Points.Add(pt);
+            _activeChain.Controls.Add(_pendingBend.Value);
+            _pendingBend = null;
+            OnPlanEdited(immediatePreview: true);
         }
         else
         {
-            if (_activeChain[^1] == pt) return;
-            if (_activeChain.Count >= RoadPreviewRequest.MaxPointsPerChain) return;
-            _activeChain.Add(pt);
+            _pendingBend = null;
+            if (_activeChain.Points.Count >= RoadPreviewRequest.MaxPointsPerChain) return;
+            _activeChain.Points.Add(pt);
+            _activeChain.Controls.Add(null);
+            OnPlanEdited(immediatePreview: true);
         }
-
-        OnPlanEdited(immediatePreview: true);
     }
 
     private bool FinishActiveChain()
     {
+        if (_pendingBend is not null)
+        {
+            _pendingBend = null;
+            return true;
+        }
         if (_activeChain is null) return false;
-        if (_activeChain.Count < 2)
+        if (_activeChain.Points.Count < 2)
             _chains.Remove(_activeChain);
         _activeChain = null;
         OnPlanEdited(immediatePreview: false);
@@ -440,10 +466,17 @@ internal sealed partial class PlannerMode(
     {
         if (_building) return;
         CancelNodeDrag();
-        if (_activeChain is { Count: > 0 })
+        if (_pendingBend is not null)
         {
-            _activeChain.RemoveAt(_activeChain.Count - 1);
-            if (_activeChain.Count == 0)
+            _pendingBend = null;
+            return;
+        }
+        if (_activeChain is { Points.Count: > 0 })
+        {
+            _activeChain.Points.RemoveAt(_activeChain.Points.Count - 1);
+            if (_activeChain.Controls.Count > 0)
+                _activeChain.Controls.RemoveAt(_activeChain.Controls.Count - 1);
+            if (_activeChain.Points.Count == 0)
             {
                 _chains.Remove(_activeChain);
                 _activeChain = null;
@@ -455,10 +488,12 @@ internal sealed partial class PlannerMode(
         while (_chains.Count > 0)
         {
             var last = _chains[^1];
-            if (last.Count > 0)
+            if (last.Points.Count > 0)
             {
-                last.RemoveAt(last.Count - 1);
-                if (last.Count < 2)
+                last.Points.RemoveAt(last.Points.Count - 1);
+                if (last.Controls.Count > 0)
+                    last.Controls.RemoveAt(last.Controls.Count - 1);
+                if (last.Points.Count < 2)
                     _chains.RemoveAt(_chains.Count - 1);
                 OnPlanEdited(immediatePreview: true);
                 return;
@@ -474,6 +509,7 @@ internal sealed partial class PlannerMode(
         CancelNodeDrag();
         _chains.Clear();
         _activeChain = null;
+        _pendingBend = null;
         _footprint = default;
         _preview = null;
         _previewLoading = false;
@@ -542,9 +578,9 @@ internal sealed partial class PlannerMode(
 
         var s = config.Value;
         var seq = (uint)Interlocked.Increment(ref _previewSeq);
-        var copy = new List<List<RoadPoint>>(_chains.Count);
+        var copy = new List<RoadChain>(_chains.Count);
         foreach (var c in _chains)
-            if (c.Count >= 2) copy.Add([.. c]);
+            if (c.Points.Count >= 2) copy.Add(c.Clone());
 
         if (copy.Count == 0)
         {

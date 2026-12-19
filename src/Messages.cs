@@ -151,31 +151,46 @@ internal static class RoadWire
     public const int MaxChains = 32;
     public const int MaxPointsPerChain = 64;
 
-    public static void WriteChains(NetWriter w, List<List<RoadPoint>> chains)
+    public static void WriteChains(NetWriter w, List<RoadChain> chains)
     {
         var chainCount = Math.Min(chains.Count, MaxChains);
         w.UInt16((ushort)chainCount);
         for (var i = 0; i < chainCount; i++)
         {
             var chain = chains[i];
-            var ptCount = Math.Min(chain.Count, MaxPointsPerChain);
+            var ptCount = Math.Min(chain.Points.Count, MaxPointsPerChain);
             w.UInt16((ushort)ptCount);
             for (var j = 0; j < ptCount; j++)
-                w.Int32(chain[j].CellX).Int32(chain[j].CellZ);
+                w.Int32(chain.Points[j].CellX).Int32(chain.Points[j].CellZ);
+
+            var segCount = Math.Max(0, ptCount - 1);
+            for (var j = 0; j < segCount; j++)
+            {
+                var ctrl = chain.ControlAt(j);
+                w.Bool(ctrl.HasValue);
+                if (ctrl is { } c)
+                    w.Int32(c.CellX).Int32(c.CellZ);
+            }
         }
     }
 
-    public static List<List<RoadPoint>> ReadChains(ref NetReader r)
+    public static List<RoadChain> ReadChains(ref NetReader r)
     {
         var chainCount = Math.Min((int)r.UInt16(), MaxChains);
-        var chains = new List<List<RoadPoint>>(chainCount);
+        var chains = new List<RoadChain>(chainCount);
         for (var i = 0; i < chainCount; i++)
         {
             var ptCount = Math.Min((int)r.UInt16(), MaxPointsPerChain);
-            var chain = new List<RoadPoint>(ptCount);
+            var pts = new List<RoadPoint>(ptCount);
             for (var j = 0; j < ptCount; j++)
-                chain.Add(new RoadPoint(r.Int32(), r.Int32()));
-            chains.Add(chain);
+                pts.Add(new RoadPoint(r.Int32(), r.Int32()));
+
+            var segCount = Math.Max(0, ptCount - 1);
+            var ctrls = new List<RoadPoint?>(segCount);
+            for (var j = 0; j < segCount; j++)
+                ctrls.Add(r.Bool() ? new RoadPoint(r.Int32(), r.Int32()) : null);
+
+            chains.Add(new RoadChain(pts, ctrls));
         }
         return chains;
     }
@@ -187,7 +202,7 @@ public sealed record RoadPreviewRequest(
     byte MaterialId,
     int WidthMetres,
     bool HugTerrain,
-    List<List<RoadPoint>> Chains) : INetMessage<RoadPreviewRequest>
+    List<RoadChain> Chains) : INetMessage<RoadPreviewRequest>
 {
     public const int MaxChains = RoadWire.MaxChains;
     public const int MaxPointsPerChain = RoadWire.MaxPointsPerChain;
@@ -278,7 +293,7 @@ public sealed record RoadBuildRequest(
     int WidthMetres,
     bool HugTerrain,
     bool GiveBackToChests,
-    List<List<RoadPoint>> Chains) : INetMessage<RoadBuildRequest>
+    List<RoadChain> Chains) : INetMessage<RoadBuildRequest>
 {
     public void Encode(NetWriter w)
     {
