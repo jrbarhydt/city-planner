@@ -33,6 +33,7 @@ internal sealed partial class PlannerMode(
     private byte[]? _basePixels;
     private volatile byte[]? _pendingPng;
     private UiImage? _mapImage;
+    private readonly PlannerIcons _icons = new();
     private readonly Queue<(UiImage Image, ulong FreeAtFrame)> _retiredImages = [];
     private bool _renderedContours;
 
@@ -123,6 +124,7 @@ internal sealed partial class PlannerMode(
         _inputListener = null;
         _mapImage?.Dispose();
         _mapImage = null;
+        _icons.Dispose();
         while (_retiredImages.Count > 0)
             _retiredImages.Dequeue().Image.Dispose();
     }

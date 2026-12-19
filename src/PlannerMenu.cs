@@ -72,6 +72,11 @@ internal sealed partial class PlannerMode
     private static readonly Color BuildHover = new(78, 146, 90, 248);
     private static readonly Color ButtonDisabled = new(32, 38, 54, 170);
     private static readonly Color SelectedFill = new(226, 196, 116, 55);
+    private static readonly Color KeycapFill = new(234, 232, 224, 255);
+    private static readonly Color KeycapShade = new(148, 144, 134, 255);
+    private static readonly Color KeycapInk = new(24, 28, 38, 255);
+    private static readonly Color FooterBarBg = new(14, 18, 28, 195);
+    private static readonly Color FooterText = new(242, 244, 248, 245);
 
     private void LoadMenu()
     {
@@ -297,34 +302,45 @@ internal sealed partial class PlannerMode
 
         var btnH = 0.029f * u;
         var gap = 0.007f * u;
-        var zBtnW = (w - 3 * gap) / 4f;
-        if (DrawButton(ui, "zoom_out", "-", x, curY, zBtnW, btnH, u, false))
+        var halfW = (w - gap) / 2f;
+
+        // Zoom + Fit + Refresh row
+        var zStepW = 0.034f * u;
+        var zPctW = 0.064f * u;
+        var restW = Math.Max(0.08f * u, w - 2 * zStepW - zPctW - 4 * gap);
+        var fitW = restW * 0.42f;
+        var refW = restW - fitW;
+        var zx = x;
+        if (DrawButton(ui, "zoom_out", "-", zx, curY, zStepW, btnH, u, false))
             AdjustZoom(1f / 1.35f);
-        ui.DrawRect(UiLayer.Window, x + zBtnW + gap, curY, x + 2 * zBtnW + gap, curY + btnH, CardBg, 0.004f * u, 0);
+        zx += zStepW + gap;
+        ui.DrawRect(UiLayer.Window, zx, curY, zx + zPctW, curY + btnH, CardBg, 0.004f * u, 0);
         var zoomLabel = $"{_zoom * 100f:0}%";
-        var zlW = ui.MeasureText(zoomLabel, 0.017f * u).Width;
-        ui.DrawText(UiLayer.Window, x + zBtnW + gap + (zBtnW - zlW) / 2f, curY + 0.005f * u, zoomLabel, White, 0.017f * u);
-        if (DrawButton(ui, "zoom_in", "+", x + 2 * (zBtnW + gap), curY, zBtnW, btnH, u, false))
+        var (zlW, zlH) = ui.MeasureText(zoomLabel, 0.0165f * u);
+        ui.DrawText(UiLayer.Window, zx + (zPctW - zlW) / 2f, curY + (btnH - zlH) / 2f, zoomLabel, White, 0.0165f * u);
+        zx += zPctW + gap;
+        if (DrawButton(ui, "zoom_in", "+", zx, curY, zStepW, btnH, u, false))
             AdjustZoom(1.35f);
-        if (DrawButton(ui, "zoom_fit", "Fit", x + 3 * (zBtnW + gap), curY, zBtnW, btnH, u, false) && map is not null)
+        zx += zStepW + gap;
+        if (DrawButton(ui, "zoom_fit", "Fit", zx, curY, fitW, btnH, u, false) && map is not null)
             ResetViewToMap(map);
+        zx += fitW + gap;
+        if (DrawButton(ui, "refresh_map", _scanning ? "..." : "Refresh", zx, curY, refW, btnH, u, false))
+            RequestFreshMap();
         curY += btnH + 0.008f * u;
 
-        // Toggles: Grid + Contours + Refresh
-        var triW = (w - 2 * gap) / 3f;
-        if (DrawButton(ui, "grid_toggle", s.GridEnabled ? "Grid: ON" : "Grid: OFF", x, curY, triW, btnH, u, s.GridEnabled))
+        // Toggles: Grid: ON/OFF | Contours: ON/OFF
+        if (DrawButton(ui, "grid_toggle", s.GridEnabled ? "Grid: ON" : "Grid: OFF", x, curY, halfW, btnH, u, s.GridEnabled))
         {
             s.GridEnabled = !s.GridEnabled;
             SaveConfigLater();
         }
-        if (DrawButton(ui, "topo_toggle", s.ShowContours ? "Contours" : "Flat", x + triW + gap, curY, triW, btnH, u, s.ShowContours))
+        if (DrawButton(ui, "topo_toggle", s.ShowContours ? "Contours: ON" : "Contours: OFF", x + halfW + gap, curY, halfW, btnH, u, s.ShowContours))
         {
             s.ShowContours = !s.ShowContours;
             SaveConfigLater();
             RequestContourRerender();
         }
-        if (DrawButton(ui, "refresh_map", _scanning ? "..." : "Refresh", x + 2 * (triW + gap), curY, triW, btnH, u, false))
-            RequestFreshMap();
         curY += btnH + 0.008f * u;
 
         // Grid size buttons: 0.5m, 1m, 2m, 4m, 8m
@@ -371,8 +387,7 @@ internal sealed partial class PlannerMode
         curY += 0.032f * u;
 
         // Road shape: Straight vs. Curved (Cities: Skylines style Bezier)
-        var halfW = (w - gap) / 2f;
-        if (DrawButton(ui, "shape_straight", "Straight", x, curY, halfW, btnH, u, !s.CurvedRoads))
+        if (DrawIconButton(ui, "shape_straight", _icons.Straight, "Straight", x, curY, halfW, btnH, u, !s.CurvedRoads))
         {
             if (s.CurvedRoads)
             {
@@ -381,7 +396,7 @@ internal sealed partial class PlannerMode
                 SaveConfigLater();
             }
         }
-        if (DrawButton(ui, "shape_curved", "Curved", x + halfW + gap, curY, halfW, btnH, u, s.CurvedRoads))
+        if (DrawIconButton(ui, "shape_curved", _icons.Curved, "Curved", x + halfW + gap, curY, halfW, btnH, u, s.CurvedRoads))
         {
             if (!s.CurvedRoads)
             {
@@ -392,7 +407,7 @@ internal sealed partial class PlannerMode
         curY += btnH + 0.007f * u;
 
         // Grade mode: Graded Slope vs. Hug Terrain
-        if (DrawButton(ui, "grade_smooth", "Graded Slope", x, curY, halfW, btnH, u, !s.HugTerrain))
+        if (DrawIconButton(ui, "grade_smooth", _icons.GradedSlope, "Graded Slope", x, curY, halfW, btnH, u, !s.HugTerrain))
         {
             if (s.HugTerrain)
             {
@@ -401,7 +416,7 @@ internal sealed partial class PlannerMode
                 OnPlanEdited(immediatePreview: true);
             }
         }
-        if (DrawButton(ui, "grade_hug", "Hug Terrain", x + halfW + gap, curY, halfW, btnH, u, s.HugTerrain))
+        if (DrawIconButton(ui, "grade_hug", _icons.HugTerrain, "Hug Terrain", x + halfW + gap, curY, halfW, btnH, u, s.HugTerrain))
         {
             if (!s.HugTerrain)
             {
@@ -1370,9 +1385,16 @@ internal sealed partial class PlannerMode
 
     private void DrawFooter(UiDraw ui, float left, float right, float y, float u, bool gamepad)
     {
-        ui.DrawRect(UiLayer.Window, left, y - 0.006f * u, right, y - 0.0045f * u, GoldSoft, 0, 0);
-        var midY = y + 0.017f * u;
+        var barTop = y - 0.005f * u;
+        var barBottom = y + 0.036f * u;
+        ui.DrawRect(UiLayer.Window, left, barTop, right, barBottom, FooterBarBg, 0.004f * u, 0);
+        ui.DrawRect(UiLayer.Window, left, barTop, right, barTop + 1.5f, GoldSoft, 0, 0);
+
+        var midY = (barTop + barBottom) / 2f;
         var textSize = 0.0165f * u;
+        var itemGap = 0.018f * u;
+        var badgeGap = 0.006f * u;
+        var curX = left + 0.010f * u;
 
         if (gamepad)
         {
@@ -1386,20 +1408,77 @@ internal sealed partial class PlannerMode
                 (UiPadButton.ShoulderRight, "Grid Size"),
                 (UiPadButton.Menu, "Build"),
             ];
-            var curX = left;
-            var gh = 0.023f * u;
+            var gh = 0.025f * u;
             foreach (var (btn, label) in hints)
             {
+                var (lw, lh) = ui.MeasureText(label, textSize);
+                if (curX + gh + badgeGap + lw > right - 0.006f * u) break;
                 var gw = PadHints.DrawGlyph(ui, curX, midY, gh, btn);
-                curX += (gw > 0 ? gw + 5 : 0);
-                ui.DrawText(UiLayer.Window, curX, midY - textSize * 0.55f, label, Soft, textSize);
-                curX += ui.MeasureText(label, textSize).Width + 0.020f * u;
+                curX += gw > 0 ? gw + badgeGap : 0;
+                ui.DrawText(UiLayer.Window, curX, midY - lh / 2f, label, FooterText, textSize);
+                curX += lw + itemGap;
             }
         }
         else
         {
-            var hint = "L-Click: Place  ·  Drag Node/Curve: Move  ·  R-Click: Finish  ·  V: Straight/Curve  ·  WASD/R-Drag: Pan  ·  Z: Undo Pt  ·  U: Undo Build";
-            ui.DrawText(UiLayer.Window, left, midY - textSize * 0.55f, hint, Soft, textSize);
+            (UiImage? MouseIcon, string? KeyCap, string Label)[] hints =
+            [
+                (_icons.MouseLeft, null, "Place / Drag"),
+                (_icons.MouseRight, null, "Finish / Pan"),
+                (_icons.MouseWheel, null, "Zoom"),
+                (null, "WASD", "Pan"),
+                (null, "V", "Straight / Curve"),
+                (null, "G", "Grid"),
+                (null, "Z", "Undo Pt"),
+                (null, "U", "Undo Build"),
+                (null, "C", "Clear"),
+                (null, "TAB", "Close"),
+            ];
+
+            var capH = 0.024f * u;
+            var mouseH = 0.025f * u;
+            var mouseW = mouseH * (32f / 40f);
+            foreach (var (mouseIcon, keyCap, label) in hints)
+            {
+                var (lw, lh) = ui.MeasureText(label, textSize);
+                var badgeW = mouseIcon is not null ? mouseW : MeasureKeycapWidth(ui, keyCap!, capH, u);
+                if (curX + badgeW + badgeGap + lw > right - 0.006f * u) break;
+
+                if (mouseIcon is not null)
+                    PlannerIcons.Draw(ui, mouseIcon, curX, midY - mouseH / 2f, mouseW, mouseH, KeycapFill);
+                else
+                    DrawKeycap(ui, keyCap!, curX, midY, badgeW, capH, u);
+
+                curX += badgeW + badgeGap;
+                ui.DrawText(UiLayer.Window, curX, midY - lh / 2f, label, FooterText, textSize);
+                curX += lw + itemGap;
+            }
+        }
+    }
+
+    private static float MeasureKeycapWidth(UiDraw ui, string label, float capH, float u)
+    {
+        var capFont = 0.0138f * u;
+        float tw;
+        using (ui.Font(UiFont.GameBold))
+            tw = ui.MeasureText(label, capFont).Width;
+        return Math.Max(capH * 1.05f, tw + 0.012f * u);
+    }
+
+    private static void DrawKeycap(UiDraw ui, string label, float x, float midY, float w, float h, float u)
+    {
+        var top = midY - h / 2f;
+        var rad = 0.0035f * u;
+        var lip = Math.Max(1.8f, 0.0022f * u);
+        var capFont = 0.0138f * u;
+
+        // Cream keycap with darker lower lip, matching Kiln's game-look keycaps.
+        ui.DrawRect(UiLayer.Window, x, top, x + w, top + h, KeycapShade, rad, 0);
+        ui.DrawRect(UiLayer.Window, x, top, x + w, top + h - lip, KeycapFill, rad, 0);
+        using (ui.Font(UiFont.GameBold))
+        {
+            var (tw, th) = ui.MeasureText(label, capFont);
+            ui.DrawText(UiLayer.Window, x + (w - tw) / 2f, top + (h - lip - th) / 2f, label, KeycapInk, capFont);
         }
     }
 
@@ -1412,6 +1491,38 @@ internal sealed partial class PlannerMode
             if (MathF.Abs(GridSizes[i] - s.GridSizeMetres) < 0.05f) { idx = i; break; }
         s.GridSizeMetres = GridSizes[(idx + 1) % GridSizes.Length];
         SaveConfigLater();
+    }
+
+    private static bool DrawIconButton(UiDraw ui, string id, UiImage? icon, string label, float x, float y, float w, float h, float u, bool active, bool enabled = true)
+    {
+        Place(ui, x, y);
+        var clicked = ui.Selectable($"##{id}", active, w, h) && enabled;
+        var r = ui.LastItem;
+        var bg = !enabled ? ButtonDisabled
+            : active ? ButtonActive
+            : r.Hovered || r.Focused ? new Color(62, 76, 108, 235)
+            : ButtonFill;
+        var edge = !enabled ? new Color(160, 160, 175, 45)
+            : active || r.Focused ? Gold
+            : GoldSoft;
+        ui.DrawRect(UiLayer.Window, r.MinX, r.MinY, r.MaxX, r.MaxY, bg, 0.004f * u, 0);
+        ui.DrawRect(UiLayer.Window, r.MinX, r.MinY, r.MaxX, r.MaxY, edge, 0.004f * u, enabled && (active || r.Focused) ? 1.5f : 1f);
+
+        var size = 0.016f * u;
+        var (tw, th) = ui.MeasureText(label, size);
+        var textColor = !enabled ? new Color(180, 184, 196, 120) : active ? White : new Color(235, 235, 240, 235);
+        var iconColor = !enabled ? new Color(180, 184, 196, 120) : active ? Gold : textColor;
+
+        var iconSz = icon is not null ? h * 0.62f : 0f;
+        var iconGap = icon is not null ? 0.006f * u : 0f;
+        var contentW = iconSz + iconGap + tw;
+        var startX = r.MinX + (w - contentW) / 2f;
+
+        if (icon is not null)
+            PlannerIcons.Draw(ui, icon, startX, r.MinY + (h - iconSz) / 2f, iconSz, iconSz, iconColor);
+
+        ui.DrawText(UiLayer.Window, startX + iconSz + iconGap, r.MinY + (h - th) / 2f, label, textColor, size);
+        return clicked;
     }
 
     private static bool DrawButton(UiDraw ui, string id, string label, float x, float y, float w, float h, float u, bool active, bool enabled = true)
