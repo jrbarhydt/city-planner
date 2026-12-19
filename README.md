@@ -2,16 +2,36 @@
 
 Plan and build roads across your Enshrouded bases from a top-down topographic map.
 
-## How to use
+## Features
 
-1. Craft the **Planner Hammer** at the Workbench (5 Wood Logs, 2 Metal Scraps).
-2. Stand inside a Flame Altar base, hold the Planner Hammer, and press **Tab** (**LT** on a controller) to open the City Planner menu.
-3. Inspect the topographic map of your base, zoom and pan around, toggle the snap grid and grid size, and pick a road material.
+- **Planner Hammer:** Crafted at the Workbench (5 Wood Logs, 2 Metal Scraps). Holding it lets `Tab` (`LT` on controller) open the City Planner screen instead of normal build mode.
+- **Top-down topographic map:** Shaded relief with toggleable 2 m / 10 m contour lines, existing roads, buildings, water, Flame Altar boundary, and your live position/heading.
+- **Map navigation & grid:** Zoom (`100%` fit-to-base up to `1200%`), pan with `WASD` or right/middle-drag, and snap to `0.5 m`, `1 m`, `2 m`, `4 m`, or `8 m` grids (`0.5 m` = 1 voxel block).
+- **Interactive road planning:** Place connected road chains (and intersecting branches), click-and-hold any waypoint node to drag it live, adjust width (`1–8 m`), and choose **Graded Slope** (smooth ramps with embankments and 3 m headroom cuts) or **Hug Terrain**.
+- **Materials & crafting:** Supports both terrain road blocks and building blocks, with a search box and Survival recipe filtering (only learned recipes in Survival; all blocks in Creative). Automatically checks Bag → Base Magic Chests → other bases' Magic Chests (`OtherBases`), and can **Craft & Build** missing road blocks on the spot from raw ingredients.
+- **Safe building & Undo:** Existing player buildings are highlighted and preserved automatically. Every road build is one atomic session undo entry with full material refunds (`GiveBackToChests`).
+- **Controller support:** Full gamepad navigation, stick cursor/pan, trigger zoom, and button hints.
 
 ## Controls
 
-- **Keyboard & Mouse:** `Tab` opens and closes the menu while holding the Planner Hammer (`Esc` closes). Mouse wheel zooms, right-drag or middle-drag pans.
-- **Controller:** `LT` opens and closes while holding the Planner Hammer (`B` closes). Left stick moves the cursor, right stick pans, `LT` / `RT` zoom out and in, `LB` / `RB` switch focus between the sidebar and the map.
+- **Keyboard & Mouse:**
+  - `Tab` (while holding Planner Hammer): open / close menu (`Esc` closes)
+  - Left-click map: place waypoint
+  - Left-click & hold on a waypoint: drag node
+  - Right-click map: finish current road chain
+  - `WASD` or Right/Middle-drag: pan map
+  - Mouse wheel: zoom around cursor
+  - `Z` / `Backspace`: undo last waypoint · `C`: clear plan · `U`: undo last road build · `G`: toggle grid · `R`: refresh map
+- **Controller:**
+  - `LT` (while holding Planner Hammer): open / close menu
+  - Left stick / D-pad: move cursor · Right stick: pan · `LT` / `RT`: zoom
+  - `A`: place waypoint · `B`: finish road / close · `X`: undo point / undo build · `Y`: toggle grid
+  - `LB`: switch focus (Map / Sidebar) · `RB`: cycle grid size · `Start/Menu`: Build Road
+
+## Configuration
+
+- `city-planner-client.json` (also editable in Kiln's Settings menu): grid enabled/size, contours, default road width, grade mode, selected material, and `GiveBackToChests`.
+- `city-planner-server.json`: `OtherBases` (pull survival materials from Magic Chests in your other bases).
 
 ## Requirements
 
