@@ -15,6 +15,7 @@ internal sealed partial class PlannerMode
     private float _padCursorY = 0.5f;    // controller map cursor in normalized map V
     private bool _mapFocus = true;       // controller focus: true = map canvas, false = sidebar
     private MaterialFilter _filter = MaterialFilter.Roads;
+    private string _search = "";
 
     // Mouse pan & click tracking on the map canvas.
     private bool _panning;
@@ -175,7 +176,11 @@ internal sealed partial class PlannerMode
         var padPlace = canClose && gamepad && _mapFocus && padADown && !_padAWasDown;
         _padAWasDown = padADown;
 
-        if (canClose)
+        var typing = UiWidgets.Input.TextActive;
+        if (typing)
+            Interlocked.Exchange(ref _panKeys, 0);
+
+        if (canClose && !typing)
         {
             if (ui.KeyPressed(UiKey.Tab, claim: true))
             {
@@ -381,12 +386,34 @@ internal sealed partial class PlannerMode
             _filter = MaterialFilter.Blocks;
         if (DrawButton(ui, "tab_all", "All", x + 2 * (tabW + gap), curY, tabW, btnH * 0.88f, u, _filter == MaterialFilter.All))
             _filter = MaterialFilter.All;
-        curY += btnH * 0.88f + 0.008f * u;
+        curY += btnH * 0.88f + 0.007f * u;
+
+        // Search / filter input box below material tabs.
+        var searchH = 0.028f * u;
+        var hasSearch = _search.Length > 0;
+        var clearBtnW = hasSearch ? 0.028f * u : 0f;
+        var searchW = w - (hasSearch ? clearBtnW + gap : 0f);
+        ui.DrawRect(UiLayer.Window, x, curY, x + searchW, curY + searchH, CardBg, 0.004f * u, 0);
+        ui.DrawRect(UiLayer.Window, x, curY, x + searchW, curY + searchH, GoldSoft, 0.004f * u, 1f);
+        using (ui.FontSize(0.0165f * u))
+        using (ui.PushColor(UiColorSlot.FrameBg, Clear))
+        using (ui.PushColor(UiColorSlot.Text, White))
+        {
+            Place(ui, x + 2, curY + 1);
+            ui.NextItemWidth(searchW - 4);
+            ui.InputText("##mat_search", ref _search, 64);
+        }
+        var searchItem = ui.LastItem;
+        if (!hasSearch && !searchItem.Active)
+            ui.DrawText(UiLayer.Window, x + 10, curY + (searchH - 0.0165f * u) / 2f, "Search materials...", Soft, 0.0165f * u);
+        if (hasSearch && DrawButton(ui, "search_clear", "x", x + searchW + gap, curY, clearBtnW, searchH, u, false))
+            _search = "";
+        curY += searchH + 0.007f * u;
 
         // Reserve bottom space for the Plan Summary & Build/Undo card.
         var planCardH = 0.228f * u;
         var listBottom = y + h - planCardH - 0.010f * u;
-        var listH = Math.Max(0.11f * u, listBottom - curY);
+        var listH = Math.Max(0.10f * u, listBottom - curY);
 
         ui.DrawRect(UiLayer.Window, x, curY, right, curY + listH, CardBg, 0.005f * u, 0);
         Place(ui, x + 4, curY + 4);
@@ -399,6 +426,7 @@ internal sealed partial class PlannerMode
             }
             else
             {
+                var query = _search.Trim();
                 var rowH = 0.035f * u;
                 var iconSize = 0.027f * u;
                 float? nextRowY = null;
@@ -409,6 +437,10 @@ internal sealed partial class PlannerMode
                     if (_filter == MaterialFilter.Roads && !m.IsRoadTerrain) continue;
                     if (_filter == MaterialFilter.Blocks && !m.IsBuilding) continue;
                     if (!creative && !IsMaterialAllowed(m.MaterialId)) continue;
+
+                    var label = Items.DisplayName(new ItemId(m.ItemId)) ?? $"Material {m.MaterialId}";
+                    if (query.Length > 0 && !label.Contains(query, StringComparison.OrdinalIgnoreCase))
+                        continue;
                     shownCount++;
 
                     if (nextRowY is { } ny)
@@ -433,11 +465,11 @@ internal sealed partial class PlannerMode
                     if (icon is not null)
                     {
                         var cur = ui.Cursor;
-                        ui.SetCursor(itemRect.MinX + 4 - cur.WindowX, itemRect.MinY + (rowH - iconSize) / 2f - cur.WindowY);
+                        // SetCursor expects unscrolled window-local coordinates, so add cur.ScrollY back to itemRect.MinY.
+                        ui.SetCursor(itemRect.MinX + 4 - cur.WindowX, itemRect.MinY + (rowH - iconSize) / 2f - cur.WindowY + cur.ScrollY);
                         ui.ImageTrimmed(icon, iconSize, iconSize);
                     }
 
-                    var label = Items.DisplayName(new ItemId(m.ItemId)) ?? $"Material {m.MaterialId}";
                     ui.DrawText(UiLayer.Window, itemRect.MinX + iconSize + 10, itemRect.MinY + (rowH - 0.0175f * u) / 2f,
                         label, selected ? White : Soft, 0.017f * u, itemRect.Width - iconSize - 14);
 
@@ -451,9 +483,10 @@ internal sealed partial class PlannerMode
                 }
                 if (shownCount == 0)
                 {
-                    ui.DrawText(UiLayer.Window, x + 12, curY + 12,
-                        "No unlocked recipes in this tab yet. Switch to Creative to see all blocks.",
-                        Soft, 0.016f * u, w - 24);
+                    var emptyMsg = query.Length > 0
+                        ? $"No materials match \"{query}\"."
+                        : "No unlocked recipes in this tab yet. Switch to Creative to see all blocks.";
+                    ui.DrawText(UiLayer.Window, x + 12, curY + 12, emptyMsg, Soft, 0.016f * u, w - 24);
                 }
             }
         }
