@@ -28,6 +28,29 @@ internal sealed class RoadRecipes(MaterialCatalog catalog, Logger log)
         string Summary);
 
     private Dictionary<uint, RecipeEntry>? _byOutput;
+    private readonly HashSet<EntityId> _loggedLearned = [];
+
+    public void Forget(EntityId player) => _loggedLearned.Remove(player);
+
+    /// <summary>Material IDs from <see cref="MaterialCatalog"/> whose crafting recipe <paramref name="player"/> has learned.</summary>
+    public List<byte> LearnedMaterialIds(Player player)
+    {
+        var map = EnsureLoaded();
+        var learned = new List<byte>();
+        var total = 0;
+        foreach (var m in catalog.All)
+        {
+            total++;
+            if (!map.TryGetValue(m.ItemId, out var entry)) continue;
+            if (entry.Need is not { } need || IsLearned(player, need) != false)
+                learned.Add(m.MaterialId);
+        }
+
+        if (_loggedLearned.Add(player.Entity))
+            log.Info($"player {player.Entity.Value}: learned {learned.Count} of {total} road/block materials (knowledge {(Knowledge.Available ? "on" : "off")})");
+
+        return learned;
+    }
 
     private Dictionary<uint, RecipeEntry> EnsureLoaded()
     {

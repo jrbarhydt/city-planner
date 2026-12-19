@@ -133,17 +133,25 @@ internal sealed partial class PlannerMode
     {
         PumpDebouncedPreview();
 
-        // Upload any newly rendered topographic PNG on the render thread and dispose the previous texture.
-        var png = Interlocked.Exchange(ref _pendingPng, null);
-        if (png is not null)
+        // Retire old textures only after 6 frames so Vulkan swapchain frames never sample a freed descriptor.
+        while (_retiredImages.Count > 0 && _retiredImages.Peek().FreeAtFrame <= ui.FrameNumber)
+            _retiredImages.Dequeue().Image.Dispose();
+
+        // Upload any newly rendered topographic PNG on the render thread (never while actively dragging a node).
+        if (_dragChainIdx < 0)
         {
-            var next = Ui.LoadImage(png);
-            if (next is not null)
+            var png = Interlocked.Exchange(ref _pendingPng, null);
+            if (png is not null)
             {
-                _mapImage?.Dispose();
-                _mapImage = next;
+                var next = Ui.LoadImage(png);
+                if (next is not null)
+                {
+                    if (_mapImage is { } prevImg)
+                        _retiredImages.Enqueue((prevImg, ui.FrameNumber + 6));
+                    _mapImage = next;
+                }
+                else log.Warn("topo render: Ui.LoadImage returned null");
             }
-            else log.Warn("topo render: Ui.LoadImage returned null");
         }
 
         var gamepad = UiWidgets.Input.Device == UiInputDevice.Gamepad || PadHints.Pad;
@@ -395,10 +403,13 @@ internal sealed partial class PlannerMode
                 var iconSize = 0.027f * u;
                 float? nextRowY = null;
                 var startX = ui.Cursor.X;
+                var shownCount = 0;
                 foreach (var m in all)
                 {
                     if (_filter == MaterialFilter.Roads && !m.IsRoadTerrain) continue;
                     if (_filter == MaterialFilter.Blocks && !m.IsBuilding) continue;
+                    if (!creative && !IsMaterialAllowed(m.MaterialId)) continue;
+                    shownCount++;
 
                     if (nextRowY is { } ny)
                         ui.SetCursor(startX, ny);
@@ -437,6 +448,12 @@ internal sealed partial class PlannerMode
                         if (HasAnySegments()) SchedulePreview(immediate: true);
                         log.Info($"selected road material: {m.MaterialId} ({label})");
                     }
+                }
+                if (shownCount == 0)
+                {
+                    ui.DrawText(UiLayer.Window, x + 12, curY + 12,
+                        "No unlocked recipes in this tab yet. Switch to Creative to see all blocks.",
+                        Soft, 0.016f * u, w - 24);
                 }
             }
         }
@@ -667,7 +684,7 @@ internal sealed partial class PlannerMode
             cursorCell = (localX, localZ, map.Snapshot.OriginCellX + localX, map.Snapshot.OriginCellZ + localZ);
         }
 
-        // Apply active node drag, or click-to-place / finish-chain.
+        // Apply active node drag (no PNG texture churn during drag -> zero flicker), or click-to-place / finish-chain.
         if (_dragChainIdx >= 0 && _dragChainIdx < _chains.Count && _dragPointIdx >= 0 && _dragPointIdx < _chains[_dragChainIdx].Count)
         {
             if (cursorCell is { } dragCell)
@@ -676,14 +693,14 @@ internal sealed partial class PlannerMode
                 if (_chains[_dragChainIdx][_dragPointIdx] != moved)
                 {
                     _chains[_dragChainIdx][_dragPointIdx] = moved;
-                    OnPlanEdited(immediatePreview: false);
+                    OnPlanEdited(immediatePreview: false, recompositePng: false);
                 }
             }
             if (clickAction == MapClickAction.EndDrag)
             {
                 _dragChainIdx = -1;
                 _dragPointIdx = -1;
-                if (HasAnySegments()) SchedulePreview(immediate: true);
+                OnPlanEdited(immediatePreview: true, recompositePng: true);
             }
         }
         else if ((clickAction == MapClickAction.Place || padPlace) && cursorCell is { } cc)
@@ -758,6 +775,18 @@ internal sealed partial class PlannerMode
         var mapRight = drawX + drawW;
         var mapBottom = drawY + drawH;
 
+        // While dragging a node, draw the live moved segment(s) smoothly with DrawRect so the map PNG never flickers.
+        if (_dragChainIdx >= 0 && _dragChainIdx < _chains.Count)
+        {
+            var draggedChain = _chains[_dragChainIdx];
+            if (_dragPointIdx > 0 && _dragPointIdx < draggedChain.Count)
+                DrawLiveSegmentRibbon(ui, s, map, draggedChain[_dragPointIdx - 1], draggedChain[_dragPointIdx],
+                    drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, showTag: true);
+            if (_dragPointIdx >= 0 && _dragPointIdx + 1 < draggedChain.Count)
+                DrawLiveSegmentRibbon(ui, s, map, draggedChain[_dragPointIdx], draggedChain[_dragPointIdx + 1],
+                    drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, showTag: _dragPointIdx == 0);
+        }
+
         // Suppress rubber-band line while dragging a node or hovering an existing node to drag.
         var hoveringExistingNode = _hoverChainIdx >= 0 && _hoverPointIdx >= 0;
         if (_dragChainIdx < 0 && !hoveringExistingNode && _activeChain is { Count: > 0 } active && cursorCell is { } cur)
@@ -765,50 +794,7 @@ internal sealed partial class PlannerMode
             var tail = active[^1];
             var target = new RoadPoint(cur.WorldX, cur.WorldZ);
             if (tail != target)
-            {
-                var p0 = WorldCellToUnclampedScreen(map, tail.CellX, tail.CellZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1);
-                var p1 = WorldCellToUnclampedScreen(map, target.CellX, target.CellZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1);
-                var diff = p1 - p0;
-                var pxLen = diff.Length();
-                if (pxLen > 2f)
-                {
-                    var stats = RoadGeometry.MeasureSegment(tail, target, map.SampleWorldSurfaceCellY);
-                    var segColor = stats.SlopePercent > 30f ? ErrorCoral : stats.SlopePercent > 15f ? WarnAmber : AccentBlue;
-                    var pxPerCell = drawW / ((u1 - u0) * map.Width);
-                    var halfRoadPx = Math.Clamp(s.RoadWidthMetres, 1, 8) * pxPerCell;
-                    var perp = new Vector2(-diff.Y / pxLen, diff.X / pxLen);
-
-                    var steps = Math.Clamp((int)(pxLen / 7f), 2, 180);
-                    for (var i = 0; i <= steps; i++)
-                    {
-                        var t = i / (float)steps;
-                        var pt = p0 + diff * t;
-                        if (pt.X >= drawX && pt.X <= mapRight && pt.Y >= drawY && pt.Y <= mapBottom)
-                            ui.DrawRect(UiLayer.Window, pt.X - 2f, pt.Y - 2f, pt.X + 2f, pt.Y + 2f, segColor, 1f, 0);
-
-                        if (halfRoadPx >= 4f && (i & 1) == 0)
-                        {
-                            var eL = pt + perp * halfRoadPx;
-                            var eR = pt - perp * halfRoadPx;
-                            var edgeCol = new Color(segColor.R, segColor.G, segColor.B, 145);
-                            if (eL.X >= drawX && eL.X <= mapRight && eL.Y >= drawY && eL.Y <= mapBottom)
-                                ui.DrawRect(UiLayer.Window, eL.X - 1.5f, eL.Y - 1.5f, eL.X + 1.5f, eL.Y + 1.5f, edgeCol, 0, 0);
-                            if (eR.X >= drawX && eR.X <= mapRight && eR.Y >= drawY && eR.Y <= mapBottom)
-                                ui.DrawRect(UiLayer.Window, eR.X - 1.5f, eR.Y - 1.5f, eR.X + 1.5f, eR.Y + 1.5f, edgeCol, 0, 0);
-                        }
-                    }
-
-                    var sign = stats.DeltaElevMetres >= 0.05f ? "+" : "";
-                    var tag = $"{stats.LengthMetres:0.#} m · {sign}{stats.DeltaElevMetres:0.#} m ({stats.SlopePercent:0}%)";
-                    var tagSz = 0.0155f * u;
-                    var (tw, th) = ui.MeasureText(tag, tagSz);
-                    var bx = Math.Clamp(p1.X + 14f, drawX + 6f, mapRight - tw - 18f);
-                    var by = Math.Clamp(p1.Y - th - 16f, drawY + 6f, mapBottom - th - 14f);
-                    ui.DrawRect(UiLayer.Window, bx - 6f, by - 4f, bx + tw + 6f, by + th + 4f, new Color(10, 14, 24, 225), 4f, 0);
-                    ui.DrawRect(UiLayer.Window, bx - 6f, by - 4f, bx + tw + 6f, by + th + 4f, segColor, 4f, 1.2f);
-                    ui.DrawText(UiLayer.Window, bx, by, tag, White, tagSz);
-                }
-            }
+                DrawLiveSegmentRibbon(ui, s, map, tail, target, drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, showTag: true);
         }
 
         var pinR = Math.Max(3.5f, 0.0048f * u);
@@ -845,6 +831,57 @@ internal sealed partial class PlannerMode
                 }
             }
         }
+    }
+
+    private static void DrawLiveSegmentRibbon(
+        UiDraw ui, PlannerClientConfig s, DecodedMap map, RoadPoint a, RoadPoint b,
+        float drawX, float drawY, float drawW, float drawH,
+        float u0, float v0, float u1, float v1, float u, bool showTag)
+    {
+        var mapRight = drawX + drawW;
+        var mapBottom = drawY + drawH;
+        var p0 = WorldCellToUnclampedScreen(map, a.CellX, a.CellZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1);
+        var p1 = WorldCellToUnclampedScreen(map, b.CellX, b.CellZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1);
+        var diff = p1 - p0;
+        var pxLen = diff.Length();
+        if (pxLen <= 2f) return;
+
+        var stats = RoadGeometry.MeasureSegment(a, b, map.SampleWorldSurfaceCellY);
+        var segColor = stats.SlopePercent > 30f ? ErrorCoral : stats.SlopePercent > 15f ? WarnAmber : AccentBlue;
+        var pxPerCell = drawW / ((u1 - u0) * map.Width);
+        var halfRoadPx = Math.Clamp(s.RoadWidthMetres, 1, 8) * pxPerCell;
+        var perp = new Vector2(-diff.Y / pxLen, diff.X / pxLen);
+
+        var steps = Math.Clamp((int)(pxLen / 7f), 2, 180);
+        for (var i = 0; i <= steps; i++)
+        {
+            var t = i / (float)steps;
+            var pt = p0 + diff * t;
+            if (pt.X >= drawX && pt.X <= mapRight && pt.Y >= drawY && pt.Y <= mapBottom)
+                ui.DrawRect(UiLayer.Window, pt.X - 2f, pt.Y - 2f, pt.X + 2f, pt.Y + 2f, segColor, 1f, 0);
+
+            if (halfRoadPx >= 4f && (i & 1) == 0)
+            {
+                var eL = pt + perp * halfRoadPx;
+                var eR = pt - perp * halfRoadPx;
+                var edgeCol = new Color(segColor.R, segColor.G, segColor.B, 145);
+                if (eL.X >= drawX && eL.X <= mapRight && eL.Y >= drawY && eL.Y <= mapBottom)
+                    ui.DrawRect(UiLayer.Window, eL.X - 1.5f, eL.Y - 1.5f, eL.X + 1.5f, eL.Y + 1.5f, edgeCol, 0, 0);
+                if (eR.X >= drawX && eR.X <= mapRight && eR.Y >= drawY && eR.Y <= mapBottom)
+                    ui.DrawRect(UiLayer.Window, eR.X - 1.5f, eR.Y - 1.5f, eR.X + 1.5f, eR.Y + 1.5f, edgeCol, 0, 0);
+            }
+        }
+
+        if (!showTag) return;
+        var sign = stats.DeltaElevMetres >= 0.05f ? "+" : "";
+        var tag = $"{stats.LengthMetres:0.#} m · {sign}{stats.DeltaElevMetres:0.#} m ({stats.SlopePercent:0}%)";
+        var tagSz = 0.0155f * u;
+        var (tw, th) = ui.MeasureText(tag, tagSz);
+        var bx = Math.Clamp(p1.X + 14f, drawX + 6f, mapRight - tw - 18f);
+        var by = Math.Clamp(p1.Y - th - 16f, drawY + 6f, mapBottom - th - 14f);
+        ui.DrawRect(UiLayer.Window, bx - 6f, by - 4f, bx + tw + 6f, by + th + 4f, new Color(10, 14, 24, 225), 4f, 0);
+        ui.DrawRect(UiLayer.Window, bx - 6f, by - 4f, bx + tw + 6f, by + th + 4f, segColor, 4f, 1.2f);
+        ui.DrawText(UiLayer.Window, bx, by, tag, White, tagSz);
     }
 
     private void UpdateHoveredNode(UiDraw ui, DecodedMap map, float drawX, float drawY, float drawW, float drawH,

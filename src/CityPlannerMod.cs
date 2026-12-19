@@ -22,6 +22,7 @@ public sealed class CityPlannerMod : Mod
 
     // Server tick state.
     private readonly Dictionary<EntityId, PlannerState> _told = [];
+    private readonly Dictionary<EntityId, byte[]> _learnedSent = [];
     private readonly HashSet<EntityId> _catalogSent = [];
     private readonly HashSet<EntityId> _scanning = [];
     private readonly HashSet<EntityId> _previewing = [];
@@ -46,9 +47,10 @@ public sealed class CityPlannerMod : Mod
         }
 
         // Register in the same order on both sides; raise the version whenever a message changes.
-        _channel = Network.Channel(ChannelName, "4", maxMessageBytes: 512 * 1024)
+        _channel = Network.Channel(ChannelName, "5", maxMessageBytes: 512 * 1024)
             .Register<PlannerState>((m, _) => _mode?.OnState(m), NetDirection.ToClient)
             .Register<MaterialList>((m, _) => _mode?.OnMaterials(m), NetDirection.ToClient)
+            .Register<LearnedMaterials>((m, _) => _mode?.OnLearnedMaterials(m), NetDirection.ToClient)
             .Register<MapRequest>((m, ctx) => Context.Scheduler.Post(() => _ = HandleMapRequest(ctx.Player, m)), NetDirection.ToServer)
             .Register<MapSnapshot>((m, _) => _mode?.OnMapSnapshot(m), NetDirection.ToClient)
             .Register<RoadPreviewRequest>((m, ctx) => Context.Scheduler.Post(() => _ = HandleRoadPreviewRequest(ctx.Player, m)), NetDirection.ToServer)
@@ -68,7 +70,7 @@ public sealed class CityPlannerMod : Mod
         Context.Tick.Post += (in TickInfo tick) =>
         {
             if (!RunsWorld) return;
-            if (tick.Step % StateEverySteps == 0) TellStates();
+            if (tick.Step % StateEverySteps == 0) TellStates(tick.Step % (StateEverySteps * 8) == 0);
         };
 
         if (_mode is not null)
@@ -90,17 +92,19 @@ public sealed class CityPlannerMod : Mod
     private void OnPlayerLeft(PlayerLeftEvent e)
     {
         _told.Remove(e.Player.Entity);
+        _learnedSent.Remove(e.Player.Entity);
         _catalogSent.Remove(e.Player.Entity);
         _scanning.Remove(e.Player.Entity);
         _previewing.Remove(e.Player.Entity);
         _queuedPreview.Remove(e.Player.Entity);
         _acting.Remove(e.Player.Entity);
         _planner?.Forget(e.Player.Entity);
+        _recipes?.Forget(e.Player.Entity);
     }
 
     // ---- Server tick ----
 
-    private void TellStates()
+    private void TellStates(bool refreshLearned)
     {
         foreach (var player in Players.All)
         {
@@ -119,7 +123,20 @@ public sealed class CityPlannerMod : Mod
                 if (items.Count > 0 && _channel!.SendTo(player.Entity, new MaterialList([.. items])))
                     _catalogSent.Add(player.Entity);
             }
+
+            if (refreshLearned || !_learnedSent.ContainsKey(player.Entity))
+                SendLearnedIfChanged(player);
         }
+    }
+
+    private void SendLearnedIfChanged(Player player)
+    {
+        var learned = _recipes!.LearnedMaterialIds(player);
+        var arr = learned.ToArray();
+        if (_learnedSent.TryGetValue(player.Entity, out var had) && had.AsSpan().SequenceEqual(arr))
+            return;
+        if (_channel!.SendTo(player.Entity, new LearnedMaterials(learned)))
+            _learnedSent[player.Entity] = arr;
     }
 
     private async Task HandleMapRequest(EntityId playerId, MapRequest request)
@@ -134,6 +151,7 @@ public sealed class CityPlannerMod : Mod
                 if (items.Count > 0 && _channel!.SendTo(playerId, new MaterialList([.. items])))
                     _catalogSent.Add(playerId);
             }
+            SendLearnedIfChanged(player);
 
             var snapshot = await _scanner!.ScanAsync(player, request.Seq);
             _channel!.SendTo(playerId, snapshot);

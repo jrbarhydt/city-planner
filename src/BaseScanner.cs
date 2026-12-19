@@ -68,14 +68,6 @@ internal sealed class BaseScanner(MaterialCatalog catalog, Scheduler scheduler, 
         }
         var sizeY = Math.Max(1, maxY - minY + 1);
 
-        var whole = new CellBox(minX, minY, minZ, width, sizeY, depth);
-        if (!Build.IsLoaded(whole))
-        {
-            var loaded = await Build.Load(whole, TimeSpan.FromSeconds(10));
-            if (!loaded)
-                return Fail(seq, "The base terrain is still streaming in. Try again in a moment.");
-        }
-
         // 4 bytes per column: ushort heightQ (little-endian), byte material, byte flags.
         var raw = new byte[width * depth * 4];
         var swTotal = Stopwatch.StartNew();
@@ -105,7 +97,20 @@ internal sealed class BaseScanner(MaterialCatalog catalog, Scheduler scheduler, 
                     slice.Restart();
                 }
 
+                // Check/load per 64xsizeYx64 tile (always <= 786k cells, safely under Kiln's 4M single-box limit for Level 3-4 bases).
                 var tileBox = new CellBox(minX + tx, minY, minZ + tz, tileW, sizeY, tileD);
+                if (!Build.IsLoaded(tileBox))
+                {
+                    workMs += slice.Elapsed.TotalMilliseconds;
+                    var loaded = await Build.Load(tileBox, TimeSpan.FromSeconds(10));
+                    if (Players.Find(player.Entity) is null)
+                        return Fail(seq, "Player left during scan.");
+                    ticks++;
+                    slice.Restart();
+                    if (!loaded)
+                        return Fail(seq, "The base terrain is still streaming in. Try again in a moment.");
+                }
+
                 if (!Build.TryRead(tileBox, out var cells))
                     continue;
 

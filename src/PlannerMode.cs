@@ -23,6 +23,7 @@ internal sealed partial class PlannerMode(
 
     private volatile PlannerState? _state;
     private volatile IReadOnlyList<RoadMaterial>? _materials;
+    private volatile HashSet<byte>? _learnedMaterials;
     private volatile DecodedMap? _map;
     private volatile string? _scanStatus;
     private volatile bool _scanning;
@@ -32,6 +33,7 @@ internal sealed partial class PlannerMode(
     private byte[]? _basePixels;
     private volatile byte[]? _pendingPng;
     private UiImage? _mapImage;
+    private readonly Queue<(UiImage Image, ulong FreeAtFrame)> _retiredImages = [];
     private bool _renderedContours;
 
     // Road plan state (mutated on the render thread inside DrawMenu).
@@ -120,6 +122,8 @@ internal sealed partial class PlannerMode(
         _inputListener = null;
         _mapImage?.Dispose();
         _mapImage = null;
+        while (_retiredImages.Count > 0)
+            _retiredImages.Dequeue().Image.Dispose();
     }
 
     public void OnState(PlannerState state)
@@ -128,20 +132,50 @@ internal sealed partial class PlannerMode(
         _state = state;
         _undoCount = state.UndoCount;
         Follow();
-        if (creativeChanged && HasAnySegments())
-            SchedulePreview(immediate: true);
+        if (creativeChanged)
+        {
+            EnsureSelectedMaterialAllowed();
+            if (HasAnySegments())
+                SchedulePreview(immediate: true);
+        }
     }
 
     public void OnMaterials(MaterialList list)
     {
         _materials = list.Items;
-        var s = config.Value;
-        if (s.SelectedMaterial == 0 && list.Items.Count > 0)
-        {
-            s.SelectedMaterial = list.Items[0].MaterialId;
-            _configDirty = true;
-        }
+        EnsureSelectedMaterialAllowed();
         log.Info($"client received {list.Items.Count} road materials");
+    }
+
+    public void OnLearnedMaterials(LearnedMaterials learned)
+    {
+        _learnedMaterials = [.. learned.MaterialIds];
+        EnsureSelectedMaterialAllowed();
+        log.Info($"client received {learned.MaterialIds.Count} learned road materials");
+    }
+
+    private bool IsMaterialAllowed(byte materialId)
+    {
+        if (_state?.Creative == true) return true;
+        return _learnedMaterials is not { } learned || learned.Contains(materialId);
+    }
+
+    private void EnsureSelectedMaterialAllowed()
+    {
+        var all = _materials;
+        if (all is null || all.Count == 0) return;
+        var s = config.Value;
+        if (s.SelectedMaterial != 0 && IsMaterialAllowed((byte)s.SelectedMaterial))
+            return;
+
+        foreach (var m in all)
+        {
+            if (!IsMaterialAllowed(m.MaterialId)) continue;
+            s.SelectedMaterial = m.MaterialId;
+            _configDirty = true;
+            if (HasAnySegments()) SchedulePreview(immediate: true);
+            return;
+        }
     }
 
     public void OnMapSnapshot(MapSnapshot snapshot)
@@ -449,10 +483,15 @@ internal sealed partial class PlannerMode(
             _pendingPng = TopoRenderer.EncodeWithOverlay(map, _basePixels, null, log);
     }
 
-    private void OnPlanEdited(bool immediatePreview)
+    private void OnPlanEdited(bool immediatePreview, bool recompositePng = true)
     {
         if (_map is { } map)
-            RecomputeFootprintAndComposite(map, logTiming: false);
+        {
+            var s = config.Value;
+            _footprint = RoadGeometry.Rasterize(_chains, Math.Clamp(s.RoadWidthMetres, 1, 8), s.HugTerrain, map.SampleWorldSurfaceCellY);
+            if (recompositePng && _basePixels is { } basePx)
+                _pendingPng = TopoRenderer.EncodeWithOverlay(map, basePx, _footprint.Columns, log, logTiming: false);
+        }
 
         if (HasAnySegments())
         {

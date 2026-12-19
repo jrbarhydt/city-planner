@@ -120,14 +120,6 @@ internal sealed class RoadPlanner(
         }
         var sizeY = Math.Max(1, maxY - minY + 1);
 
-        var whole = new CellBox(minX, minY, minZ, spanX, sizeY, spanZ);
-        if (!Build.IsLoaded(whole))
-        {
-            var loaded = await Build.Load(whole, TimeSpan.FromSeconds(5));
-            if (!loaded)
-                return Error("Base terrain is still loading. Try again in a moment.", creative);
-        }
-
         var voxels = new Voxel[spanX * sizeY * spanZ];
         var surfaceY = new float[spanX * spanZ];
         Array.Fill(surfaceY, float.NaN);
@@ -148,6 +140,16 @@ internal sealed class RoadPlanner(
                 }
 
                 var tileBox = new CellBox(minX + tx, minY, minZ + tz, tileW, sizeY, tileD);
+                if (!Build.IsLoaded(tileBox))
+                {
+                    var loaded = await Build.Load(tileBox, TimeSpan.FromSeconds(5));
+                    if (Players.Find(player.Entity) is null)
+                        return Error("Player left.", creative);
+                    slice.Restart();
+                    if (!loaded)
+                        return Error("Base terrain is still loading. Try again in a moment.", creative);
+                }
+
                 if (!Build.TryRead(tileBox, out var cells))
                     continue;
 

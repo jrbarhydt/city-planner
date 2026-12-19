@@ -47,6 +47,29 @@ public sealed record MaterialList(List<RoadMaterial> Items) : INetMessage<Materi
     }
 }
 
+/// <summary>Server to player: road/block material ids whose crafting recipes the player has learned.</summary>
+public sealed record LearnedMaterials(List<byte> MaterialIds) : INetMessage<LearnedMaterials>
+{
+    private const int MaxItems = 256;
+
+    public void Encode(NetWriter w)
+    {
+        var count = Math.Min(MaterialIds.Count, MaxItems);
+        w.UInt16((ushort)count);
+        for (var i = 0; i < count; i++)
+            w.Byte(MaterialIds[i]);
+    }
+
+    public static LearnedMaterials Decode(ref NetReader r)
+    {
+        var count = Math.Min((int)r.UInt16(), MaxItems);
+        var list = new List<byte>(count);
+        for (var i = 0; i < count; i++)
+            list.Add(r.Byte());
+        return new LearnedMaterials(list);
+    }
+}
+
 /// <summary>Player to server: scan the Flame Altar base I stand in and send a topographic map snapshot.</summary>
 public sealed record MapRequest(uint Seq) : INetMessage<MapRequest>
 {
