@@ -1,0 +1,243 @@
+using System.Diagnostics;
+using Kiln;
+
+namespace CityPlanner;
+
+/// <summary>Decoded topographic map data kept on the client for fast cursor lookups and PNG rendering.</summary>
+internal sealed class DecodedMap
+{
+    public MapSnapshot Snapshot { get; }
+    public ushort[] HeightsQ { get; }   // 0 = void; otherwise 1 + (cellY - OriginCellY) * 4 + sub(1..4) -> 0.125 m steps
+    public byte[] Materials { get; }
+    public TopoFlags[] Flags { get; }
+    public float MinElevMetres { get; }
+    public float MaxElevMetres { get; }
+
+    public int Width => Snapshot.Width;
+    public int Depth => Snapshot.Depth;
+
+    public DecodedMap(MapSnapshot snapshot)
+    {
+        Snapshot = snapshot;
+        var count = snapshot.Width * snapshot.Depth;
+        HeightsQ = new ushort[count];
+        Materials = new byte[count];
+        Flags = new TopoFlags[count];
+        if (count == 0 || snapshot.CompressedColumns.Length == 0) return;
+
+        var raw = BaseScanner.Decompress(snapshot.CompressedColumns, count * 4);
+        var minQ = int.MaxValue;
+        var maxQ = int.MinValue;
+        for (var i = 0; i < count; i++)
+        {
+            var off = i * 4;
+            var hq = (ushort)(raw[off] | (raw[off + 1] << 8));
+            HeightsQ[i] = hq;
+            Materials[i] = raw[off + 2];
+            Flags[i] = (TopoFlags)raw[off + 3];
+            if (hq > 0)
+            {
+                if (hq < minQ) minQ = hq;
+                if (hq > maxQ) maxQ = hq;
+            }
+        }
+        if (minQ <= maxQ)
+        {
+            MinElevMetres = ElevMetresFromQ(minQ);
+            MaxElevMetres = ElevMetresFromQ(maxQ);
+        }
+    }
+
+    public float ElevMetresFromQ(int hq) => Snapshot.OriginCellY * 0.5f + (hq - 1) * 0.125f;
+
+    public bool TrySample(int wx, int wz, out float elevMetres, out byte material, out TopoFlags flags)
+    {
+        if (wx < 0 || wz < 0 || wx >= Width || wz >= Depth)
+        {
+            elevMetres = 0;
+            material = 0;
+            flags = TopoFlags.None;
+            return false;
+        }
+        var idx = wz * Width + wx;
+        var hq = HeightsQ[idx];
+        material = Materials[idx];
+        flags = Flags[idx];
+        elevMetres = hq > 0 ? ElevMetresFromQ(hq) : 0;
+        return hq > 0;
+    }
+}
+
+/// <summary>
+/// Renders a <see cref="DecodedMap"/> into a shaded-relief topographic PNG (North = +Z at top, East = +X at right):
+/// directional hillshade, optional 2 m / 10 m contour lines, terrain/road/water/building tints, and altar border.
+/// </summary>
+internal static class TopoRenderer
+{
+    // Contour spacing in 0.125 m quarter-cells: 16 = 2.0 m minor, 80 = 10.0 m major index.
+    private const int MinorContourQ = 16;
+    private const int MajorContourQ = 80;
+
+    public static byte[] RenderPng(DecodedMap map, bool showContours, Logger log)
+    {
+        var sw = Stopwatch.StartNew();
+        var w = map.Width;
+        var d = map.Depth;
+        var pixels = new byte[w * d * 4];
+        var heights = map.HeightsQ;
+        var mats = map.Materials;
+        var flags = map.Flags;
+
+        var elevSpan = Math.Max(4f, map.MaxElevMetres - map.MinElevMetres);
+        var bMinX = map.Snapshot.BaseMinCellX - map.Snapshot.OriginCellX;
+        var bMaxX = map.Snapshot.BaseMaxCellX - map.Snapshot.OriginCellX;
+        var bMinZ = map.Snapshot.BaseMinCellZ - map.Snapshot.OriginCellZ;
+        var bMaxZ = map.Snapshot.BaseMaxCellZ - map.Snapshot.OriginCellZ;
+
+        // NW sun direction (normalized): (-0.58, +0.58 in Z-north, +0.57 up).
+        const float lx = -0.58f;
+        const float lz = 0.58f;
+        const float ly = 0.57f;
+
+        for (var wz = 0; wz < d; wz++)
+        {
+            var py = d - 1 - wz; // +Z is North -> top of image
+            for (var wx = 0; wx < w; wx++)
+            {
+                var idx = wz * w + wx;
+                var hq = heights[idx];
+                var pOff = (py * w + wx) * 4;
+
+                if (hq == 0)
+                {
+                    pixels[pOff] = 18;
+                    pixels[pOff + 1] = 22;
+                    pixels[pOff + 2] = 32;
+                    pixels[pOff + 3] = 255;
+                    continue;
+                }
+
+                var f = flags[idx];
+                var mat = mats[idx];
+                var (r, g, b) = BaseColor(mat, f);
+
+                // Subtle hypsometric lift so higher ridges read brighter and valleys slightly deeper.
+                var elevNorm = Math.Clamp((map.ElevMetresFromQ(hq) - map.MinElevMetres) / elevSpan, 0f, 1f);
+                var hypso = 0.88f + elevNorm * 0.24f;
+
+                // Hillshade from central-difference gradient (each step is 0.5 m horizontally, 0.125 m vertically per Q).
+                var hL = SampleQ(heights, w, d, wx - 1, wz, hq);
+                var hR = SampleQ(heights, w, d, wx + 1, wz, hq);
+                var hS = SampleQ(heights, w, d, wx, wz - 1, hq);
+                var hN = SampleQ(heights, w, d, wx, wz + 1, hq);
+                var dzdx = (hR - hL) * 0.125f / 1.0f;
+                var dzdz = (hN - hS) * 0.125f / 1.0f;
+
+                // Surface normal (-dzdx, 1, -dzdz) normalized.
+                var invLen = 1f / MathF.Sqrt(dzdx * dzdx + dzdz * dzdz + 1f);
+                var nx = -dzdx * invLen;
+                var ny = invLen;
+                var nz = -dzdz * invLen;
+                var ndotl = Math.Clamp(nx * lx + ny * ly + nz * lz, 0f, 1f);
+                var shade = (0.58f + ndotl * 0.62f) * hypso;
+
+                r = ClampByte(r * shade);
+                g = ClampByte(g * shade);
+                b = ClampByte(b * shade);
+
+                // Building footprint edge outline so structures stand out cleanly against terrain.
+                if (f.HasFlag(TopoFlags.Building))
+                {
+                    if (IsDifferentBuildingEdge(flags, w, d, wx, wz))
+                    {
+                        r = ClampByte(r * 0.55f);
+                        g = ClampByte(g * 0.55f);
+                        b = ClampByte(b * 0.55f);
+                    }
+                }
+                else if (showContours && !f.HasFlag(TopoFlags.Water))
+                {
+                    // Contour lines: draw on the upper side of every 2 m (minor) or 10 m (major) elevation band boundary.
+                    var band = hq / MinorContourQ;
+                    var lowerNeighbour =
+                        (hL > 0 && hL / MinorContourQ < band) ||
+                        (hR > 0 && hR / MinorContourQ < band) ||
+                        (hS > 0 && hS / MinorContourQ < band) ||
+                        (hN > 0 && hN / MinorContourQ < band);
+                    if (lowerNeighbour)
+                    {
+                        var major = (hq / MajorContourQ) > Math.Min(
+                            Math.Min(hL > 0 ? hL / MajorContourQ : int.MaxValue, hR > 0 ? hR / MajorContourQ : int.MaxValue),
+                            Math.Min(hS > 0 ? hS / MajorContourQ : int.MaxValue, hN > 0 ? hN / MajorContourQ : int.MaxValue));
+                        var mix = major ? 0.52f : 0.25f;
+                        r = Blend(r, 14, mix);
+                        g = Blend(g, 16, mix);
+                        b = Blend(b, 20, mix);
+                    }
+                }
+
+                // Crisp gold border along the Flame Altar build zone edges.
+                if (wx == bMinX || wx == bMaxX || wz == bMinZ || wz == bMaxZ)
+                {
+                    r = Blend(r, 226, 0.75f);
+                    g = Blend(g, 196, 0.75f);
+                    b = Blend(b, 116, 0.75f);
+                }
+
+                pixels[pOff] = r;
+                pixels[pOff + 1] = g;
+                pixels[pOff + 2] = b;
+                pixels[pOff + 3] = 255;
+            }
+        }
+
+        var png = PngEncoder.EncodeRgba(w, d, pixels);
+        sw.Stop();
+        log.Info($"topo render: {w}x{d} px, contours {(showContours ? "on" : "off")}, {png.Length / 1024.0:0.0} KiB PNG in {sw.Elapsed.TotalMilliseconds:0.0} ms");
+        return png;
+    }
+
+    private static int SampleQ(ushort[] heights, int w, int d, int x, int z, int fallback)
+    {
+        if (x < 0 || z < 0 || x >= w || z >= d) return fallback;
+        var v = heights[z * w + x];
+        return v > 0 ? v : fallback;
+    }
+
+    private static bool IsDifferentBuildingEdge(TopoFlags[] flags, int w, int d, int x, int z) =>
+        !IsBuildingAt(flags, w, d, x - 1, z) ||
+        !IsBuildingAt(flags, w, d, x + 1, z) ||
+        !IsBuildingAt(flags, w, d, x, z - 1) ||
+        !IsBuildingAt(flags, w, d, x, z + 1);
+
+    private static bool IsBuildingAt(TopoFlags[] flags, int w, int d, int x, int z) =>
+        x >= 0 && z >= 0 && x < w && z < d && flags[z * w + x].HasFlag(TopoFlags.Building);
+
+    private static (byte R, byte G, byte B) BaseColor(byte mat, TopoFlags flags)
+    {
+        if (flags.HasFlag(TopoFlags.Water)) return (58, 122, 178);
+        if (flags.HasFlag(TopoFlags.Building)) return (186, 148, 118);
+        if (flags.HasFlag(TopoFlags.Road)) return (196, 178, 146);
+
+        return mat switch
+        {
+            // Grass / fertile soils / moss / foliage
+            1 or 10 or 12 or 52 or 59 or 70 or 79 or 80 or 88 or 103 or 105 or 110 => (98, 126, 86),
+            // Farm soils
+            39 or 41 or 45 or 77 or 111 => (108, 92, 72),
+            // Sand / sandstone / desert
+            9 or 28 or 46 or 74 or 75 or 95 or 108 => (178, 158, 118),
+            // Snow / ice
+            56 or 57 => (196, 210, 224),
+            // Stone / granite / limestone / basalt / rubble
+            2 or 8 or 13 or 40 or 42 or 66 or 67 or 69 or 81 or 86 or 87 or 100 or 102 or 106 or 107 or 109 => (126, 128, 132),
+            // Luminous / glowing
+            32 or 93 => (84, 156, 172),
+            // Default natural dirt / terrain
+            _ => (116, 114, 94),
+        };
+    }
+
+    private static byte ClampByte(float v) => (byte)Math.Clamp((int)MathF.Round(v), 0, 255);
+    private static byte Blend(byte a, byte b, float t) => ClampByte(a + (b - a) * t);
+}

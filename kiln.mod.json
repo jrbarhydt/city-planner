@@ -1,0 +1,15 @@
+{
+  "id": "city-planner",
+  "name": "City Planner",
+  "version": "0.1.0",
+  "description": "Hold the Planner Hammer and press Tab to open a top-down topographic map of your base and plan roads.",
+  "license": "MIT",
+  "apiVersion": "0.2.63",
+  "side": "both",
+  "clients": "mod",
+  "entryAssembly": "CityPlanner.dll",
+  "updates": {
+    "provider": "github",
+    "repository": "jrbarhydt/city-planner"
+  }
+}

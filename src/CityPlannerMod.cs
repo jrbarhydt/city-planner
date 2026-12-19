@@ -1,0 +1,137 @@
+using Kiln;
+
+namespace CityPlanner;
+
+/// <summary>
+/// City Planner: craft the Planner Hammer at the Workbench, hold it inside a Flame Altar base, and press Tab (LT on a
+/// controller) to open a top-down topographic map of your base and plan roads.
+/// </summary>
+public sealed class CityPlannerMod : Mod
+{
+    private const string ChannelName = "city-planner:main";
+    private const ulong StateEverySteps = 6;
+
+    private NetChannel? _channel;
+    private MaterialCatalog? _catalog;
+    private BaseScanner? _scanner;
+    private PlannerMode? _mode;
+    private ModConfig<PlannerServerConfig>? _serverConfig;
+    private ModConfig<PlannerClientConfig>? _clientConfig;
+
+    // Server tick state.
+    private readonly Dictionary<EntityId, PlannerState> _told = [];
+    private readonly HashSet<EntityId> _catalogSent = [];
+    private readonly HashSet<EntityId> _scanning = [];
+
+    private static bool RunsWorld => !(Client.Available && Client.IsRemote) && World.Available;
+
+    public override void OnLoad()
+    {
+        PlannerHammer.Define(Log);
+        _catalog = new MaterialCatalog(Log);
+        _scanner = new BaseScanner(_catalog, Context.Scheduler, Log);
+        _serverConfig = Config.Register<PlannerServerConfig>(ConfigKind.Server);
+
+        if (Ui.Available)
+        {
+            _clientConfig = Config.Register<PlannerClientConfig>(ConfigKind.Client);
+            _mode = new PlannerMode(Log, _clientConfig, SendToServer, Context.Scheduler.Post);
+        }
+
+        // Register in the same order on both sides; raise the version whenever a message changes.
+        _channel = Network.Channel(ChannelName, "1", maxMessageBytes: 512 * 1024)
+            .Register<PlannerState>((m, _) => _mode?.OnState(m), NetDirection.ToClient)
+            .Register<MaterialList>((m, _) => _mode?.OnMaterials(m), NetDirection.ToClient)
+            .Register<MapRequest>((m, ctx) => Context.Scheduler.Post(() => _ = HandleMapRequest(ctx.Player, m)), NetDirection.ToServer)
+            .Register<MapSnapshot>((m, _) => _mode?.OnMapSnapshot(m), NetDirection.ToClient)
+            .Register<Notice>((m, _) => _mode?.OnNotice(m), NetDirection.ToClient);
+
+        Commands.Register("cityplanner", ctx =>
+        {
+            if (_mode is null) { ctx.Fail("Run /cityplanner in the game client."); return; }
+            Client.Post(() => _mode.OpenFromCommand());
+        }, CommandPermission.Everyone, usage: "", description: "opens or closes the City Planner topographic map");
+
+        Context.Tick.Post += (in TickInfo tick) =>
+        {
+            if (!RunsWorld) return;
+            if (tick.Step % StateEverySteps == 0) TellStates();
+        };
+
+        if (_mode is not null)
+        {
+            _mode.Load(Context.DataDirectory);
+            Events.On<RenderFrameEvent>(_mode.OnRenderFrame);
+        }
+
+        Log.Info($"{Context.Info.Version} loaded (client {Client.IsClient}, data in {Context.DataDirectory})");
+    }
+
+    public override void OnUnload()
+    {
+        _mode?.Dispose();
+        _mode = null;
+    }
+
+    [Subscribe]
+    private void OnPlayerLeft(PlayerLeftEvent e)
+    {
+        _told.Remove(e.Player.Entity);
+        _catalogSent.Remove(e.Player.Entity);
+        _scanning.Remove(e.Player.Entity);
+    }
+
+    // ---- Server tick ----
+
+    private void TellStates()
+    {
+        foreach (var player in Players.All)
+        {
+            var state = new PlannerState(player.HeldItem.Id, PlannerHammer.Id, Creative.IsOn(player.Entity));
+            if (!_told.TryGetValue(player.Entity, out var had) || had != state)
+                if (_channel!.SendTo(player.Entity, state)) _told[player.Entity] = state;
+
+            if (!_catalogSent.Contains(player.Entity))
+            {
+                var items = _catalog!.All;
+                if (items.Count > 0 && _channel!.SendTo(player.Entity, new MaterialList([.. items])))
+                    _catalogSent.Add(player.Entity);
+            }
+        }
+    }
+
+    private async Task HandleMapRequest(EntityId playerId, MapRequest request)
+    {
+        if (!_scanning.Add(playerId)) return;
+        try
+        {
+            if (Players.Find(playerId) is not { } player) return;
+            if (!_catalogSent.Contains(playerId))
+            {
+                var items = _catalog!.All;
+                if (items.Count > 0 && _channel!.SendTo(playerId, new MaterialList([.. items])))
+                    _catalogSent.Add(playerId);
+            }
+
+            var snapshot = await _scanner!.ScanAsync(player, request.Seq);
+            _channel!.SendTo(playerId, snapshot);
+        }
+        catch (Exception e)
+        {
+            Log.Warn($"map scan failed for player {playerId.Value}: {e}");
+            _channel!.SendTo(playerId, new MapSnapshot(request.Seq, false, "Could not scan the base terrain. See kiln.log.", "", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, []));
+        }
+        finally
+        {
+            _scanning.Remove(playerId);
+        }
+    }
+
+    // ---- Client ----
+
+    private void SendToServer<T>(T message) where T : INetMessage<T>
+    {
+        if (_channel!.SendToServer(message)) return;
+        Log.Info($"not sent ({typeof(T).Name}): server channel unavailable");
+    }
+}
