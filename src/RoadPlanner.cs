@@ -11,6 +11,7 @@ namespace CityPlanner;
 /// </summary>
 internal sealed class RoadPlanner(
     MaterialCatalog catalog,
+    RoadRecipes recipes,
     Func<PlannerServerConfig> serverConfig,
     Scheduler scheduler,
     Logger log)
@@ -311,25 +312,41 @@ internal sealed class RoadPlanner(
         var sw = Stopwatch.StartNew();
         var eval = await EvaluateAsync(player, req.MaterialId, req.WidthMetres, req.HugTerrain, req.Chains, buildPatches: false);
         if (eval.Error is not null)
-            return new RoadPreviewResult(req.Seq, false, eval.Error, eval.Creative, req.MaterialId, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0f, 0f);
+            return new RoadPreviewResult(req.Seq, false, eval.Error, eval.Creative, req.MaterialId, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0f, 0f, false, 0, "");
 
         var (inBag, inBase, inOther) = !eval.Creative && eval.ItemId != 0 && eval.FootprintColumns > 0
             ? CountStock(player.Entity, eval.At, new ItemId(eval.ItemId))
             : (0, 0, 0);
+
+        var canCraft = false;
+        var craftOut = 0;
+        var craftSummary = "";
+        if (!eval.Creative && eval.ItemId != 0 && eval.ItemsNeeded > inBag + inBase + inOther)
+        {
+            var shortfall = eval.ItemsNeeded - (inBag + inBase + inOther);
+            var chests = ChestsFor(player.Entity, eval.At, deposit: false);
+            var plan = recipes.PlanCraft(player, eval.ItemId, shortfall, chests);
+            canCraft = plan.CanCraft;
+            craftOut = plan.TotalProduced;
+            craftSummary = plan.Summary;
+        }
 
         sw.Stop();
         if (eval.FootprintColumns > 0)
         {
             log.Info($"player {player.Entity.Value}: road preview {eval.FootprintColumns} cols, {eval.TotalLengthMetres:0.#} m, " +
                      $"max slope {eval.MaxSlopePercent:0.#}%, place {eval.CellsToPlace}, carve {eval.CellsToCarve}, " +
-                     $"buildings {eval.BuildingConflicts}, need {eval.ItemsNeeded} (have {inBag}/{inBase}/{inOther}) in {sw.Elapsed.TotalMilliseconds:0.0} ms");
+                     $"buildings {eval.BuildingConflicts}, need {eval.ItemsNeeded} (have {inBag}/{inBase}/{inOther})" +
+                     (craftSummary.Length > 0 ? $", craft: {craftSummary}" : "") +
+                     $" in {sw.Elapsed.TotalMilliseconds:0.0} ms");
         }
 
         return new RoadPreviewResult(
             req.Seq, true, "", eval.Creative, eval.MaterialId, eval.ItemId,
             eval.FootprintColumns, eval.CellsToPlace, eval.CellsToCarve, eval.BuildingConflicts, eval.OutsideBaseColumns,
             eval.ItemsNeeded, inBag, inBase, inOther,
-            eval.TotalLengthMetres, eval.MaxSlopePercent);
+            eval.TotalLengthMetres, eval.MaxSlopePercent,
+            canCraft, craftOut, craftSummary);
     }
 
     // ---- Build ----
@@ -350,22 +367,76 @@ internal sealed class RoadPlanner(
 
         var ledger = new ItemLedger(log);
         var paid = 0;
+        var craftedCount = 0;
 
         try
         {
-            // 1. Pay materials first (all or nothing, Bag -> Base Magic Chests -> Other Bases' Magic Chests).
+            // 1. Pay materials first (Bag -> Base Magic Chests -> Other Bases' Magic Chests), crafting any shortfall on the spot.
             if (!eval.Creative && eval.ItemsNeeded > 0)
             {
                 var chests = ChestsFor(player.Entity, eval.At, deposit: false);
-                var shortfall = await ledger.Take(player.Entity, chests, new ItemId(eval.ItemId), eval.ItemsNeeded);
-                if (shortfall != 0)
+                var roadItem = new ItemId(eval.ItemId);
+                var (inBag, inBase, inOther) = CountStock(player.Entity, eval.At, roadItem);
+                var have = inBag + inBase + inOther;
+
+                if (have >= eval.ItemsNeeded)
                 {
-                    await ledger.Rollback();
-                    var msg = shortfall < 0
-                        ? $"Could not take {matName} from your inventory. Try again."
-                        : $"Need {eval.ItemsNeeded} {matName}, and you are {shortfall} short.";
-                    return new RoadBuildResult(req.Seq, false, msg, 0, 0, 0, UndoCount(player.Entity));
+                    var shortfall = await ledger.Take(player.Entity, chests, roadItem, eval.ItemsNeeded);
+                    if (shortfall != 0)
+                    {
+                        await ledger.Rollback();
+                        var msg = shortfall < 0
+                            ? $"Could not take {matName} from your inventory. Try again."
+                            : $"Need {eval.ItemsNeeded} {matName}, and you are {shortfall} short.";
+                        return new RoadBuildResult(req.Seq, false, msg, 0, 0, 0, UndoCount(player.Entity));
+                    }
                 }
+                else
+                {
+                    var missing = eval.ItemsNeeded - have;
+                    var plan = recipes.PlanCraft(player, eval.ItemId, missing, chests);
+                    if (!plan.CanCraft)
+                    {
+                        var reason = plan.Summary.Length > 0 ? $" ({plan.Summary})" : "";
+                        return new RoadBuildResult(req.Seq, false, $"Need {eval.ItemsNeeded} {matName}, short {missing}{reason}.", 0, 0, 0, UndoCount(player.Entity));
+                    }
+
+                    // Take raw crafting ingredients first.
+                    foreach (var (ingItem, ingCount) in plan.Ingredients)
+                    {
+                        var missIng = await ledger.Take(player.Entity, chests, new ItemId(ingItem), ingCount);
+                        if (missIng != 0)
+                        {
+                            await ledger.Rollback();
+                            var ingName = Items.DisplayName(new ItemId(ingItem)) ?? $"0x{ingItem:x8}";
+                            return new RoadBuildResult(req.Seq, false, $"Could not take {ingCount} {ingName} to craft {matName}.", 0, 0, 0, UndoCount(player.Entity));
+                        }
+                    }
+
+                    // Take whatever finished road pieces the player already had.
+                    if (have > 0)
+                    {
+                        var missHave = await ledger.Take(player.Entity, chests, roadItem, have);
+                        if (missHave != 0)
+                        {
+                            await ledger.Rollback();
+                            return new RoadBuildResult(req.Seq, false, $"Could not take {have} {matName} from your inventory. Try again.", 0, 0, 0, UndoCount(player.Entity));
+                        }
+                    }
+
+                    // Deposit any batch-rounding surplus road pieces (e.g. crafting 100 blocks when 15 were needed).
+                    var surplus = plan.TotalProduced - missing;
+                    if (surplus > 0)
+                    {
+                        var depositChests = ChestsFor(player.Entity, eval.At, deposit: true);
+                        var unfitted = await ledger.Put(player.Entity, depositChests, roadItem, surplus, req.GiveBackToChests, notify: false);
+                        if (unfitted > 0)
+                            log.Info($"player {player.Entity.Value}: {unfitted} surplus crafted {matName} did not fit in bag/chests");
+                    }
+
+                    craftedCount = plan.TotalProduced;
+                }
+
                 paid = eval.ItemsNeeded;
             }
 
@@ -437,14 +508,18 @@ internal sealed class RoadPlanner(
             RememberBuild(player.Entity, new BuiltRoad(journalId, eval.MaterialId, eval.ItemId, paid, eval.At));
             sw.Stop();
 
-            var costText = eval.Creative ? "Creative (free)" : $"spent {paid} {matName}";
+            var costText = eval.Creative
+                ? "Creative (free)"
+                : craftedCount > 0 ? $"crafted {craftedCount}, spent {paid} {matName}" : $"spent {paid} {matName}";
             log.Info($"player {player.Entity.Value}: built road {eval.TotalLengthMetres:0.#} m ({eval.FootprintColumns} cols), " +
                      $"placed {eval.CellsToPlace}, carved {eval.CellsToCarve}, changed {totalChanged} voxels, " +
                      $"journal {journalId}, {costText} in {sw.Elapsed.TotalMilliseconds:0.0} ms over {ticks} ticks");
 
             var summary = eval.Creative
                 ? $"Built {eval.TotalLengthMetres:0.#} m of {matName} ({eval.CellsToPlace} placed, {eval.CellsToCarve} carved)."
-                : $"Built {eval.TotalLengthMetres:0.#} m of {matName} ({paid} used).";
+                : craftedCount > 0
+                    ? $"Crafted {craftedCount} & built {eval.TotalLengthMetres:0.#} m of {matName} ({paid} used)."
+                    : $"Built {eval.TotalLengthMetres:0.#} m of {matName} ({paid} used).";
 
             return new RoadBuildResult(req.Seq, true, summary, eval.CellsToPlace, eval.CellsToCarve, paid, UndoCount(player.Entity));
         }

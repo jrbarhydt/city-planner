@@ -179,7 +179,7 @@ public sealed record RoadPreviewRequest(
         new(r.UInt32(), r.Byte(), Math.Clamp(r.Int32(), 1, 8), r.Bool(), RoadWire.ReadChains(ref r));
 }
 
-/// <summary>Server to player: exact voxel & material cost preview for the current road plan.</summary>
+/// <summary>Server to player: exact voxel, material cost, and on-the-spot crafting preview for the current road plan.</summary>
 public sealed record RoadPreviewResult(
     uint Seq,
     bool Ok,
@@ -197,7 +197,10 @@ public sealed record RoadPreviewResult(
     int ItemsInBaseChests,
     int ItemsInOtherBases,
     float TotalLengthMetres,
-    float MaxSlopePercent) : INetMessage<RoadPreviewResult>
+    float MaxSlopePercent,
+    bool CanCraftMissing,
+    int CraftOutputCount,
+    string CraftSummary) : INetMessage<RoadPreviewResult>
 {
     public void Encode(NetWriter w) =>
         w.UInt32(Seq)
@@ -216,7 +219,10 @@ public sealed record RoadPreviewResult(
          .Int32(ItemsInBaseChests)
          .Int32(ItemsInOtherBases)
          .Single(TotalLengthMetres)
-         .Single(MaxSlopePercent);
+         .Single(MaxSlopePercent)
+         .Bool(CanCraftMissing)
+         .Int32(CraftOutputCount)
+         .String(CraftSummary);
 
     public static RoadPreviewResult Decode(ref NetReader r) =>
         new(
@@ -236,7 +242,10 @@ public sealed record RoadPreviewResult(
             r.Int32(),
             r.Int32(),
             r.Single(),
-            r.Single());
+            r.Single(),
+            r.Bool(),
+            r.Int32(),
+            r.String(300));
 }
 
 /// <summary>Player to server: build the planned road inside the current Flame Altar base.</summary>

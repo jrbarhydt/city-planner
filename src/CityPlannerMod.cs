@@ -13,6 +13,7 @@ public sealed class CityPlannerMod : Mod
 
     private NetChannel? _channel;
     private MaterialCatalog? _catalog;
+    private RoadRecipes? _recipes;
     private BaseScanner? _scanner;
     private RoadPlanner? _planner;
     private PlannerMode? _mode;
@@ -33,9 +34,10 @@ public sealed class CityPlannerMod : Mod
     {
         PlannerHammer.Define(Log);
         _catalog = new MaterialCatalog(Log);
+        _recipes = new RoadRecipes(_catalog, Log);
         _scanner = new BaseScanner(_catalog, Context.Scheduler, Log);
         _serverConfig = Config.Register<PlannerServerConfig>(ConfigKind.Server);
-        _planner = new RoadPlanner(_catalog, () => _serverConfig.Value, Context.Scheduler, Log);
+        _planner = new RoadPlanner(_catalog, _recipes, () => _serverConfig.Value, Context.Scheduler, Log);
 
         if (Ui.Available)
         {
@@ -44,7 +46,7 @@ public sealed class CityPlannerMod : Mod
         }
 
         // Register in the same order on both sides; raise the version whenever a message changes.
-        _channel = Network.Channel(ChannelName, "3", maxMessageBytes: 512 * 1024)
+        _channel = Network.Channel(ChannelName, "4", maxMessageBytes: 512 * 1024)
             .Register<PlannerState>((m, _) => _mode?.OnState(m), NetDirection.ToClient)
             .Register<MaterialList>((m, _) => _mode?.OnMaterials(m), NetDirection.ToClient)
             .Register<MapRequest>((m, ctx) => Context.Scheduler.Post(() => _ = HandleMapRequest(ctx.Player, m)), NetDirection.ToServer)
@@ -172,7 +174,7 @@ public sealed class CityPlannerMod : Mod
         catch (Exception e)
         {
             Log.Warn($"road preview failed for player {playerId.Value}: {e}");
-            _channel!.SendTo(playerId, new RoadPreviewResult(request.Seq, false, "Road preview failed. See kiln.log.", false, request.MaterialId, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0f, 0f));
+            _channel!.SendTo(playerId, new RoadPreviewResult(request.Seq, false, "Road preview failed. See kiln.log.", false, request.MaterialId, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0f, 0f, false, 0, ""));
         }
         finally
         {

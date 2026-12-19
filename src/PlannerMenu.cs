@@ -26,6 +26,20 @@ internal sealed partial class PlannerMode
     private bool _leftButtonWasDown;
     private bool _padAWasDown;
 
+    // Click-hold node drag state.
+    private int _dragChainIdx = -1;
+    private int _dragPointIdx = -1;
+    private int _hoverChainIdx = -1;
+    private int _hoverPointIdx = -1;
+
+    private void CancelNodeDrag()
+    {
+        _dragChainIdx = -1;
+        _dragPointIdx = -1;
+        _hoverChainIdx = -1;
+        _hoverPointIdx = -1;
+    }
+
     private static readonly float[] GridSizes = [0.5f, 1f, 2f, 4f, 8f];
     private const float MinZoom = 1f;
     private const float MaxZoom = 12f;
@@ -85,6 +99,7 @@ internal sealed partial class PlannerMode
             _panMoved = false;
             _leftButtonWasDown = true; // ignore any click held when opening
             _padAWasDown = true;
+            CancelNodeDrag();
             log.Info("planner menu opened");
         };
 
@@ -92,6 +107,7 @@ internal sealed partial class PlannerMode
         {
             Interlocked.Exchange(ref _panKeys, 0);
             _panning = false;
+            CancelNodeDrag();
             if (_configDirty)
             {
                 _configDirty = false;
@@ -360,7 +376,7 @@ internal sealed partial class PlannerMode
         curY += btnH * 0.88f + 0.008f * u;
 
         // Reserve bottom space for the Plan Summary & Build/Undo card.
-        var planCardH = 0.215f * u;
+        var planCardH = 0.228f * u;
         var listBottom = y + h - planCardH - 0.010f * u;
         var listH = Math.Max(0.11f * u, listBottom - curY);
 
@@ -499,14 +515,24 @@ internal sealed partial class PlannerMode
                 var costText = enough
                     ? $"Need {preview.ItemsNeeded} {matName} (Have {have})"
                     : $"Need {preview.ItemsNeeded} {matName} (Short {preview.ItemsNeeded - have})";
-                ui.DrawText(UiLayer.Window, ix, curY, costText, enough ? CreativeGreen : ErrorCoral, textSz, iw);
+                var costColor = enough ? CreativeGreen : preview.CanCraftMissing ? WarnAmber : ErrorCoral;
+                ui.DrawText(UiLayer.Window, ix, curY, costText, costColor, textSz, iw);
                 curY += 0.019f * u;
 
-                var stockLine = preview.ItemsInOtherBases > 0
-                    ? $"Stock: Bag {preview.ItemsInBag} · Base {preview.ItemsInBaseChests} · Other {preview.ItemsInOtherBases}"
-                    : $"Stock: Bag {preview.ItemsInBag} · Base Magic Chests {preview.ItemsInBaseChests}";
-                ui.DrawText(UiLayer.Window, ix, curY, stockLine, Soft, 0.0145f * u, iw);
-                curY += 0.018f * u;
+                if (!enough && preview.CraftSummary.Length > 0)
+                {
+                    ui.DrawText(UiLayer.Window, ix, curY, preview.CraftSummary,
+                        preview.CanCraftMissing ? AccentBlue : ErrorCoral, 0.0145f * u, iw);
+                    curY += 0.020f * u;
+                }
+                else
+                {
+                    var stockLine = preview.ItemsInOtherBases > 0
+                        ? $"Stock: Bag {preview.ItemsInBag} · Base {preview.ItemsInBaseChests} · Other {preview.ItemsInOtherBases}"
+                        : $"Stock: Bag {preview.ItemsInBag} · Base Magic Chests {preview.ItemsInBaseChests}";
+                    ui.DrawText(UiLayer.Window, ix, curY, stockLine, Soft, 0.0145f * u, iw);
+                    curY += 0.018f * u;
+                }
             }
 
             if (preview.BuildingConflicts > 0 || preview.OutsideBaseColumns > 0)
@@ -526,7 +552,7 @@ internal sealed partial class PlannerMode
 
         // Action buttons pinned to bottom of card:
         // Row 1: Undo Point | Clear | Undo Build (N)
-        // Row 2: Build Road (primary accent button)
+        // Row 2: Build Road / Craft & Build (primary accent button)
         var btnH = 0.030f * u;
         var gap = 0.007f * u;
         var row2Y = y + h - pad - btnH;
@@ -544,7 +570,7 @@ internal sealed partial class PlannerMode
             TriggerUndoBuild();
 
         var canBuild = CanBuildNow();
-        var buildLabel = _building ? "Building..." : "Build Road";
+        var buildLabel = _building ? "Building..." : WillCraftOnBuild() ? "Craft & Build" : "Build Road";
         if (DrawPrimaryButton(ui, "build_road", buildLabel, ix, row2Y, iw, btnH, u, enabled: canBuild))
             TriggerBuildRoad();
     }
@@ -587,6 +613,15 @@ internal sealed partial class PlannerMode
         }
         var drawX = x + (w - drawW) / 2f;
         var drawY = y + (mapH - drawH) / 2f;
+
+        // First compute pre-input UV window so we can hit-test existing waypoint nodes for click-hold dragging.
+        var preHalf = 0.5f / _zoom;
+        var preU0 = Math.Clamp(_viewCenterX, preHalf, 1f - preHalf) - preHalf;
+        var preV0 = Math.Clamp(_viewCenterY, preHalf, 1f - preHalf) - preHalf;
+        var preU1 = preU0 + 2f * preHalf;
+        var preV1 = preV0 + 2f * preHalf;
+
+        UpdateHoveredNode(ui, map, drawX, drawY, drawW, drawH, preU0, preV0, preU1, preV1, gamepad);
 
         var clickAction = HandleMapInput(ui, s, map, drawX, drawY, drawW, drawH, gamepad);
 
@@ -632,10 +667,33 @@ internal sealed partial class PlannerMode
             cursorCell = (localX, localZ, map.Snapshot.OriginCellX + localX, map.Snapshot.OriginCellZ + localZ);
         }
 
-        if ((clickAction == MapClickAction.Place || padPlace) && cursorCell is { } cc)
+        // Apply active node drag, or click-to-place / finish-chain.
+        if (_dragChainIdx >= 0 && _dragChainIdx < _chains.Count && _dragPointIdx >= 0 && _dragPointIdx < _chains[_dragChainIdx].Count)
+        {
+            if (cursorCell is { } dragCell)
+            {
+                var moved = new RoadPoint(dragCell.WorldX, dragCell.WorldZ);
+                if (_chains[_dragChainIdx][_dragPointIdx] != moved)
+                {
+                    _chains[_dragChainIdx][_dragPointIdx] = moved;
+                    OnPlanEdited(immediatePreview: false);
+                }
+            }
+            if (clickAction == MapClickAction.EndDrag)
+            {
+                _dragChainIdx = -1;
+                _dragPointIdx = -1;
+                if (HasAnySegments()) SchedulePreview(immediate: true);
+            }
+        }
+        else if ((clickAction == MapClickAction.Place || padPlace) && cursorCell is { } cc)
+        {
             AddWaypoint(new RoadPoint(cc.WorldX, cc.WorldZ));
+        }
         else if (clickAction == MapClickAction.FinishChain)
+        {
             FinishActiveChain();
+        }
 
         DrawPlannedRoadsOverlay(ui, s, map, drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, cursorCell);
 
@@ -668,6 +726,26 @@ internal sealed partial class PlannerMode
         var nw = ui.MeasureText("N", 0.018f * u).Width;
         ui.DrawText(UiLayer.Window, mapRight - 10 - (badgeSize + nw) / 2f, y + 10 + 0.005f * u, "N", Gold, 0.018f * u);
 
+        // Right-side floating notification banner (build/undo results) so it never overlaps sidebar buttons.
+        if (_actionFeedback is { Length: > 0 } fb && (_building || Environment.TickCount64 < _actionFeedbackUntilMs))
+        {
+            var fbSz = 0.017f * u;
+            var maxBannerW = Math.Min(w * 0.62f, 0.65f * u);
+            var (tw, th) = ui.MeasureText(fb, fbSz, maxBannerW - 28f);
+            var bw = Math.Min(maxBannerW, tw + 28f);
+            var bh = Math.Max(0.036f * u, th + 16f);
+            var bx1 = mapRight - badgeSize - 18f;
+            var bx0 = Math.Max(x + 10f, bx1 - bw);
+            var by0 = y + 10f;
+            var by1 = by0 + bh;
+            var accent = _building ? AccentBlue : _actionFeedbackError ? ErrorCoral : CreativeGreen;
+
+            ui.DrawRect(UiLayer.Window, bx0, by0, bx1, by1, new Color(14, 18, 28, 238), 5f, 0);
+            ui.DrawRect(UiLayer.Window, bx0, by0, bx0 + 4f, by1, accent, 2f, 0);
+            ui.DrawRect(UiLayer.Window, bx0, by0, bx1, by1, accent, 5f, 1.2f);
+            ui.DrawText(UiLayer.Window, bx0 + 14f, by0 + (bh - th) / 2f, fb, White, fbSz, bx1 - bx0 - 20f);
+        }
+
         DrawTelemetryBar(ui, x, mapBottom + 0.008f * u, w, telemetryH, u, map, cursorCell is { } c ? (c.LocalX, c.LocalZ) : null);
     }
 
@@ -680,7 +758,9 @@ internal sealed partial class PlannerMode
         var mapRight = drawX + drawW;
         var mapBottom = drawY + drawH;
 
-        if (_activeChain is { Count: > 0 } active && cursorCell is { } cur)
+        // Suppress rubber-band line while dragging a node or hovering an existing node to drag.
+        var hoveringExistingNode = _hoverChainIdx >= 0 && _hoverPointIdx >= 0;
+        if (_dragChainIdx < 0 && !hoveringExistingNode && _activeChain is { Count: > 0 } active && cursorCell is { } cur)
         {
             var tail = active[^1];
             var target = new RoadPoint(cur.WorldX, cur.WorldZ);
@@ -732,25 +812,75 @@ internal sealed partial class PlannerMode
         }
 
         var pinR = Math.Max(3.5f, 0.0048f * u);
-        foreach (var chain in _chains)
+        for (var ci = 0; ci < _chains.Count; ci++)
         {
+            var chain = _chains[ci];
             for (var i = 0; i < chain.Count; i++)
             {
                 var wp = chain[i];
                 if (!WorldCellToScreen(map, wp.CellX, wp.CellZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1, out var wx, out var wy))
                     continue;
 
+                var isDragged = ci == _dragChainIdx && i == _dragPointIdx;
+                var isHovered = ci == _hoverChainIdx && i == _hoverPointIdx;
                 var isActiveTail = ReferenceEquals(chain, _activeChain) && i == chain.Count - 1;
-                var fill = isActiveTail ? AccentBlue : White;
-                var rim = isActiveTail ? White : Gold;
-                ui.DrawRect(UiLayer.Window, wx - pinR - 1.5f, wy - pinR - 1.5f, wx + pinR + 1.5f, wy + pinR + 1.5f, new Color(0, 0, 0, 210), 2f, 0);
-                ui.DrawRect(UiLayer.Window, wx - pinR, wy - pinR, wx + pinR, wy + pinR, fill, 2f, 0);
-                ui.DrawRect(UiLayer.Window, wx - pinR - 1f, wy - pinR - 1f, wx + pinR + 1f, wy + pinR + 1f, rim, 2f, 1.2f);
+                var r = isDragged ? pinR * 1.45f : isHovered ? pinR * 1.3f : pinR;
+                var fill = isDragged || isHovered ? Gold : isActiveTail ? AccentBlue : White;
+                var rim = isDragged || isHovered || isActiveTail ? White : Gold;
+
+                ui.DrawRect(UiLayer.Window, wx - r - 1.5f, wy - r - 1.5f, wx + r + 1.5f, wy + r + 1.5f, new Color(0, 0, 0, 210), 2f, 0);
+                ui.DrawRect(UiLayer.Window, wx - r, wy - r, wx + r, wy + r, fill, 2f, 0);
+                ui.DrawRect(UiLayer.Window, wx - r - 1f, wy - r - 1f, wx + r + 1f, wy + r + 1f, rim, 2f, isDragged || isHovered ? 1.8f : 1.2f);
+
+                if (isHovered && _dragChainIdx < 0)
+                {
+                    var tip = "Drag node";
+                    var tipSz = 0.0145f * u;
+                    var (tw, th) = ui.MeasureText(tip, tipSz);
+                    var tx = Math.Clamp(wx + 12f, drawX + 6f, mapRight - tw - 16f);
+                    var ty = Math.Clamp(wy - th - 12f, drawY + 6f, mapBottom - th - 10f);
+                    ui.DrawRect(UiLayer.Window, tx - 5f, ty - 3f, tx + tw + 5f, ty + th + 3f, new Color(10, 14, 24, 220), 3f, 0);
+                    ui.DrawRect(UiLayer.Window, tx - 5f, ty - 3f, tx + tw + 5f, ty + th + 3f, Gold, 3f, 1f);
+                    ui.DrawText(UiLayer.Window, tx, ty, tip, White, tipSz);
+                }
             }
         }
     }
 
-    private enum MapClickAction { None, Place, FinishChain }
+    private void UpdateHoveredNode(UiDraw ui, DecodedMap map, float drawX, float drawY, float drawW, float drawH,
+        float u0, float v0, float u1, float v1, bool gamepad)
+    {
+        if (_dragChainIdx >= 0) return;
+        _hoverChainIdx = -1;
+        _hoverPointIdx = -1;
+        if (gamepad || _building || _panning) return;
+        if (ui.Pointer is not { } ptr) return;
+        if (ptr.X < drawX || ptr.X > drawX + drawW || ptr.Y < drawY || ptr.Y > drawY + drawH) return;
+
+        const float hitRadiusSq = 14f * 14f;
+        var bestDistSq = hitRadiusSq;
+        for (var ci = 0; ci < _chains.Count; ci++)
+        {
+            var chain = _chains[ci];
+            for (var pi = 0; pi < chain.Count; pi++)
+            {
+                var wp = chain[pi];
+                if (!WorldCellToScreen(map, wp.CellX, wp.CellZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1, out var sx, out var sy))
+                    continue;
+                var dx = ptr.X - sx;
+                var dy = ptr.Y - sy;
+                var dSq = dx * dx + dy * dy;
+                if (dSq < bestDistSq)
+                {
+                    bestDistSq = dSq;
+                    _hoverChainIdx = ci;
+                    _hoverPointIdx = pi;
+                }
+            }
+        }
+    }
+
+    private enum MapClickAction { None, Place, FinishChain, EndDrag }
 
     private MapClickAction HandleMapInput(UiDraw ui, PlannerClientConfig s, DecodedMap map, float drawX, float drawY, float drawW, float drawH, bool gamepad)
     {
@@ -799,10 +929,22 @@ internal sealed partial class PlannerMode
             var overMap = ptr.X >= drawX && ptr.X <= drawX + drawW && ptr.Y >= drawY && ptr.Y <= drawY + drawH;
 
             if (leftDown && !_leftButtonWasDown && overMap && !_panning)
-                action = MapClickAction.Place;
+            {
+                if (_hoverChainIdx >= 0 && _hoverPointIdx >= 0)
+                {
+                    _dragChainIdx = _hoverChainIdx;
+                    _dragPointIdx = _hoverPointIdx;
+                }
+                else
+                {
+                    action = MapClickAction.Place;
+                }
+            }
+            if (!leftDown && _leftButtonWasDown && _dragChainIdx >= 0)
+                action = MapClickAction.EndDrag;
 
             var panJustPressed = (rightDown && !_rightButtonWasDown) || (middleDown && !_middleButtonWasDown);
-            if (!_panning && panJustPressed && overMap)
+            if (!_panning && _dragChainIdx < 0 && panJustPressed && overMap)
             {
                 _panning = true;
                 _panStartPointer = ptr;
@@ -985,7 +1127,7 @@ internal sealed partial class PlannerMode
         }
         else
         {
-            var hint = "L-Click: Place  ·  R-Click: Finish  ·  WASD / R-Drag: Pan  ·  Wheel: Zoom  ·  Z: Undo Pt  ·  U: Undo Build  ·  G: Grid  ·  Tab / Esc: Close";
+            var hint = "L-Click: Place  ·  Drag Node: Move  ·  R-Click: Finish  ·  WASD / R-Drag: Pan  ·  Wheel: Zoom  ·  Z: Undo Pt  ·  U: Undo Build  ·  G: Grid";
             ui.DrawText(UiLayer.Window, left, midY - textSize * 0.55f, hint, Soft, textSize);
         }
     }

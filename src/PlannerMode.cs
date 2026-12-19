@@ -199,7 +199,8 @@ internal sealed partial class PlannerMode(
         _building = false;
         _undoCount = result.UndoCount;
         SetFeedback(result.Message, isError: !result.Ok);
-        Hud.Toast(result.Message, result.Ok ? ToastKind.Success : ToastKind.Warning);
+        if (_menu is not { IsOpen: true })
+            Hud.Toast(result.Message, result.Ok ? ToastKind.Success : ToastKind.Warning);
 
         if (result.Ok)
         {
@@ -215,7 +216,8 @@ internal sealed partial class PlannerMode(
         _building = false;
         _undoCount = result.UndoCount;
         SetFeedback(result.Message, isError: !result.Ok);
-        Hud.Toast(result.Message, result.Ok ? ToastKind.Success : ToastKind.Warning);
+        if (_menu is not { IsOpen: true })
+            Hud.Toast(result.Message, result.Ok ? ToastKind.Success : ToastKind.Warning);
 
         if (result.Ok)
             RequestFreshMap();
@@ -320,7 +322,16 @@ internal sealed partial class PlannerMode(
         if (_preview is not { Ok: true } p) return false;
         if (p.CellsToPlace == 0 && p.CellsToCarve == 0) return false;
         if (p.Creative || _state?.Creative == true) return true;
-        return (p.ItemsInBag + p.ItemsInBaseChests + p.ItemsInOtherBases) >= p.ItemsNeeded;
+        var have = p.ItemsInBag + p.ItemsInBaseChests + p.ItemsInOtherBases;
+        return have >= p.ItemsNeeded || p.CanCraftMissing;
+    }
+
+    private bool WillCraftOnBuild()
+    {
+        if (_preview is not { Ok: true } p) return false;
+        if (p.Creative || _state?.Creative == true) return false;
+        var have = p.ItemsInBag + p.ItemsInBaseChests + p.ItemsInOtherBases;
+        return have < p.ItemsNeeded && p.CanCraftMissing;
     }
 
     private void TriggerBuildRoad()
@@ -394,6 +405,7 @@ internal sealed partial class PlannerMode(
     private void UndoLastPoint()
     {
         if (_building) return;
+        CancelNodeDrag();
         if (_activeChain is { Count: > 0 })
         {
             _activeChain.RemoveAt(_activeChain.Count - 1);
@@ -425,6 +437,7 @@ internal sealed partial class PlannerMode(
 
     private void ClearRoadPlanInternal(bool rerender)
     {
+        CancelNodeDrag();
         _chains.Clear();
         _activeChain = null;
         _footprint = default;
