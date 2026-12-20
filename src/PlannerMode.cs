@@ -89,6 +89,7 @@ internal sealed partial class PlannerMode(
         _openKey.Enabled = false;
         PadHints.GiveDefault(log, dataDir, _openKey, "Pad:LT");
         PadHints.Start(log);
+        _ = Content.LoadVoxelMaterialsAsync();
 
         try
         {
@@ -871,6 +872,39 @@ internal sealed partial class PlannerMode(
     }
 
     private void SaveConfigLater() => _configDirty = true;
+
+    private static readonly Dictionary<byte, string> UnnamedMaterialNames = new()
+    {
+        [5] = "Bedrock",
+        [16] = "Shroud Lava",
+        [34] = "Lava",
+        [129] = "Blue (unused)",
+        [131] = "Green (unused)",
+        [134] = "White (unused)",
+        [137] = "Red Planks (unused)",
+        [139] = "Crate (unused)",
+        [156] = "Red (unused)",
+    };
+
+    private string ResolveMaterialName(byte materialId)
+    {
+        if (materialId == 0) return "Air";
+        if (UnnamedMaterialNames.TryGetValue(materialId, out var fixedName))
+            return fixedName;
+
+        var itemId = FindMaterialItemId(materialId);
+        if (itemId != 0 && Items.DisplayName(new ItemId(itemId)) is { Length: > 0 } itemName)
+            return itemName;
+
+        if (Content.TryGetVoxelMaterials() is { Available: true } vox && vox.Get(materialId) is { } vm)
+        {
+            if (!string.IsNullOrEmpty(vm.Label)) return vm.Label;
+            if (!string.IsNullOrEmpty(vm.DisplayName)) return vm.DisplayName;
+            if (!string.IsNullOrEmpty(vm.Name)) return vm.Name;
+        }
+
+        return $"Mat {materialId}";
+    }
 
     private static string NameOfItem(uint itemId)
     {

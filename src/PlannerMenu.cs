@@ -2173,10 +2173,46 @@ internal sealed partial class PlannerMode
         }
     }
 
-    private static void DrawTelemetryBar(UiDraw ui, float x, float y, float w, float h, float u, DecodedMap? map, (int X, int Z)? cell, bool showTrees)
+    private void DrawTelemetryBar(UiDraw ui, float x, float y, float w, float h, float u, DecodedMap? map, (int X, int Z)? cell, bool showTrees)
     {
         ui.DrawRect(UiLayer.Window, x, y, x + w, y + h, CardBg, 0.004f * u, 0);
-        string text;
+        ui.DrawRect(UiLayer.Window, x, y, x + w, y + h, new Color(226, 196, 116, 48), 0.004f * u, 1f);
+
+        var padX = 0.010f * u;
+        var valSz = 0.016f * u;
+        var lblSz = 0.0125f * u;
+        var sepCol = new Color(255, 255, 255, 26);
+
+        // Fixed column layout so every piece of telemetry stays anchored and never jumps horizontally.
+        var col1X = x;
+        var col1W = w * 0.21f; // Pos (x, z)
+        var col2X = col1X + col1W;
+        var col2W = w * 0.14f; // Elev
+        var col3X = col2X + col2W;
+        var col3W = w * 0.34f; // Surface & Material Name
+        var col4X = col3X + col3W;
+        var col4W = w * 0.20f; // Tree / Object under cursor
+        var col5X = col4X + col4W;
+        var col5W = x + w - col5X; // Base tree count
+
+        void DrawDivider(float dx) => ui.DrawRect(UiLayer.Window, dx, y + 5f, dx + 1f, y + h - 5f, sepCol, 0, 0);
+
+        void DrawCell(float cx, float cw, string label, string value, Color valueColor)
+        {
+            var lx = cx + padX;
+            var (lw, lh) = ui.MeasureText(label, lblSz);
+            ui.DrawText(UiLayer.Window, lx, y + (h - lh) / 2f + 0.5f, label, GoldSoft, lblSz);
+            var vx = lx + lw + 0.007f * u;
+            var maxValW = Math.Max(20f, cx + cw - padX - vx);
+            var (_, vh) = ui.MeasureText(value, valSz);
+            ui.DrawText(UiLayer.Window, vx, y + (h - vh) / 2f, value, valueColor, valSz, maxValW);
+        }
+
+        DrawDivider(col2X);
+        DrawDivider(col3X);
+        DrawDivider(col4X);
+        DrawDivider(col5X);
+
         if (map is not null && cell is { } c && map.TrySample(c.X, c.Z, out var elev, out var mat, out var flags))
         {
             var worldCellX = map.Snapshot.OriginCellX + c.X;
@@ -2187,6 +2223,10 @@ internal sealed partial class PlannerMode
                 : flags.HasFlag(TopoFlags.Building) ? "Building"
                 : flags.HasFlag(TopoFlags.Road) ? "Road"
                 : "Terrain";
+            var matName = ResolveMaterialName(mat);
+            var surfColor = flags.HasFlag(TopoFlags.Water) ? AccentBlue
+                : flags.HasFlag(TopoFlags.Building) ? WarnAmber
+                : White;
 
             string? nearTree = null;
             if (showTrees && map.Snapshot.Trees.Count > 0)
@@ -2207,21 +2247,26 @@ internal sealed partial class PlannerMode
                 }
             }
 
-            text = nearTree is not null
-                ? $"Pos ({worldX:0.#}, {worldZ:0.#}) m   ·   Elev {elev:0.0} m   ·   {kind} (mat {mat})   ·   {nearTree}"
-                : $"Pos ({worldX:0.#}, {worldZ:0.#}) m   ·   Elev {elev:0.0} m   ·   {kind} (mat {mat})";
+            DrawCell(col1X, col1W, "POS", $"{worldX:0.#}, {worldZ:0.#} m", White);
+            DrawCell(col2X, col2W, "ELEV", $"{elev:0.0} m", White);
+            DrawCell(col3X, col3W, kind.ToUpperInvariant(), matName, surfColor);
+            DrawCell(col4X, col4W, "TREE", nearTree ?? "—", nearTree is not null ? CreativeGreen : Soft);
         }
         else
         {
-            text = "Click map to place waypoints · Move cursor to inspect elevation.";
+            DrawCell(col1X, col1W, "POS", "—", Soft);
+            DrawCell(col2X, col2W, "ELEV", "—", Soft);
+            DrawCell(col3X, col3W, "SURFACE", "Hover map to inspect", Soft);
+            DrawCell(col4X, col4W, "TREE", "—", Soft);
         }
-        ui.DrawText(UiLayer.Window, x + 0.012f * u, y + (h - 0.0175f * u) / 2f, text, White, 0.0175f * u, w - 0.11f * u);
 
-        if (map is not null && showTrees && map.Snapshot.Trees.Count > 0)
+        if (map is not null)
         {
-            var tCount = $"{map.Snapshot.Trees.Count} tree{(map.Snapshot.Trees.Count == 1 ? "" : "s")}";
-            var (tw, th) = ui.MeasureText(tCount, 0.015f * u);
-            ui.DrawText(UiLayer.Window, x + w - tw - 0.012f * u, y + (h - th) / 2f, tCount, CreativeGreen, 0.015f * u);
+            var count = map.Snapshot.Trees.Count;
+            var tCount = showTrees ? $"{count} tree{(count == 1 ? "" : "s")}" : "Trees hidden";
+            var (tw, th) = ui.MeasureText(tCount, 0.0145f * u);
+            ui.DrawText(UiLayer.Window, col5X + Math.Max(padX, col5W - tw - padX), y + (h - th) / 2f,
+                tCount, showTrees && count > 0 ? CreativeGreen : Soft, 0.0145f * u, col5W - 2 * padX);
         }
     }
 
