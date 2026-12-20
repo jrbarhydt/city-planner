@@ -5,7 +5,7 @@ namespace CityPlanner;
 
 internal sealed partial class PlannerMode
 {
-    private enum PlannerTab : byte { Map = 0, RoadDetails = 1 }
+    private enum PlannerTab : byte { Map = 0, RoadDetails = 1, CanalDetails = 2 }
 
     private enum CutDragMode : byte
     {
@@ -50,6 +50,9 @@ internal sealed partial class PlannerMode
     private static readonly Color ZoneFoundFill = new(86, 92, 108, 238);
     private static readonly Color ZoneWallFill = new(146, 122, 164, 236);
     private static readonly Color ZoneCustomFill = new(116, 148, 152, 232);
+    private static readonly Color ZoneWaterFill = new(38, 158, 226, 200);
+    private static readonly Color ZoneWaterTop = new(152, 232, 255, 245);
+    private static readonly Color ZoneCarveFill = new(24, 30, 44, 185);
 
     private void CancelCutawayDrag()
     {
@@ -60,36 +63,36 @@ internal sealed partial class PlannerMode
         _cutPanning = false;
     }
 
-    private void DrawRoadDetailsTab(UiDraw ui, PlannerClientConfig s, float sideX, float sideW, float rightX, float rightW, float bodyTop, float bodyH, float u, bool creative)
+    private void DrawDetailsTab(UiDraw ui, PlannerClientConfig s, float sideX, float sideW, float rightX, float rightW, float bodyTop, float bodyH, float u, bool creative, bool isCanal)
     {
-        var profile = RoadProfile.FromConfig(s);
+        var profile = isCanal ? RoadProfile.CanalFromConfig(s) : RoadProfile.FromConfig(s);
         if (profile.Boxes.Count == 0)
             return;
         _selectedBoxIdx = Math.Clamp(_selectedBoxIdx, 0, profile.Boxes.Count - 1);
 
         // Left column: Material picker wired to the currently selected cross-section box.
-        DrawBoxMaterialPicker(ui, s, profile, sideX, bodyTop, sideW, bodyH, u, creative);
+        DrawBoxMaterialPicker(ui, s, profile, sideX, bodyTop, sideW, bodyH, u, creative, isCanal);
 
         // Right column: Top = Interactive Draggable/Resizable Cutaway Canvas, Bottom = Box Controls & Presets.
         var cutawayH = Math.Clamp(bodyH * 0.50f, 0.30f * u, 0.48f * u);
         var gap = 0.012f * u;
-        DrawCutawayCard(ui, s, profile, rightX, bodyTop, rightW, cutawayH, u);
+        DrawCutawayCard(ui, s, profile, rightX, bodyTop, rightW, cutawayH, u, isCanal);
 
         var bottomY = bodyTop + cutawayH + gap;
         var bottomH = bodyH - cutawayH - gap;
         var ctrlW = (rightW - gap) * 0.57f;
         var presetW = rightW - gap - ctrlW;
 
-        DrawSelectedBoxControlsCard(ui, s, profile, rightX, bottomY, ctrlW, bottomH, u);
-        DrawPresetsCard(ui, s, profile, rightX + ctrlW + gap, bottomY, presetW, bottomH, u, creative);
+        DrawSelectedBoxControlsCard(ui, s, profile, rightX, bottomY, ctrlW, bottomH, u, isCanal);
+        DrawPresetsCard(ui, s, profile, rightX + ctrlW + gap, bottomY, presetW, bottomH, u, creative, isCanal);
 
-        // Keep mouse button edge tracking fresh while on the Road Details tab (HandleMapInput does this on the Map tab).
+        // Keep mouse button edge tracking fresh while on the Details tab (HandleMapInput does this on the Map tab).
         _leftButtonWasDown = ui.ButtonHeld(UiMouseButton.Left);
         _rightButtonWasDown = ui.ButtonHeld(UiMouseButton.Right);
         _middleButtonWasDown = ui.ButtonHeld(UiMouseButton.Middle);
     }
 
-    private void DrawBoxMaterialPicker(UiDraw ui, PlannerClientConfig s, RoadProfile profile, float x, float y, float w, float h, float u, bool creative)
+    private void DrawBoxMaterialPicker(UiDraw ui, PlannerClientConfig s, RoadProfile profile, float x, float y, float w, float h, float u, bool creative, bool isCanal)
     {
         var right = x + w;
         var curY = y;
@@ -100,13 +103,14 @@ internal sealed partial class PlannerMode
         var primaryIdx = profile.PrimaryRoadIndex();
         ui.DrawText(UiLayer.Window, x, curY, $"BOX MATERIAL: {box.Name.ToUpperInvariant()}", Gold, 0.015f * u, w - 0.10f * u);
 
-        if (_selectedBoxIdx != primaryIdx && box.MaterialId != 0)
+        if (!box.IsFluidOrAir && (isCanal || _selectedBoxIdx != primaryIdx) && box.MaterialId != 0)
         {
             var resetW = 0.095f * u;
-            if (DrawButton(ui, "box_match_road", "Match Road", right - resetW, curY - 0.003f * u, resetW, 0.023f * u, u, false))
+            var resetLabel = isCanal ? "Use Default" : "Match Road";
+            if (DrawButton(ui, "box_match_road", resetLabel, right - resetW, curY - 0.003f * u, resetW, 0.023f * u, u, false))
             {
                 profile.Boxes[_selectedBoxIdx] = box with { MaterialId = 0 };
-                ApplyProfileChange(s, profile, immediatePreview: true);
+                ApplyProfileChange(s, profile, immediatePreview: true, isCanal: isCanal);
             }
         }
         curY += 0.024f * u;
@@ -115,20 +119,46 @@ internal sealed partial class PlannerMode
         var cardH = 0.044f * u;
         ui.DrawRect(UiLayer.Window, x, curY, right, curY + cardH, CardBg, 0.005f * u, 0);
         ui.DrawRect(UiLayer.Window, x, curY, right, curY + cardH, GoldSoft, 0.005f * u, 1f);
+
+        var iconSz = 0.030f * u;
+        var dims = $"{box.WidthMetres:0.#}m × {box.HeightMetres:0.#}m · Y {box.MinY * 0.5f:+0.#;-0.#;0}..{box.MaxY * 0.5f:+0.#;-0.#;0}m";
+
+        if (box.IsFluidOrAir)
+        {
+            var swX0 = x + 8;
+            var swY0 = curY + (cardH - iconSz) / 2f;
+            ui.DrawRect(UiLayer.Window, swX0, swY0, swX0 + iconSz, swY0 + iconSz, BoxKindColor(box.Kind), 3f, 0);
+            if (box.Kind == RoadBoxKind.Water)
+                ui.DrawRect(UiLayer.Window, swX0, swY0, swX0 + iconSz, swY0 + 3f, ZoneWaterTop, 1f, 0);
+            ui.DrawRect(UiLayer.Window, swX0, swY0, swX0 + iconSz, swY0 + iconSz, GoldSoft, 3f, 1f);
+
+            var fluidLabel = box.Kind == RoadBoxKind.Water ? "Simulated Water (Free)" : "Excavated Air Void (Free)";
+            ui.DrawText(UiLayer.Window, x + iconSz + 16, curY + 0.005f * u, dims, Gold, 0.0132f * u, w - iconSz - 24);
+            ui.DrawText(UiLayer.Window, x + iconSz + 16, curY + 0.022f * u, fluidLabel, box.Kind == RoadBoxKind.Water ? AccentBlue : Soft, 0.0155f * u, w - iconSz - 24);
+            curY += cardH + 0.012f * u;
+
+            var noteH = 0.135f * u;
+            ui.DrawRect(UiLayer.Window, x, curY, right, curY + noteH, CardBg, 0.005f * u, 0);
+            ui.DrawRect(UiLayer.Window, x, curY, right, curY + noteH, GoldSoft, 0.005f * u, 1f);
+            var note = box.Kind == RoadBoxKind.Water
+                ? "Water boxes excavate the channel and pour real simulated Enshrouded water at no block cost.\n\nSelect a Quay Wall, Coping, Walkway, or Canal Bed box to change its building material. Stone and masonry blocks keep water sealed."
+                : "Carve boxes hollow out terrain or overhead rock to open air at no block cost.\n\nSelect any solid wall, coping, walkway, or bed box to choose its building material.";
+            ui.DrawText(UiLayer.Window, x + 12, curY + 12, note, Soft, 0.0155f * u, w - 24);
+            return;
+        }
+
         var effMat = profile.EffectiveMaterial(box);
         var effItem = FindMaterialItemId(effMat);
         var effName = effItem != 0 ? Items.DisplayName(new ItemId(effItem)) ?? $"Material {effMat}" : "None selected";
-        var subLabel = _selectedBoxIdx != primaryIdx && box.MaterialId == 0
-            ? $"Matching: {effName}"
+        var subLabel = (isCanal || _selectedBoxIdx != primaryIdx) && box.MaterialId == 0
+            ? $"Default: {effName}"
             : effName;
 
-        var iconSz = 0.030f * u;
         if (effItem != 0 && Ui.ItemImage(new ItemId(effItem)) is { } curIcon)
         {
             Place(ui, x + 8, curY + (cardH - iconSz) / 2f);
             ui.ImageTrimmed(curIcon, iconSz, iconSz);
         }
-        var dims = $"{box.WidthMetres:0.#}m × {box.HeightMetres:0.#}m · Y {box.MinY * 0.5f:+0.#;-0.#;0}..{box.MaxY * 0.5f:+0.#;-0.#;0}m";
         ui.DrawText(UiLayer.Window, x + iconSz + 16, curY + 0.005f * u, dims, Gold, 0.0132f * u, w - iconSz - 24);
         ui.DrawText(UiLayer.Window, x + iconSz + 16, curY + 0.022f * u, subLabel, White, 0.0155f * u, w - iconSz - 24);
         curY += cardH + 0.008f * u;
@@ -163,13 +193,13 @@ internal sealed partial class PlannerMode
         DrawMaterialListBox(ui, "det_mat_list", x, curY, w, listH, u, creative, effMat, picked =>
         {
             profile.Boxes[_selectedBoxIdx] = profile.Boxes[_selectedBoxIdx] with { MaterialId = picked.MaterialId };
-            ApplyProfileChange(s, profile, immediatePreview: true);
+            ApplyProfileChange(s, profile, immediatePreview: true, isCanal: isCanal);
             var label = Items.DisplayName(new ItemId(picked.ItemId)) ?? $"Material {picked.MaterialId}";
             log.Info($"selected box '{box.Name}' material: {picked.MaterialId} ({label})");
         });
     }
 
-    private void DrawCutawayCard(UiDraw ui, PlannerClientConfig s, RoadProfile p, float x, float y, float w, float h, float u)
+    private void DrawCutawayCard(UiDraw ui, PlannerClientConfig s, RoadProfile p, float x, float y, float w, float h, float u, bool isCanal)
     {
         var right = x + w;
         var bottom = y + h;
@@ -178,8 +208,9 @@ internal sealed partial class PlannerMode
 
         var pad = 0.012f * u;
         var headerY = y + pad;
-        ui.DrawText(UiLayer.Window, x + pad, headerY + 0.002f * u, "CROSS-SECTION EDITOR", Gold, 0.015f * u);
-        var hdrW = ui.MeasureText("CROSS-SECTION EDITOR", 0.015f * u).Width;
+        var cutTitle = isCanal ? "CANAL CROSS-SECTION EDITOR" : "CROSS-SECTION EDITOR";
+        ui.DrawText(UiLayer.Window, x + pad, headerY + 0.002f * u, cutTitle, Gold, 0.015f * u);
+        var hdrW = ui.MeasureText(cutTitle, 0.015f * u).Width;
         ui.DrawText(UiLayer.Window, x + pad + hdrW + 0.012f * u, headerY + 0.003f * u,
             "Drag box to move · Edges to resize · Corners to scale (0.5 m grid)", Soft, 0.0138f * u);
 
@@ -326,7 +357,7 @@ internal sealed partial class PlannerMode
                 if (updated != p.Boxes[_cutDragBoxIdx])
                 {
                     p.Boxes[_cutDragBoxIdx] = updated;
-                    ApplyProfileChange(s, p, immediatePreview: false);
+                    ApplyProfileChange(s, p, immediatePreview: false, isCanal: isCanal);
                 }
             }
             if (leftJustReleased || !leftDown)
@@ -400,7 +431,7 @@ internal sealed partial class PlannerMode
         foreach (var rc in rects)
         {
             var b = p.Boxes[rc.BoxIdx];
-            if (!b.FillToGround) continue;
+            if (!b.FillToGround || b.IsFluidOrAir) continue;
             var fillTop = Math.Clamp(rc.Y1, canvasY0, canvasY1);
             var fillBot = Math.Min(canvasY1, Math.Max(groundY, rc.Y1 + cellPx * 1.4f));
             var fx0 = Math.Clamp(rc.X0, canvasX0, canvasX1);
@@ -437,23 +468,36 @@ internal sealed partial class PlannerMode
 
             ui.DrawRect(UiLayer.Window, bx0, by0, bx1, by1, fill, 2f, 0);
 
-            // Subtle masonry stripes on foundations & walls.
+            // Subtle masonry stripes on foundations & walls, surface shimmer on water.
             if (b.Kind is RoadBoxKind.Foundation or RoadBoxKind.Wall)
             {
                 var stripe = new Color(16, 20, 28, 95);
                 for (var ly = by0 + cellPx * 0.5f; ly < by1 - 2f; ly += cellPx * 0.5f)
                     ui.DrawRect(UiLayer.Window, bx0 + 2f, ly, bx1 - 2f, ly + 1f, stripe, 0, 0);
             }
+            else if (b.Kind == RoadBoxKind.Water)
+            {
+                ui.DrawRect(UiLayer.Window, bx0 + 1f, by0, bx1 - 1f, Math.Min(by1, by0 + 3f), ZoneWaterTop, 1f, 0);
+                var wave = new Color(172, 238, 255, 72);
+                for (var ly = by0 + cellPx * 0.65f; ly < by1 - 3f; ly += cellPx * 0.65f)
+                    ui.DrawRect(UiLayer.Window, bx0 + 5f, ly, bx1 - 5f, ly + 1.2f, wave, 0, 0);
+            }
+            else if (b.Kind == RoadBoxKind.Carve)
+            {
+                var inner = new Color(140, 152, 174, 85);
+                if (bx1 - bx0 > 8f && by1 - by0 > 8f)
+                    ui.DrawRect(UiLayer.Window, bx0 + 3f, by0 + 3f, bx1 - 3f, by1 - 3f, inner, 1f, 1f);
+            }
 
-            var borderCol = selected || dragging ? Gold : hovered ? White : new Color(255, 255, 255, 110);
+            var borderCol = selected || dragging ? Gold : hovered ? White : b.Kind == RoadBoxKind.Water ? ZoneWaterTop : new Color(255, 255, 255, 110);
             var borderW = selected || dragging ? 2.4f : hovered ? 1.8f : 1.1f;
             ui.DrawRect(UiLayer.Window, bx0, by0, bx1, by1, borderCol, 2f, borderW);
 
             // Label & material icon inside box when large enough.
             var bw = bx1 - bx0;
             var bh = by1 - by0;
-            var effMat = p.EffectiveMaterial(b);
-            var itemId = FindMaterialItemId(effMat);
+            var effMat = b.IsFluidOrAir ? (byte)0 : p.EffectiveMaterial(b);
+            var itemId = b.IsFluidOrAir ? 0u : FindMaterialItemId(effMat);
             var showIcon = !rc.IsMirror && itemId != 0 && bw >= 22f && bh >= 18f;
             var iconSz = Math.Min(bh - 6f, Math.Min(bw - 6f, 0.022f * u));
             var lsz = 0.0125f * u;
@@ -498,8 +542,10 @@ internal sealed partial class PlannerMode
                 CutDragMode.ResizeLeft or CutDragMode.ResizeRight or CutDragMode.ResizeTop or CutDragMode.ResizeBottom => "Resize",
                 _ => "Scale",
             };
-            var tag = $"{ab.Name} ({verb}) · {ab.WidthMetres:0.#}×{ab.HeightMetres:0.#}m · Y {ab.MinY * 0.5f:+0.#;-0.#;0}..{ab.MaxY * 0.5f:+0.#;-0.#;0}m" +
-                (ab.FillToGround ? "" : " · Floating");
+            var tagSuffix = ab.Kind == RoadBoxKind.Water ? " · Free Water"
+                : ab.Kind == RoadBoxKind.Carve ? " · Carve Void"
+                : ab.FillToGround ? "" : " · Floating";
+            var tag = $"{ab.Name} ({verb}) · {ab.WidthMetres:0.#}×{ab.HeightMetres:0.#}m · Y {ab.MinY * 0.5f:+0.#;-0.#;0}..{ab.MaxY * 0.5f:+0.#;-0.#;0}m{tagSuffix}";
             DrawFloatingTag(ui, tp.X, tp.Y, tag, _cutDragMode != CutDragMode.None ? Gold : AccentBlue, canvasX0, canvasY0, canvasX1, canvasY1, u);
         }
     }
@@ -633,7 +679,7 @@ internal sealed partial class PlannerMode
         return (orig with { MinX = x0, MaxX = x1, MinY = y0, MaxY = y1 }).Clamped();
     }
 
-    private void DrawSelectedBoxControlsCard(UiDraw ui, PlannerClientConfig s, RoadProfile p, float x, float y, float w, float h, float u)
+    private void DrawSelectedBoxControlsCard(UiDraw ui, PlannerClientConfig s, RoadProfile p, float x, float y, float w, float h, float u, bool isCanal)
     {
         var right = x + w;
         ui.DrawRect(UiLayer.Window, x, y, right, y + h, CardBg, 0.006f * u, 0);
@@ -647,57 +693,92 @@ internal sealed partial class PlannerMode
         var btnH = 0.026f * u;
 
         ui.DrawText(UiLayer.Window, ix, curY, "ADD BOX", Gold, 0.014f * u);
-        var slopeHint = p.HasDetails ? "Detailed roads use Graded Slope" : "Plain road";
+        var slopeHint = isCanal
+            ? "Flat waterline · keeps water level"
+            : p.HasDetails ? "Detailed roads use Graded Slope" : "Plain road";
         var shw = ui.MeasureText(slopeHint, 0.013f * u).Width;
-        ui.DrawText(UiLayer.Window, ix + iw - shw, curY, slopeHint, Soft, 0.013f * u);
+        ui.DrawText(UiLayer.Window, ix + iw - shw, curY, slopeHint, isCanal ? AccentBlue : Soft, 0.013f * u);
         curY += 0.020f * u;
 
-        // Grade mode lives here in Road Details (kept off the Map tab to avoid clutter).
-        var effectiveHug = s.HugTerrain && !p.HasDetails;
-        var gradeW = (iw - gap) / 2f;
-        if (DrawIconButton(ui, "det_grade_smooth", _icons.GradedSlope, "Graded Slope", ix, curY, gradeW, btnH, u, !effectiveHug))
+        if (isCanal)
         {
-            if (s.HugTerrain)
+            var halfW = (iw - gap) / 2f;
+            if (DrawButton(ui, "canal_seal_on", "Sealed Ends", ix, curY, halfW, btnH, u, p.SealEnds))
             {
-                s.HugTerrain = false;
-                SaveConfigLater();
-                OnPlanEdited(immediatePreview: true);
+                if (!p.SealEnds)
+                {
+                    var next = new RoadProfile(p.FallbackMaterial, p.Boxes, levelElevation: true, sealEnds: true);
+                    ApplyProfileChange(s, next, immediatePreview: true, presetName: null, isCanal: true);
+                }
             }
+            ui.Tooltip("Wraps quay walls around canal ends so water stays sealed inside a closed basin.");
+            if (DrawButton(ui, "canal_seal_off", "Open Ends", ix + halfW + gap, curY, halfW, btnH, u, !p.SealEnds))
+            {
+                if (p.SealEnds)
+                {
+                    var next = new RoadProfile(p.FallbackMaterial, p.Boxes, levelElevation: true, sealEnds: false);
+                    ApplyProfileChange(s, next, immediatePreview: true, presetName: null, isCanal: true);
+                }
+            }
+            ui.Tooltip("Leaves canal ends open flat to connect cleanly into lakes, rivers, or existing canals.");
         }
-        if (DrawIconButton(ui, "det_grade_hug", _icons.HugTerrain, "Hug Terrain", ix + gradeW + gap, curY, gradeW, btnH, u, effectiveHug, enabled: !p.HasDetails))
+        else
         {
-            if (!s.HugTerrain)
+            // Grade mode lives here in Road Details (kept off the Map tab to avoid clutter).
+            var effectiveHug = s.HugTerrain && !p.HasDetails;
+            var gradeW = (iw - gap) / 2f;
+            if (DrawIconButton(ui, "det_grade_smooth", _icons.GradedSlope, "Graded Slope", ix, curY, gradeW, btnH, u, !effectiveHug))
             {
-                s.HugTerrain = true;
-                SaveConfigLater();
-                OnPlanEdited(immediatePreview: true);
+                if (s.HugTerrain)
+                {
+                    s.HugTerrain = false;
+                    SaveConfigLater();
+                    OnPlanEdited(immediatePreview: true);
+                }
             }
+            if (DrawIconButton(ui, "det_grade_hug", _icons.HugTerrain, "Hug Terrain", ix + gradeW + gap, curY, gradeW, btnH, u, effectiveHug, enabled: !p.HasDetails))
+            {
+                if (!s.HugTerrain)
+                {
+                    s.HugTerrain = true;
+                    SaveConfigLater();
+                    OnPlanEdited(immediatePreview: true);
+                }
+            }
+            if (p.HasDetails)
+                ui.Tooltip("Detailed roads (multi-box or floating) always use Graded Slope.");
         }
-        if (p.HasDetails)
-            ui.Tooltip("Detailed roads (multi-box or floating) always use Graded Slope.");
         curY += btnH + 0.008f * u;
 
-        // Quick-add buttons for common road elements.
+        // Quick-add buttons for common road / canal elements.
         var canAdd = p.Boxes.Count < RoadProfile.MaxBoxes;
-        (string Label, RoadBoxKind Kind)[] addKinds =
-        [
-            ("+ Road", RoadBoxKind.Roadway),
-            ("+ Curb", RoadBoxKind.Curb),
-            ("+ Walk", RoadBoxKind.Sidewalk),
-            ("+ Median", RoadBoxKind.Median),
-            ("+ Wall", RoadBoxKind.Wall),
-            ("+ Found.", RoadBoxKind.Foundation),
-        ];
+        (string Label, RoadBoxKind Kind)[] addKinds = isCanal
+            ? [
+                ("+ Water", RoadBoxKind.Water),
+                ("+ Carve", RoadBoxKind.Carve),
+                ("+ Quay", RoadBoxKind.Wall),
+                ("+ Coping", RoadBoxKind.Curb),
+                ("+ Walk", RoadBoxKind.Sidewalk),
+                ("+ Bed", RoadBoxKind.Foundation),
+            ]
+            : [
+                ("+ Road", RoadBoxKind.Roadway),
+                ("+ Curb", RoadBoxKind.Curb),
+                ("+ Walk", RoadBoxKind.Sidewalk),
+                ("+ Median", RoadBoxKind.Median),
+                ("+ Wall", RoadBoxKind.Wall),
+                ("+ Found.", RoadBoxKind.Foundation),
+            ];
         var addW = (iw - (addKinds.Length - 1) * gap) / addKinds.Length;
         for (var i = 0; i < addKinds.Length; i++)
         {
             var (lbl, kind) = addKinds[i];
             if (DrawButton(ui, $"add_box_{i}", lbl, ix + i * (addW + gap), curY, addW, btnH, u, false, enabled: canAdd))
             {
-                var created = CreateDefaultBox(p, kind);
+                var created = isCanal ? CreateDefaultCanalBox(p, kind) : CreateDefaultBox(p, kind);
                 p.Boxes.Add(created);
                 _selectedBoxIdx = p.Boxes.Count - 1;
-                ApplyProfileChange(s, p, immediatePreview: true);
+                ApplyProfileChange(s, p, immediatePreview: true, isCanal: isCanal);
             }
         }
         curY += btnH + 0.009f * u;
@@ -714,17 +795,19 @@ internal sealed partial class PlannerMode
         if (DrawButton(ui, "sel_mirror", sel.Mirror ? "Mirror: ON" : "Mirror: OFF", ix, curY, triW, btnH, u, sel.Mirror))
         {
             p.Boxes[_selectedBoxIdx] = sel with { Mirror = !sel.Mirror };
-            ApplyProfileChange(s, p, immediatePreview: true);
+            ApplyProfileChange(s, p, immediatePreview: true, isCanal: isCanal);
         }
-        if (DrawButton(ui, "sel_fill", sel.FillToGround ? "Fill Ground: ON" : "Floating", ix + triW + gap, curY, triW, btnH, u, sel.FillToGround))
+        var fillEnabled = !sel.IsFluidOrAir;
+        var fillLabel = sel.IsFluidOrAir ? "Fluid / Air" : sel.FillToGround ? "Fill Ground: ON" : "Floating";
+        if (DrawButton(ui, "sel_fill", fillLabel, ix + triW + gap, curY, triW, btnH, u, fillEnabled && sel.FillToGround, enabled: fillEnabled))
         {
             p.Boxes[_selectedBoxIdx] = sel with { FillToGround = !sel.FillToGround };
-            ApplyProfileChange(s, p, immediatePreview: true);
+            ApplyProfileChange(s, p, immediatePreview: true, isCanal: isCanal);
         }
         if (DrawButton(ui, "sel_carve", sel.CarveAbove ? "Clear Headroom" : "Keep Above", ix + 2 * (triW + gap), curY, triW, btnH, u, sel.CarveAbove))
         {
             p.Boxes[_selectedBoxIdx] = sel with { CarveAbove = !sel.CarveAbove };
-            ApplyProfileChange(s, p, immediatePreview: true);
+            ApplyProfileChange(s, p, immediatePreview: true, isCanal: isCanal);
         }
         curY += btnH + 0.006f * u;
 
@@ -735,39 +818,39 @@ internal sealed partial class PlannerMode
             var half = Math.Max(1, sel.WidthCells / 2);
             var wCells = sel.WidthCells;
             p.Boxes[_selectedBoxIdx] = (sel with { MinX = -half, MaxX = -half + wCells }).Clamped();
-            ApplyProfileChange(s, p, immediatePreview: true);
+            ApplyProfileChange(s, p, immediatePreview: true, isCanal: isCanal);
         }
         if (DrawButton(ui, "sel_ground", "Y = 0", ix + (actW + gap), curY, actW, btnH * 0.90f, u, false))
         {
             var hCells = sel.HeightCells;
             p.Boxes[_selectedBoxIdx] = (sel with { MinY = 0, MaxY = hCells }).Clamped();
-            ApplyProfileChange(s, p, immediatePreview: true);
+            ApplyProfileChange(s, p, immediatePreview: true, isCanal: isCanal);
         }
         if (DrawButton(ui, "sel_dup", "Copy", ix + 2 * (actW + gap), curY, actW, btnH * 0.90f, u, false, enabled: canAdd))
         {
             var copy = (sel with { Name = sel.Name + " 2", MinY = sel.MaxY, MaxY = sel.MaxY + sel.HeightCells }).Clamped();
             p.Boxes.Add(copy);
             _selectedBoxIdx = p.Boxes.Count - 1;
-            ApplyProfileChange(s, p, immediatePreview: true);
+            ApplyProfileChange(s, p, immediatePreview: true, isCanal: isCanal);
         }
         if (DrawButton(ui, "sel_up", "Back", ix + 3 * (actW + gap), curY, actW, btnH * 0.90f, u, false, enabled: _selectedBoxIdx > 0))
         {
             (p.Boxes[_selectedBoxIdx - 1], p.Boxes[_selectedBoxIdx]) = (p.Boxes[_selectedBoxIdx], p.Boxes[_selectedBoxIdx - 1]);
             _selectedBoxIdx--;
-            ApplyProfileChange(s, p, immediatePreview: true);
+            ApplyProfileChange(s, p, immediatePreview: true, isCanal: isCanal);
         }
         if (DrawButton(ui, "sel_down", "Front", ix + 4 * (actW + gap), curY, actW, btnH * 0.90f, u, false, enabled: _selectedBoxIdx + 1 < p.Boxes.Count))
         {
             (p.Boxes[_selectedBoxIdx + 1], p.Boxes[_selectedBoxIdx]) = (p.Boxes[_selectedBoxIdx], p.Boxes[_selectedBoxIdx + 1]);
             _selectedBoxIdx++;
-            ApplyProfileChange(s, p, immediatePreview: true);
+            ApplyProfileChange(s, p, immediatePreview: true, isCanal: isCanal);
         }
         if (DrawButton(ui, "sel_del", "Delete", ix + 5 * (actW + gap), curY, actW, btnH * 0.90f, u, false, enabled: p.Boxes.Count > 1))
         {
             p.Boxes.RemoveAt(_selectedBoxIdx);
             _selectedBoxIdx = Math.Clamp(_selectedBoxIdx, 0, p.Boxes.Count - 1);
             CancelCutawayDrag();
-            ApplyProfileChange(s, p, immediatePreview: true);
+            ApplyProfileChange(s, p, immediatePreview: true, isCanal: isCanal);
         }
         curY += btnH * 0.90f + 0.008f * u;
 
@@ -800,23 +883,35 @@ internal sealed partial class PlannerMode
                 if (isSel)
                     ui.DrawRect(UiLayer.Window, r.MinX, r.MinY, r.MaxX, r.MaxY, Gold, 0.003f * u, 1.3f);
 
-                var effMat = p.EffectiveMaterial(b);
-                var itemId = FindMaterialItemId(effMat);
-                if (itemId != 0 && Ui.ItemImage(new ItemId(itemId)) is { } icon)
+                string matName;
+                if (b.IsFluidOrAir)
                 {
-                    var cur = ui.Cursor;
-                    ui.SetCursor(r.MinX + 8 - cur.WindowX, r.MinY + (rowH - iconSz) / 2f - cur.WindowY + cur.ScrollY);
-                    ui.ImageTrimmed(icon, iconSz, iconSz);
+                    var swY = r.MinY + (rowH - iconSz) / 2f;
+                    ui.DrawRect(UiLayer.Window, r.MinX + 8, swY, r.MinX + 8 + iconSz, swY + iconSz, BoxKindColor(b.Kind), 2f, 0);
+                    matName = b.Kind == RoadBoxKind.Water ? "Simulated Water" : "Air Void";
+                }
+                else
+                {
+                    var effMat = p.EffectiveMaterial(b);
+                    var itemId = FindMaterialItemId(effMat);
+                    if (itemId != 0 && Ui.ItemImage(new ItemId(itemId)) is { } icon)
+                    {
+                        var cur = ui.Cursor;
+                        ui.SetCursor(r.MinX + 8 - cur.WindowX, r.MinY + (rowH - iconSz) / 2f - cur.WindowY + cur.ScrollY);
+                        ui.ImageTrimmed(icon, iconSz, iconSz);
+                    }
+                    matName = itemId != 0 ? Items.DisplayName(new ItemId(itemId)) ?? $"Mat {effMat}" : "None";
                 }
 
-                var matName = itemId != 0 ? Items.DisplayName(new ItemId(itemId)) ?? $"Mat {effMat}" : "None";
-                var tags = (b.Mirror ? "Mirror · " : "") + (b.FillToGround ? "Ground" : "Float");
+                var tags = b.IsFluidOrAir
+                    ? (b.Mirror ? "Mirror · Free" : "Free")
+                    : (b.Mirror ? "Mirror · " : "") + (b.FillToGround ? "Ground" : "Float");
                 var rowText = $"{b.Name}  ({b.WidthMetres:0.#}×{b.HeightMetres:0.#}m)  ·  {matName}";
                 ui.DrawText(UiLayer.Window, r.MinX + iconSz + 14, r.MinY + (rowH - 0.0145f * u) / 2f,
                     rowText, isSel ? White : Soft, 0.0145f * u, r.Width - iconSz - 0.095f * u);
                 var tw = ui.MeasureText(tags, 0.0125f * u).Width;
                 ui.DrawText(UiLayer.Window, r.MaxX - tw - 8, r.MinY + (rowH - 0.0125f * u) / 2f,
-                    tags, b.FillToGround ? Soft : AccentBlue, 0.0125f * u);
+                    tags, b.IsFluidOrAir || !b.FillToGround ? AccentBlue : Soft, 0.0125f * u);
 
                 if (clicked)
                     _selectedBoxIdx = i;
@@ -841,7 +936,22 @@ internal sealed partial class PlannerMode
         };
     }
 
-    private void DrawPresetsCard(UiDraw ui, PlannerClientConfig s, RoadProfile p, float x, float y, float w, float h, float u, bool creative)
+    private static CrossSectionBox CreateDefaultCanalBox(RoadProfile p, RoadBoxKind kind)
+    {
+        var outer = (int)MathF.Ceiling(p.RightOuterCells);
+        return kind switch
+        {
+            RoadBoxKind.Water => new CrossSectionBox("Water", kind, -4, 4, -4, 0, 0, Mirror: false, FillToGround: false, CarveAbove: true),
+            RoadBoxKind.Carve => new CrossSectionBox("Carve", kind, -4, 4, 0, 4, 0, Mirror: false, FillToGround: false, CarveAbove: false),
+            RoadBoxKind.Wall => new CrossSectionBox("Quay Wall", kind, outer, outer + 1, -5, 1, 0, Mirror: true, FillToGround: true, CarveAbove: false).Clamped(),
+            RoadBoxKind.Curb => new CrossSectionBox("Coping", kind, Math.Max(1, outer - 1), outer, 1, 2, 0, Mirror: true, FillToGround: false, CarveAbove: true).Clamped(),
+            RoadBoxKind.Sidewalk => new CrossSectionBox("Walkway", kind, outer, outer + 3, 0, 1, 0, Mirror: true, FillToGround: true, CarveAbove: true).Clamped(),
+            RoadBoxKind.Foundation => new CrossSectionBox("Canal Bed", kind, -outer, outer, -5, -4, 0, Mirror: false, FillToGround: true, CarveAbove: false).Clamped(),
+            _ => new CrossSectionBox("Trim", RoadBoxKind.Custom, outer, outer + 1, 1, 2, 0, Mirror: true, FillToGround: false, CarveAbove: false).Clamped(),
+        };
+    }
+
+    private void DrawPresetsCard(UiDraw ui, PlannerClientConfig s, RoadProfile p, float x, float y, float w, float h, float u, bool creative, bool isCanal)
     {
         var right = x + w;
         ui.DrawRect(UiLayer.Window, x, y, right, y + h, CardBg, 0.006f * u, 0);
@@ -854,12 +964,15 @@ internal sealed partial class PlannerMode
         var gap = 0.006f * u;
         var btnH = 0.027f * u;
 
-        ui.DrawText(UiLayer.Window, ix, curY, "ROAD PRESETS (WITH MATERIALS)", Gold, 0.0145f * u);
+        var activeName = isCanal ? s.ActiveCanalPreset : s.ActivePreset;
+        var customList = isCanal ? s.CustomCanalPresets : s.CustomPresets;
+        var specs = isCanal ? RoadPreset.CanalBuiltInSpecs : RoadPreset.BuiltInSpecs;
+
+        ui.DrawText(UiLayer.Window, ix, curY, isCanal ? "CANAL PRESETS (WITH MATERIALS)" : "ROAD PRESETS (WITH MATERIALS)", Gold, 0.0145f * u);
         curY += 0.022f * u;
 
-        // Built-in presets (2-column grid, 5th preset spans full width).
+        // Built-in presets (2-column grid, odd last preset spans full width).
         var halfW = (iw - gap) / 2f;
-        var specs = RoadPreset.BuiltInSpecs;
         for (var i = 0; i < specs.Length; i++)
         {
             var spec = specs[i];
@@ -869,8 +982,8 @@ internal sealed partial class PlannerMode
             var bx = isLastOdd ? ix : ix + col * (halfW + gap);
             var bw = isLastOdd ? iw : halfW;
             var by = curY + row * (btnH + gap);
-            if (DrawButton(ui, $"preset_bi_{i}", spec.Name, bx, by, bw, btnH, u, s.ActivePreset.Equals(spec.Name, StringComparison.OrdinalIgnoreCase)))
-                ApplyBuiltInPreset(s, spec, creative);
+            if (DrawButton(ui, $"preset_bi_{i}", spec.Name, bx, by, bw, btnH, u, activeName.Equals(spec.Name, StringComparison.OrdinalIgnoreCase)))
+                ApplyBuiltInPreset(s, spec, creative, isCanal);
             ui.Tooltip(spec.Description);
         }
         var builtInRows = (specs.Length + 1) / 2;
@@ -901,14 +1014,15 @@ internal sealed partial class PlannerMode
         if (DrawButton(ui, "preset_save", "Save", ix + nameW + gap, curY, saveBtnW, inputH, u, false, enabled: canSave))
         {
             var trimmed = _presetName.Trim();
-            // Bake effective materials into each saved box so loading the preset always reproduces the exact palette.
-            var bakedBoxes = p.Boxes.Select(b => b with { MaterialId = p.EffectiveMaterial(b) }).ToList();
+            // Bake effective materials into each solid saved box so loading the preset reproduces the exact palette.
+            var bakedBoxes = p.Boxes.Select(b => b with { MaterialId = b.IsFluidOrAir ? (byte)0 : p.EffectiveMaterial(b) }).ToList();
             var formatted = new RoadPreset(trimmed, bakedBoxes, BuiltIn: false).Format();
-            var existingIdx = s.CustomPresets.FindIndex(raw =>
+            var existingIdx = customList.FindIndex(raw =>
                 RoadPreset.TryParse(raw, out var ep) && ep is not null && ep.Name.Equals(trimmed, StringComparison.OrdinalIgnoreCase));
-            if (existingIdx >= 0) s.CustomPresets[existingIdx] = formatted;
-            else s.CustomPresets.Add(formatted);
-            s.ActivePreset = trimmed;
+            if (existingIdx >= 0) customList[existingIdx] = formatted;
+            else customList.Add(formatted);
+            if (isCanal) s.ActiveCanalPreset = trimmed;
+            else s.ActivePreset = trimmed;
             _presetName = "";
             SaveConfigLater();
         }
@@ -923,7 +1037,7 @@ internal sealed partial class PlannerMode
         Place(ui, ix + 4, curY + 4);
         if (ui.BeginChild("custom_presets", iw - 8, listH - 8, UiChildFlags.NavFlattened))
         {
-            if (s.CustomPresets.Count == 0)
+            if (customList.Count == 0)
             {
                 ui.DrawText(UiLayer.Window, ix + 10, curY + 10, "No saved custom presets yet.", Soft, 0.014f * u);
             }
@@ -933,9 +1047,9 @@ internal sealed partial class PlannerMode
                 var rowH = 0.028f * u;
                 var listStartX = ui.Cursor.X;
                 float? nextRowY = null;
-                for (var i = 0; i < s.CustomPresets.Count; i++)
+                for (var i = 0; i < customList.Count; i++)
                 {
-                    if (!RoadPreset.TryParse(s.CustomPresets[i], out var cp) || cp is null) continue;
+                    if (!RoadPreset.TryParse(customList[i], out var cp) || cp is null) continue;
                     if (nextRowY is { } ny)
                         ui.SetCursor(listStartX, ny);
                     var startY = ui.Cursor.Y;
@@ -949,7 +1063,7 @@ internal sealed partial class PlannerMode
                     ui.DrawRect(UiLayer.Window, ar.MinX, ar.MinY, ar.MaxX, ar.MaxY,
                         ar.Hovered ? new Color(62, 76, 108, 220) : ButtonFill, 0.004f * u, 0);
                     ui.DrawRect(UiLayer.Window, ar.MinX, ar.MinY, ar.MaxX, ar.MaxY, GoldSoft, 0.004f * u, 1f);
-                    var tmpProf = new RoadProfile((byte)Math.Clamp(s.SelectedMaterial, 0, 255), cp.Boxes);
+                    var tmpProf = new RoadProfile((byte)Math.Clamp(s.SelectedMaterial, 0, 255), cp.Boxes, levelElevation: isCanal);
                     ui.DrawText(UiLayer.Window, ar.MinX + 8, ar.MinY + (rowH - 0.0145f * u) / 2f,
                         $"{cp.Name} ({tmpProf.TotalWidthMetres:0.#}m · {cp.Boxes.Count})", White, 0.0145f * u, applyW - 14);
 
@@ -964,7 +1078,7 @@ internal sealed partial class PlannerMode
                     nextRowY = afterApplyY + 2;
 
                     if (applyClicked)
-                        ApplyCustomPreset(s, cp);
+                        ApplyCustomPreset(s, cp, isCanal);
                     else if (delClicked)
                     {
                         delIdx = i;
@@ -972,7 +1086,7 @@ internal sealed partial class PlannerMode
                 }
                 if (delIdx >= 0)
                 {
-                    s.CustomPresets.RemoveAt(delIdx);
+                    customList.RemoveAt(delIdx);
                     SaveConfigLater();
                 }
             }
@@ -986,32 +1100,39 @@ internal sealed partial class PlannerMode
         }
     }
 
-    private void ApplyBuiltInPreset(PlannerClientConfig s, RoadPreset.BuiltInSpec spec, bool creative)
+    private void ApplyBuiltInPreset(PlannerClientConfig s, RoadPreset.BuiltInSpec spec, bool creative, bool isCanal = false)
     {
         var boxes = RoadPreset.ResolveBuiltIn(
             spec,
             _materials,
             mat => creative || IsMaterialAllowed(mat),
             (byte)Math.Clamp(s.SelectedMaterial, 0, 255));
-        var nextProfile = new RoadProfile(boxes[0].MaterialId, boxes);
+        var fallback = boxes.FirstOrDefault(b => !b.IsFluidOrAir && b.MaterialId != 0)?.MaterialId
+            ?? (byte)Math.Clamp(s.SelectedMaterial, 0, 255);
+        var nextProfile = new RoadProfile(fallback, boxes, levelElevation: isCanal, sealEnds: !isCanal || s.SealCanalEnds);
         _selectedBoxIdx = 0;
         CancelCutawayDrag();
-        ApplyProfileChange(s, nextProfile, immediatePreview: true, presetName: spec.Name);
+        ApplyProfileChange(s, nextProfile, immediatePreview: true, presetName: spec.Name, isCanal: isCanal);
     }
 
-    private void ApplyCustomPreset(PlannerClientConfig s, RoadPreset cp)
+    private void ApplyCustomPreset(PlannerClientConfig s, RoadPreset cp, bool isCanal = false)
     {
-        var loaded = new RoadProfile(cp.Boxes[0].MaterialId, cp.Boxes.Select(b => b with { }).ToList());
+        var fallback = cp.Boxes.FirstOrDefault(b => !b.IsFluidOrAir && b.MaterialId != 0)?.MaterialId
+            ?? (byte)Math.Clamp(s.SelectedMaterial, 0, 255);
+        var loaded = new RoadProfile(fallback, cp.Boxes.Select(b => b with { }).ToList(), levelElevation: isCanal, sealEnds: !isCanal || s.SealCanalEnds);
         _selectedBoxIdx = 0;
         CancelCutawayDrag();
-        ApplyProfileChange(s, loaded, immediatePreview: true, presetName: cp.Name);
+        ApplyProfileChange(s, loaded, immediatePreview: true, presetName: cp.Name, isCanal: isCanal);
         EnsureSelectedMaterialAllowed();
     }
 
-    private void ApplyProfileChange(PlannerClientConfig s, RoadProfile profile, bool immediatePreview, string? presetName = "")
+    private void ApplyProfileChange(PlannerClientConfig s, RoadProfile profile, bool immediatePreview, string? presetName = "", bool isCanal = false)
     {
         if (presetName is not null)
-            s.ActivePreset = presetName;
+        {
+            if (isCanal) s.ActiveCanalPreset = presetName;
+            else s.ActivePreset = presetName;
+        }
         profile.SaveToConfig(s);
         SaveConfigLater();
         OnPlanEdited(immediatePreview: immediatePreview);
@@ -1020,6 +1141,8 @@ internal sealed partial class PlannerMode
     private static Color BoxKindColor(RoadBoxKind kind) => kind switch
     {
         RoadBoxKind.Roadway => ZoneRoadFill,
+        RoadBoxKind.Water => ZoneWaterFill,
+        RoadBoxKind.Carve => ZoneCarveFill,
         RoadBoxKind.Curb => ZoneCurbFill,
         RoadBoxKind.Sidewalk => ZoneWalkFill,
         RoadBoxKind.Median => ZoneMedianFill,

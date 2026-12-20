@@ -37,7 +37,10 @@ internal sealed partial class PlannerMode(
     private readonly Queue<(UiImage Image, ulong FreeAtFrame)> _retiredImages = [];
     private bool _renderedContours;
 
-    // Road plan state (mutated on the render thread inside DrawMenu).
+    private enum PlannerTool : byte { Roads = 0, Canals = 1 }
+
+    // Road / canal plan state (mutated on the render thread inside DrawMenu).
+    private PlannerTool _tool = PlannerTool.Roads;
     private readonly List<RoadChain> _chains = [];
     private RoadChain? _activeChain;
     private RoadPoint? _pendingBend;
@@ -190,7 +193,7 @@ internal sealed partial class PlannerMode(
             for (var i = 0; i < profile.Boxes.Count; i++)
             {
                 var b = profile.Boxes[i];
-                if (b.MaterialId != 0 && !IsMaterialAllowed(b.MaterialId))
+                if (!b.IsFluidOrAir && b.MaterialId != 0 && !IsMaterialAllowed(b.MaterialId))
                 {
                     var replacement = i == primaryIdx ? (byte)Math.Clamp(s.SelectedMaterial, 0, 255) : (byte)0;
                     profile.Boxes[i] = b with { MaterialId = replacement };
@@ -200,6 +203,36 @@ internal sealed partial class PlannerMode(
             if (boxChanged)
             {
                 profile.SaveToConfig(s);
+                changed = true;
+            }
+        }
+
+        // Seed default Venetian Quay canal preset with waterproof stone materials on first load, or sanitize Survival unlocks.
+        if (s.CurrentCanalBoxes.Count == 0)
+        {
+            var defaultSpec = RoadPreset.CanalBuiltInSpecs.Length > 1 ? RoadPreset.CanalBuiltInSpecs[1] : RoadPreset.CanalBuiltInSpecs[0];
+            var canalBoxes = RoadPreset.ResolveBuiltIn(defaultSpec, all, IsMaterialAllowed, (byte)Math.Clamp(s.SelectedMaterial, 0, 255));
+            var canalProfile = new RoadProfile((byte)Math.Clamp(s.SelectedMaterial, 0, 255), canalBoxes, levelElevation: true, sealEnds: s.SealCanalEnds);
+            canalProfile.SaveToConfig(s);
+            s.ActiveCanalPreset = defaultSpec.Name;
+            changed = true;
+        }
+        else
+        {
+            var canalProfile = RoadProfile.CanalFromConfig(s);
+            var canalChanged = false;
+            for (var i = 0; i < canalProfile.Boxes.Count; i++)
+            {
+                var b = canalProfile.Boxes[i];
+                if (!b.IsFluidOrAir && b.MaterialId != 0 && !IsMaterialAllowed(b.MaterialId))
+                {
+                    canalProfile.Boxes[i] = b with { MaterialId = 0 };
+                    canalChanged = true;
+                }
+            }
+            if (canalChanged)
+            {
+                canalProfile.SaveToConfig(s);
                 changed = true;
             }
         }
@@ -383,11 +416,24 @@ internal sealed partial class PlannerMode(
         return n;
     }
 
+    private RoadProfile ActiveProfile(PlannerClientConfig s) =>
+        _tool == PlannerTool.Canals ? RoadProfile.CanalFromConfig(s) : RoadProfile.FromConfig(s);
+
+    private void SetActiveTool(PlannerTool next)
+    {
+        if (_tool == next) return;
+        _tool = next;
+        _roadDropdownOpen = false;
+        CancelCutawayDrag();
+        if (HasAnySegments())
+            OnPlanEdited(immediatePreview: true);
+    }
+
     private bool CanBuildNow()
     {
         if (_building || !HasAnySegments()) return false;
         if (_preview is not { Ok: true } p) return false;
-        if (p.CellsToPlace == 0 && p.CellsToCarve == 0) return false;
+        if (p.CellsToPlace == 0 && p.CellsToCarve == 0 && p.WaterCellsToFill == 0) return false;
         if (p.Creative || _state?.Creative == true) return true;
         return p.AllAffordable;
     }
@@ -410,8 +456,8 @@ internal sealed partial class PlannerMode(
 
         var seq = (uint)Interlocked.Increment(ref _buildSeq);
         _building = true;
-        SetFeedback("Building road...", isError: false);
-        var profile = RoadProfile.FromConfig(s);
+        SetFeedback(_tool == PlannerTool.Canals ? "Building canal..." : "Building road...", isError: false);
+        var profile = ActiveProfile(s);
         var req = new RoadBuildRequest(
             seq,
             profile,
@@ -426,7 +472,7 @@ internal sealed partial class PlannerMode(
         if (_building || _undoCount <= 0) return;
         var seq = (uint)Interlocked.Increment(ref _buildSeq);
         _building = true;
-        SetFeedback("Undoing last road build...", isError: false);
+        SetFeedback("Undoing last build...", isError: false);
         var req = new RoadUndoRequest(seq, config.Value.GiveBackToChests);
         Client.Post(() => requestUndo(req));
     }
@@ -554,7 +600,7 @@ internal sealed partial class PlannerMode(
         if (_map is { } map)
         {
             var s = config.Value;
-            var profile = RoadProfile.FromConfig(s);
+            var profile = ActiveProfile(s);
             _footprint = RoadGeometry.Rasterize(_chains, profile, s.HugTerrain, map.SampleWorldSurfaceCellY);
             if (recompositePng && _basePixels is { } basePx)
                 _pendingPng = TopoRenderer.EncodeWithOverlay(map, basePx, _footprint.Columns, log, logTiming: false);
@@ -576,7 +622,7 @@ internal sealed partial class PlannerMode(
     private void RecomputeFootprintAndComposite(DecodedMap map, bool logTiming)
     {
         var s = config.Value;
-        var profile = RoadProfile.FromConfig(s);
+        var profile = ActiveProfile(s);
         _footprint = RoadGeometry.Rasterize(_chains, profile, s.HugTerrain, map.SampleWorldSurfaceCellY);
         if (_basePixels is { } basePx)
             _pendingPng = TopoRenderer.EncodeWithOverlay(map, basePx, _footprint.Columns, log, logTiming);
@@ -621,7 +667,7 @@ internal sealed partial class PlannerMode(
             return;
         }
 
-        var profile = RoadProfile.FromConfig(s);
+        var profile = ActiveProfile(s);
         var req = new RoadPreviewRequest(seq, profile, s.HugTerrain && !profile.HasDetails, copy);
         Client.Post(() => requestPreview(req));
     }

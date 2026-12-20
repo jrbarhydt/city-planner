@@ -12,16 +12,20 @@ public enum RoadBoxKind : byte
     Foundation = 4,
     Wall = 5,
     Custom = 6,
+    Water = 7,
+    Carve = 8,
 }
 
 public enum RoadZone : byte
 {
     Roadway = 0,
-    Median = 1,
-    Curb = 2,
-    Sidewalk = 3,
-    Wall = 4,
-    Foundation = 5,
+    Water = 1,
+    Median = 2,
+    Curb = 3,
+    Sidewalk = 4,
+    Wall = 5,
+    Foundation = 6,
+    Carve = 7,
 }
 
 /// <summary>
@@ -71,20 +75,26 @@ public sealed record CrossSectionBox(
         return false;
     }
 
+    public bool IsFluidOrAir => Kind is RoadBoxKind.Water or RoadBoxKind.Carve;
+
     public RoadZone ToPreviewZone() => Kind switch
     {
         RoadBoxKind.Roadway => RoadZone.Roadway,
+        RoadBoxKind.Water => RoadZone.Water,
         RoadBoxKind.Median => RoadZone.Median,
         RoadBoxKind.Curb => RoadZone.Curb,
         RoadBoxKind.Sidewalk => RoadZone.Sidewalk,
         RoadBoxKind.Wall => RoadZone.Wall,
         RoadBoxKind.Foundation => RoadZone.Foundation,
+        RoadBoxKind.Carve => RoadZone.Carve,
         _ => RoadZone.Sidewalk,
     };
 
     public static string DefaultName(RoadBoxKind kind) => kind switch
     {
         RoadBoxKind.Roadway => "Roadway",
+        RoadBoxKind.Water => "Water",
+        RoadBoxKind.Carve => "Carve",
         RoadBoxKind.Median => "Median",
         RoadBoxKind.Curb => "Curb",
         RoadBoxKind.Sidewalk => "Sidewalk",
@@ -125,7 +135,7 @@ public sealed record CrossSectionBox(
 
         box = new CrossSectionBox(
             p[0],
-            (RoadBoxKind)Math.Clamp(kind, 0, (int)RoadBoxKind.Custom),
+            (RoadBoxKind)Math.Clamp(kind, 0, (int)RoadBoxKind.Carve),
             x0, x1, y0, y1, mat,
             p[7] == "1",
             p[8] == "1",
@@ -144,17 +154,32 @@ public sealed class RoadProfile
 
     public byte FallbackMaterial { get; }
     public List<CrossSectionBox> Boxes { get; }
+    public bool LevelElevation { get; }
+    public bool SealEnds { get; }
 
-    public RoadProfile(byte fallbackMaterial, List<CrossSectionBox> boxes)
+    public RoadProfile(byte fallbackMaterial, List<CrossSectionBox> boxes, bool levelElevation = false, bool sealEnds = true)
     {
         FallbackMaterial = fallbackMaterial;
         Boxes = boxes;
+        LevelElevation = levelElevation;
+        SealEnds = sealEnds;
+    }
+
+    public bool HasWater
+    {
+        get
+        {
+            for (var i = 0; i < Boxes.Count; i++)
+                if (Boxes[i].Kind == RoadBoxKind.Water) return true;
+            return false;
+        }
     }
 
     public bool HasDetails
     {
         get
         {
+            if (LevelElevation || HasWater) return true;
             if (Boxes.Count == 0) return false;
             if (Boxes.Count > 1) return true;
             var b = Boxes[0];
@@ -241,12 +266,12 @@ public sealed class RoadProfile
                 bestZone = z;
                 bestTop = b.MaxY;
             }
-            else if (z == RoadZone.Roadway && bestZone != RoadZone.Roadway && b.MaxY >= bestTop - 1)
+            else if (z is RoadZone.Roadway or RoadZone.Water && bestZone is not (RoadZone.Roadway or RoadZone.Water) && b.MaxY >= bestTop - 2)
             {
                 bestZone = z;
                 bestTop = b.MaxY;
             }
-            else if (b.MaxY > bestTop && bestZone != RoadZone.Roadway)
+            else if (b.MaxY > bestTop && bestZone is not (RoadZone.Roadway or RoadZone.Water))
             {
                 bestZone = z;
                 bestTop = b.MaxY;
@@ -273,7 +298,7 @@ public sealed class RoadProfile
             : $"{TotalWidthMetres:0.#} m · {Boxes.Count} box{(Boxes.Count == 1 ? "" : "es")}";
     }
 
-    public RoadProfile Clone() => new(FallbackMaterial, Boxes.Select(b => b with { }).ToList());
+    public RoadProfile Clone() => new(FallbackMaterial, Boxes.Select(b => b with { }).ToList(), LevelElevation, SealEnds);
 
     public static RoadProfile FromConfig(PlannerClientConfig s)
     {
@@ -293,11 +318,44 @@ public sealed class RoadProfile
                 Mirror: false, FillToGround: true, CarveAbove: true));
         }
 
-        return new RoadProfile(fallback, boxes);
+        return new RoadProfile(fallback, boxes, levelElevation: false, sealEnds: true);
+    }
+
+    public static RoadProfile CanalFromConfig(PlannerClientConfig s)
+    {
+        var fallback = (byte)Math.Clamp(s.SelectedMaterial, 0, 255);
+        var boxes = new List<CrossSectionBox>();
+        if (s.CurrentCanalBoxes is { Count: > 0 })
+        {
+            foreach (var raw in s.CurrentCanalBoxes)
+                if (CrossSectionBox.TryParse(raw, out var b) && b is not null && boxes.Count < MaxBoxes)
+                    boxes.Add(b);
+        }
+
+        if (boxes.Count == 0)
+        {
+            // Default Venetian Quay canal profile (resolved materials update cleanly when a preset is clicked).
+            boxes.Add(new CrossSectionBox("Canal Bed", RoadBoxKind.Foundation, -5, 5, -5, -4, fallback, Mirror: false, FillToGround: true, CarveAbove: false));
+            boxes.Add(new CrossSectionBox("Water", RoadBoxKind.Water, -4, 4, -4, 0, 0, Mirror: false, FillToGround: false, CarveAbove: true));
+            boxes.Add(new CrossSectionBox("Quay Wall", RoadBoxKind.Wall, 4, 5, -5, 1, fallback, Mirror: true, FillToGround: true, CarveAbove: false));
+            boxes.Add(new CrossSectionBox("Coping", RoadBoxKind.Curb, 4, 5, 1, 2, fallback, Mirror: true, FillToGround: false, CarveAbove: true));
+            boxes.Add(new CrossSectionBox("Walkway", RoadBoxKind.Sidewalk, 5, 9, 0, 1, fallback, Mirror: true, FillToGround: true, CarveAbove: true));
+        }
+
+        return new RoadProfile(fallback, boxes, levelElevation: true, sealEnds: s.SealCanalEnds);
     }
 
     public void SaveToConfig(PlannerClientConfig s)
     {
+        if (LevelElevation)
+        {
+            s.CurrentCanalBoxes.Clear();
+            for (var i = 0; i < Math.Min(Boxes.Count, MaxBoxes); i++)
+                s.CurrentCanalBoxes.Add(Boxes[i].Clamped().Format());
+            s.SealCanalEnds = SealEnds;
+            return;
+        }
+
         s.CurrentBoxes.Clear();
         for (var i = 0; i < Math.Min(Boxes.Count, MaxBoxes); i++)
             s.CurrentBoxes.Add(Boxes[i].Clamped().Format());
@@ -411,6 +469,66 @@ internal sealed record RoadPreset(string Name, List<CrossSectionBox> Boxes, bool
             [
                 new("Bridge Deck", RoadBoxKind.Roadway, -4, 4, 4, 5, deckMat, Mirror: false, FillToGround: false, CarveAbove: true),
                 new("Parapet", RoadBoxKind.Wall, 4, 5, 4, 7, wallMat, Mirror: true, FillToGround: false, CarveAbove: false),
+            ];
+        }),
+    ];
+
+    public static readonly BuiltInSpec[] CanalBuiltInSpecs =
+    [
+        new("Simple Canal", "3 m water channel + stone quay walls + flush coping", pick =>
+        {
+            var bedMat = pick(["Rough Stone Block", "Refined Stone Block", "Underwater Mud", "Stone"], false);
+            var wallMat = pick(["Rough Stone Block", "Refined Stone Block", "Castle Wall Block"], false);
+            var capMat = pick(["Refined Stone Block", "Fancy Stone Block", "Rough Stone Block"], false);
+            return
+            [
+                new("Canal Bed", RoadBoxKind.Foundation, -4, 4, -4, -3, bedMat, Mirror: false, FillToGround: true, CarveAbove: false),
+                new("Water", RoadBoxKind.Water, -3, 3, -3, 0, 0, Mirror: false, FillToGround: false, CarveAbove: true),
+                new("Quay Wall", RoadBoxKind.Wall, 3, 4, -4, 0, wallMat, Mirror: true, FillToGround: true, CarveAbove: false),
+                new("Coping", RoadBoxKind.Curb, 3, 4, 0, 1, capMat, Mirror: true, FillToGround: false, CarveAbove: true),
+            ];
+        }),
+        new("Venetian Quay", "4 m canal + raised coping + 2 m stone promenades", pick =>
+        {
+            var bedMat = pick(["Rough Stone Block", "Refined Stone Block", "Underwater Mud", "Stone"], false);
+            var wallMat = pick(["Weathered Stone Block", "Rough Stone Block", "Castle Wall Block"], false);
+            var capMat = pick(["Fancy Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
+            var walkMat = pick(["Refined Stone Block", "Smooth Stone Road", "Weathered Stone Block"], false);
+            return
+            [
+                new("Canal Bed", RoadBoxKind.Foundation, -5, 5, -5, -4, bedMat, Mirror: false, FillToGround: true, CarveAbove: false),
+                new("Water", RoadBoxKind.Water, -4, 4, -4, 0, 0, Mirror: false, FillToGround: false, CarveAbove: true),
+                new("Quay Wall", RoadBoxKind.Wall, 4, 5, -5, 1, wallMat, Mirror: true, FillToGround: true, CarveAbove: false),
+                new("Coping", RoadBoxKind.Curb, 4, 5, 1, 2, capMat, Mirror: true, FillToGround: false, CarveAbove: true),
+                new("Promenade", RoadBoxKind.Sidewalk, 5, 9, 0, 1, walkMat, Mirror: true, FillToGround: true, CarveAbove: true),
+            ];
+        }),
+        new("Harbor Quay", "5 m canal + low towpath shelf + stepped stone quay wall", pick =>
+        {
+            var bedMat = pick(["Rough Stone Block", "Underwater Mud", "Stone"], false);
+            var wallMat = pick(["Castle Wall Block", "Citywall Block", "Rough Stone Block"], false);
+            var shelfMat = pick(["Weathered Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
+            var capMat = pick(["Fancy Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
+            return
+            [
+                new("Canal Bed", RoadBoxKind.Foundation, -6, 6, -5, -4, bedMat, Mirror: false, FillToGround: true, CarveAbove: false),
+                new("Water", RoadBoxKind.Water, -5, 5, -4, 0, 0, Mirror: false, FillToGround: false, CarveAbove: true),
+                new("Lower Quay", RoadBoxKind.Wall, 5, 6, -5, 1, wallMat, Mirror: true, FillToGround: true, CarveAbove: false),
+                new("Towpath", RoadBoxKind.Sidewalk, 6, 8, 0, 1, shelfMat, Mirror: true, FillToGround: true, CarveAbove: true),
+                new("Upper Quay", RoadBoxKind.Wall, 8, 9, 0, 3, wallMat, Mirror: true, FillToGround: true, CarveAbove: false),
+                new("Coping", RoadBoxKind.Curb, 8, 9, 3, 4, capMat, Mirror: true, FillToGround: false, CarveAbove: true),
+            ];
+        }),
+        new("Stone Aqueduct", "Floating 3 m elevated aqueduct channel with stone walls", pick =>
+        {
+            var wallMat = pick(["Refined Stone Block", "Castle Wall Block", "Rough Stone Block"], false);
+            var capMat = pick(["Fancy Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
+            return
+            [
+                new("Trough Bed", RoadBoxKind.Foundation, -4, 4, 3, 4, wallMat, Mirror: false, FillToGround: false, CarveAbove: false),
+                new("Water", RoadBoxKind.Water, -3, 3, 4, 6, 0, Mirror: false, FillToGround: false, CarveAbove: true),
+                new("Trough Wall", RoadBoxKind.Wall, 3, 4, 4, 6, wallMat, Mirror: true, FillToGround: false, CarveAbove: false),
+                new("Coping", RoadBoxKind.Curb, 3, 4, 6, 7, capMat, Mirror: true, FillToGround: false, CarveAbove: false),
             ];
         }),
     ];

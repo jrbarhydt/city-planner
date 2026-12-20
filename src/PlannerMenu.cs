@@ -243,7 +243,9 @@ internal sealed partial class PlannerMode
             }
             if (ui.KeyPressed(UiKey.E, claim: true))
             {
-                _tab = _tab == PlannerTab.Map ? PlannerTab.RoadDetails : PlannerTab.Map;
+                _tab = _tab == PlannerTab.Map
+                    ? (_tool == PlannerTool.Canals ? PlannerTab.CanalDetails : PlannerTab.RoadDetails)
+                    : PlannerTab.Map;
                 Interlocked.Exchange(ref _panKeys, 0);
                 CancelNodeDrag();
                 CancelCutawayDrag();
@@ -284,7 +286,11 @@ internal sealed partial class PlannerMode
 
         if (_tab == PlannerTab.RoadDetails)
         {
-            DrawRoadDetailsTab(ui, s, sideX, sideW, mapX, mapW, bodyTop, bodyH, u, creative);
+            DrawDetailsTab(ui, s, sideX, sideW, mapX, mapW, bodyTop, bodyH, u, creative, isCanal: false);
+        }
+        else if (_tab == PlannerTab.CanalDetails)
+        {
+            DrawDetailsTab(ui, s, sideX, sideW, mapX, mapW, bodyTop, bodyH, u, creative, isCanal: true);
         }
         else
         {
@@ -307,14 +313,17 @@ internal sealed partial class PlannerMode
             ui.DrawText(UiLayer.Window, x, y + (h - titleSz) / 2f - 2f, "City Planner", White, titleSz);
         }
 
-        // Top mode tabs: [ Map ] | [ Road Details ]
-        var tabX = x + titleW + 0.024f * u;
+        // Top mode tabs: [ Map ] | [ Road Details ] | [ Canal Details ]
+        var tabX = x + titleW + 0.022f * u;
         var tabH = 0.031f * u;
         var tabY = y + (h - tabH) / 2f;
         var tabGap = 0.008f * u;
-        var mapTabW = 0.095f * u;
-        var detailsLabel = profile.HasDetails ? $"Road Details ({profile.TotalWidthMetres:0.#}m)" : "Road Details";
-        var detailsTabW = Math.Max(0.145f * u, ui.MeasureText(detailsLabel, 0.0165f * u).Width + 0.028f * u);
+        var mapTabW = 0.088f * u;
+        var roadLabel = profile.HasDetails ? $"Road Details ({profile.TotalWidthMetres:0.#}m)" : "Road Details";
+        var roadTabW = Math.Max(0.138f * u, ui.MeasureText(roadLabel, 0.0165f * u).Width + 0.026f * u);
+        var canalProfile = RoadProfile.CanalFromConfig(s);
+        var canalLabel = $"Canal Details ({canalProfile.TotalWidthMetres:0.#}m)";
+        var canalTabW = Math.Max(0.145f * u, ui.MeasureText(canalLabel, 0.0165f * u).Width + 0.026f * u);
 
         if (DrawButton(ui, "nav_tab_map", "Map", tabX, tabY, mapTabW, tabH, u, _tab == PlannerTab.Map))
         {
@@ -322,9 +331,19 @@ internal sealed partial class PlannerMode
             Interlocked.Exchange(ref _panKeys, 0);
             CancelCutawayDrag();
         }
-        if (DrawButton(ui, "nav_tab_details", detailsLabel, tabX + mapTabW + tabGap, tabY, detailsTabW, tabH, u, _tab == PlannerTab.RoadDetails))
+        if (DrawButton(ui, "nav_tab_details", roadLabel, tabX + mapTabW + tabGap, tabY, roadTabW, tabH, u, _tab == PlannerTab.RoadDetails))
         {
             _tab = PlannerTab.RoadDetails;
+            SetActiveTool(PlannerTool.Roads);
+            Interlocked.Exchange(ref _panKeys, 0);
+            CancelNodeDrag();
+            CancelCutawayDrag();
+            _roadDropdownOpen = false;
+        }
+        if (DrawButton(ui, "nav_tab_canal", canalLabel, tabX + mapTabW + tabGap + roadTabW + tabGap, tabY, canalTabW, tabH, u, _tab == PlannerTab.CanalDetails))
+        {
+            _tab = PlannerTab.CanalDetails;
+            SetActiveTool(PlannerTool.Canals);
             Interlocked.Exchange(ref _panKeys, 0);
             CancelNodeDrag();
             CancelCutawayDrag();
@@ -344,7 +363,7 @@ internal sealed partial class PlannerMode
             : _scanStatus ?? "No base scanned yet.";
         var subSz = 0.0155f * u;
         var (subW, subH) = ui.MeasureText(subtitle, subSz);
-        var subAvailLeft = tabX + mapTabW + tabGap + detailsTabW + 0.018f * u;
+        var subAvailLeft = tabX + mapTabW + tabGap + roadTabW + tabGap + canalTabW + 0.018f * u;
         var subMaxW = modeX - 0.018f * u - subAvailLeft;
         if (subMaxW > 80f)
         {
@@ -432,12 +451,23 @@ internal sealed partial class PlannerMode
         ui.DrawRect(UiLayer.Window, x, curY, right, curY + 1.5f, GoldSoft, 0, 0);
         curY += 0.010f * u;
 
-        // ---- ROAD SETTINGS ----
-        ui.DrawText(UiLayer.Window, x, curY, "ROAD SETTINGS", Gold, 0.015f * u);
+        // ---- TOOL SWITCH: ROADS | CANALS ----
+        ui.DrawText(UiLayer.Window, x, curY, "TOOL", Gold, 0.015f * u);
+        curY += 0.020f * u;
+        if (DrawButton(ui, "tool_roads", "Roads", x, curY, halfW, btnH, u, _tool == PlannerTool.Roads))
+            SetActiveTool(PlannerTool.Roads);
+        if (DrawButton(ui, "tool_canals", "Canals", x + halfW + gap, curY, halfW, btnH, u, _tool == PlannerTool.Canals))
+            SetActiveTool(PlannerTool.Canals);
+        curY += btnH + 0.012f * u;
+
+        var isCanal = _tool == PlannerTool.Canals;
+
+        // ---- ROAD / CANAL SETTINGS ----
+        ui.DrawText(UiLayer.Window, x, curY, isCanal ? "CANAL SETTINGS" : "ROAD SETTINGS", Gold, 0.015f * u);
         var detBtnW = 0.095f * u;
         if (DrawButton(ui, "open_road_details", "Details", right - detBtnW, curY - 0.004f * u, detBtnW, 0.024f * u, u, false))
         {
-            _tab = PlannerTab.RoadDetails;
+            _tab = isCanal ? PlannerTab.CanalDetails : PlannerTab.RoadDetails;
             Interlocked.Exchange(ref _panKeys, 0);
             CancelNodeDrag();
             CancelCutawayDrag();
@@ -445,7 +475,7 @@ internal sealed partial class PlannerMode
         }
         curY += 0.026f * u;
 
-        // Road shape: Straight vs. Curved (Cities: Skylines style Bezier)
+        // Shape: Straight vs. Curved (Cities: Skylines style Bezier)
         if (DrawIconButton(ui, "shape_straight", _icons.Straight, "Straight", x, curY, halfW, btnH, u, !s.CurvedRoads))
         {
             if (s.CurvedRoads)
@@ -466,20 +496,23 @@ internal sealed partial class PlannerMode
         curY += btnH + 0.008f * u;
 
         // Reserve bottom space for the Plan Summary & Build/Undo card.
-        var planCardH = 0.236f * u;
+        var planCardH = 0.244f * u;
         var listBottom = y + h - planCardH - 0.010f * u;
         var maxDropH = Math.Max(0.08f * u, listBottom - curY - 0.036f * u);
 
-        // Compact Road dropdown box showing just the active road name.
-        DrawRoadPresetDropdown(ui, s, x, curY, w, 0.032f * u, maxDropH, u, creative);
+        // Compact preset dropdown box showing just the active road or canal name.
+        DrawPresetDropdown(ui, s, x, curY, w, 0.032f * u, maxDropH, u, creative, isCanal);
 
         // ---- PLAN SUMMARY & BUILD/UNDO CARD ----
         DrawPlanSummaryCard(ui, s, x, listBottom + 0.010f * u, w, planCardH, u, creative);
     }
 
-    private void DrawRoadPresetDropdown(UiDraw ui, PlannerClientConfig s, float x, float y, float w, float boxH, float maxDropH, float u, bool creative)
+    private void DrawPresetDropdown(UiDraw ui, PlannerClientConfig s, float x, float y, float w, float boxH, float maxDropH, float u, bool creative, bool isCanal)
     {
-        var currentName = string.IsNullOrWhiteSpace(s.ActivePreset) ? "Custom" : s.ActivePreset;
+        var activeName = isCanal ? s.ActiveCanalPreset : s.ActivePreset;
+        var currentName = string.IsNullOrWhiteSpace(activeName) ? "Custom" : activeName;
+        var specs = isCanal ? RoadPreset.CanalBuiltInSpecs : RoadPreset.BuiltInSpecs;
+        var customRawList = isCanal ? s.CustomCanalPresets : s.CustomPresets;
 
         Place(ui, x, y);
         var toggled = ui.Selectable("##road_preset_combo", _roadDropdownOpen, w, boxH);
@@ -503,12 +536,12 @@ internal sealed partial class PlannerMode
         if (!_roadDropdownOpen) return;
 
         // Build clean name-only list: saved custom presets + built-in presets.
-        var customPresets = new List<RoadPreset>(s.CustomPresets.Count);
-        for (var i = 0; i < s.CustomPresets.Count; i++)
-            if (RoadPreset.TryParse(s.CustomPresets[i], out var cp) && cp is not null)
+        var customPresets = new List<RoadPreset>(customRawList.Count);
+        for (var i = 0; i < customRawList.Count; i++)
+            if (RoadPreset.TryParse(customRawList[i], out var cp) && cp is not null)
                 customPresets.Add(cp);
 
-        var totalItems = customPresets.Count + RoadPreset.BuiltInSpecs.Length;
+        var totalItems = customPresets.Count + specs.Length;
         var rowH = 0.030f * u;
         var dropY = y + boxH + 0.004f * u;
         var dropH = Math.Min(maxDropH, totalItems * rowH + 10f);
@@ -540,7 +573,7 @@ internal sealed partial class PlannerMode
                 if (nextRowY is { } ny)
                     ui.SetCursor(startX, ny);
                 var cp = customPresets[i];
-                var selected = s.ActivePreset.Equals(cp.Name, StringComparison.OrdinalIgnoreCase);
+                var selected = activeName.Equals(cp.Name, StringComparison.OrdinalIgnoreCase);
                 var clicked = ui.Selectable($"##dd_cp_{i}", selected, 0, rowH);
                 var r = ui.LastItem;
                 nextRowY = ui.Cursor.Y;
@@ -548,17 +581,17 @@ internal sealed partial class PlannerMode
                 DrawDropdownRow(ui, r, rowH, u, selected, cp.Name);
                 if (clicked)
                 {
-                    ApplyCustomPreset(s, cp);
+                    ApplyCustomPreset(s, cp, isCanal);
                     _roadDropdownOpen = false;
                 }
             }
 
-            for (var i = 0; i < RoadPreset.BuiltInSpecs.Length; i++)
+            for (var i = 0; i < specs.Length; i++)
             {
                 if (nextRowY is { } ny)
                     ui.SetCursor(startX, ny);
-                var spec = RoadPreset.BuiltInSpecs[i];
-                var selected = s.ActivePreset.Equals(spec.Name, StringComparison.OrdinalIgnoreCase);
+                var spec = specs[i];
+                var selected = activeName.Equals(spec.Name, StringComparison.OrdinalIgnoreCase);
                 var clicked = ui.Selectable($"##dd_bi_{i}", selected, 0, rowH);
                 var r = ui.LastItem;
                 nextRowY = ui.Cursor.Y;
@@ -566,7 +599,7 @@ internal sealed partial class PlannerMode
                 DrawDropdownRow(ui, r, rowH, u, selected, spec.Name);
                 if (clicked)
                 {
-                    ApplyBuiltInPreset(s, spec, creative);
+                    ApplyBuiltInPreset(s, spec, creative, isCanal);
                     _roadDropdownOpen = false;
                 }
             }
@@ -687,7 +720,8 @@ internal sealed partial class PlannerMode
         var curY = y + pad;
         var textSz = 0.016f * u;
 
-        ui.DrawText(UiLayer.Window, ix, curY, "ROAD PLAN", Gold, 0.015f * u);
+        var isCanal = _tool == PlannerTool.Canals;
+        ui.DrawText(UiLayer.Window, ix, curY, isCanal ? "CANAL PLAN" : "ROAD PLAN", Gold, 0.015f * u);
         var pts = TotalWaypointCount();
         var segs = _footprint.SegmentCount;
         var countLabel = segs > 0
@@ -708,15 +742,16 @@ internal sealed partial class PlannerMode
         }
         else if (segs == 0)
         {
+            var noun = isCanal ? "canal" : "road";
             if (showFeedback)
                 ui.DrawText(UiLayer.Window, ix, curY, _actionFeedback!, _actionFeedbackError ? ErrorCoral : CreativeGreen, 0.0155f * u, iw);
             else if (s.CurvedRoads)
                 ui.DrawText(UiLayer.Window, ix, curY,
-                    "Curved mode: click Start, then Bend handle, then End. Drag any node or curve handle afterwards.",
+                    $"Curved mode: click Start, then Bend handle, then End. Drag any node or curve handle afterwards.",
                     Soft, 0.0155f * u, iw);
             else
                 ui.DrawText(UiLayer.Window, ix, curY,
-                    "Left-click on the map to place road waypoints. Right-click finishes a road so you can start another.",
+                    $"Left-click on the map to place {noun} waypoints. Right-click finishes a {noun} so you can start another.",
                     Soft, 0.0155f * u, iw);
         }
         else if (_previewLoading && preview is null)
@@ -729,9 +764,17 @@ internal sealed partial class PlannerMode
         }
         else if (preview is not null)
         {
-            var slopeColor = preview.MaxSlopePercent > 30f ? ErrorCoral : preview.MaxSlopePercent > 15f ? WarnAmber : CreativeGreen;
-            var statsLine = $"Max slope {preview.MaxSlopePercent:0.#}% · Place {preview.CellsToPlace} · Cut {preview.CellsToCarve}";
-            ui.DrawText(UiLayer.Window, ix, curY, statsLine, slopeColor, 0.0155f * u, iw);
+            if (preview.WaterCellsToFill > 0)
+            {
+                var waterStats = $"Water {preview.WaterCellsToFill} · Place {preview.CellsToPlace} · Cut {preview.CellsToCarve}";
+                ui.DrawText(UiLayer.Window, ix, curY, waterStats, AccentBlue, 0.0155f * u, iw);
+            }
+            else
+            {
+                var slopeColor = preview.MaxSlopePercent > 30f ? ErrorCoral : preview.MaxSlopePercent > 15f ? WarnAmber : CreativeGreen;
+                var statsLine = $"Max slope {preview.MaxSlopePercent:0.#}% · Place {preview.CellsToPlace} · Cut {preview.CellsToCarve}";
+                ui.DrawText(UiLayer.Window, ix, curY, statsLine, slopeColor, 0.0155f * u, iw);
+            }
             curY += 0.020f * u;
 
             if (creative || preview.Creative)
@@ -809,6 +852,11 @@ internal sealed partial class PlannerMode
                 }
             }
 
+            if (preview.WaterWarning.Length > 0)
+            {
+                ui.DrawText(UiLayer.Window, ix, curY, preview.WaterWarning, WarnAmber, 0.014f * u, iw);
+                curY += 0.018f * u;
+            }
             if (preview.BuildingConflicts > 0 || preview.OutsideBaseColumns > 0)
             {
                 var warn = preview.BuildingConflicts > 0 && preview.OutsideBaseColumns > 0
@@ -816,7 +864,7 @@ internal sealed partial class PlannerMode
                     : preview.BuildingConflicts > 0
                         ? $"{preview.BuildingConflicts} cells overlap buildings (preserved)"
                         : $"{preview.OutsideBaseColumns} cells outside Flame Altar (skipped)";
-                ui.DrawText(UiLayer.Window, ix, curY, warn, WarnAmber, 0.0145f * u, iw);
+                ui.DrawText(UiLayer.Window, ix, curY, warn, WarnAmber, 0.014f * u, iw);
             }
             else if (showFeedback && _actionFeedbackError)
             {
@@ -826,7 +874,7 @@ internal sealed partial class PlannerMode
 
         // Action buttons pinned to bottom of card:
         // Row 1: Undo Point | Clear | Undo Build (N)
-        // Row 2: Build Road / Craft & Build (primary accent button)
+        // Row 2: Build Road / Build Canal / Craft & Build (primary accent button)
         var btnH = 0.030f * u;
         var gap = 0.007f * u;
         var row2Y = y + h - pad - btnH;
@@ -844,7 +892,7 @@ internal sealed partial class PlannerMode
             TriggerUndoBuild();
 
         var canBuild = CanBuildNow();
-        var buildLabel = _building ? "Building..." : WillCraftOnBuild() ? "Craft & Build" : "Build Road";
+        var buildLabel = _building ? "Building..." : WillCraftOnBuild() ? "Craft & Build" : isCanal ? "Build Canal" : "Build Road";
         if (DrawPrimaryButton(ui, "build_road", buildLabel, ix, row2Y, iw, btnH, u, enabled: canBuild))
             TriggerBuildRoad();
     }
@@ -1102,6 +1150,8 @@ internal sealed partial class PlannerMode
         var mapRight = drawX + drawW;
         var mapBottom = drawY + drawH;
 
+        var activeProfile = ActiveProfile(s);
+
         // While dragging an anchor or bend handle, draw affected segment(s) smoothly with DrawRect (zero flicker).
         if (IsDraggingHandle && _dragChainIdx < _chains.Count)
         {
@@ -1109,15 +1159,15 @@ internal sealed partial class PlannerMode
             if (_dragKind == DragKind.Anchor)
             {
                 if (_dragIndex > 0 && _dragIndex < draggedChain.Points.Count)
-                    DrawLiveSegmentOrCurve(ui, s, map, draggedChain.Points[_dragIndex - 1], draggedChain.ControlAt(_dragIndex - 1),
+                    DrawLiveSegmentOrCurve(ui, activeProfile, map, draggedChain.Points[_dragIndex - 1], draggedChain.ControlAt(_dragIndex - 1),
                         draggedChain.Points[_dragIndex], drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, showTag: true);
                 if (_dragIndex >= 0 && _dragIndex + 1 < draggedChain.Points.Count)
-                    DrawLiveSegmentOrCurve(ui, s, map, draggedChain.Points[_dragIndex], draggedChain.ControlAt(_dragIndex),
+                    DrawLiveSegmentOrCurve(ui, activeProfile, map, draggedChain.Points[_dragIndex], draggedChain.ControlAt(_dragIndex),
                         draggedChain.Points[_dragIndex + 1], drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, showTag: _dragIndex == 0);
             }
             else if (_dragKind == DragKind.Bend && _dragIndex >= 0 && _dragIndex + 1 < draggedChain.Points.Count)
             {
-                DrawLiveSegmentOrCurve(ui, s, map, draggedChain.Points[_dragIndex], draggedChain.ControlAt(_dragIndex),
+                DrawLiveSegmentOrCurve(ui, activeProfile, map, draggedChain.Points[_dragIndex], draggedChain.ControlAt(_dragIndex),
                     draggedChain.Points[_dragIndex + 1], drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, showTag: true);
             }
         }
@@ -1133,7 +1183,7 @@ internal sealed partial class PlannerMode
                 if (_pendingBend is { } bend)
                 {
                     if (tail != target)
-                        DrawLiveSegmentOrCurve(ui, s, map, tail, bend, target, drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, showTag: true);
+                        DrawLiveSegmentOrCurve(ui, activeProfile, map, tail, bend, target, drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, showTag: true);
                     // Draw the placed bend handle pin while choosing the curve end.
                     if (WorldCellToScreen(map, bend.CellX, bend.CellZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1, out var bx, out var by))
                         DrawBendHandlePin(ui, bx, by, Math.Max(3.5f, 0.0046f * u), highlighted: true);
@@ -1152,7 +1202,7 @@ internal sealed partial class PlannerMode
             }
             else if (tail != target)
             {
-                DrawLiveSegmentOrCurve(ui, s, map, tail, null, target, drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, showTag: true);
+                DrawLiveSegmentOrCurve(ui, activeProfile, map, tail, null, target, drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, showTag: true);
             }
         }
 
@@ -1250,16 +1300,18 @@ internal sealed partial class PlannerMode
     }
 
     private static void DrawLiveSegmentOrCurve(
-        UiDraw ui, PlannerClientConfig s, DecodedMap map, RoadPoint a, RoadPoint? control, RoadPoint b,
+        UiDraw ui, RoadProfile profile, DecodedMap map, RoadPoint a, RoadPoint? control, RoadPoint b,
         float drawX, float drawY, float drawW, float drawH,
         float u0, float v0, float u1, float v1, float u, bool showTag)
     {
         var mapRight = drawX + drawW;
         var mapBottom = drawY + drawH;
         var stats = RoadGeometry.MeasureSegment(a, control, b, map.SampleWorldSurfaceCellY);
-        var segColor = stats.SlopePercent > 30f ? ErrorCoral : stats.SlopePercent > 15f ? WarnAmber : AccentBlue;
+        var segColor = profile.LevelElevation
+            ? AccentBlue
+            : stats.SlopePercent > 30f ? ErrorCoral : stats.SlopePercent > 15f ? WarnAmber : AccentBlue;
         var pxPerCell = drawW / ((u1 - u0) * map.Width);
-        var halfRoadPx = RoadProfile.FromConfig(s).MaxOuterCells * pxPerCell;
+        var halfRoadPx = profile.MaxOuterCells * pxPerCell;
         var edgeCol = new Color(segColor.R, segColor.G, segColor.B, 145);
 
         if (control is { } c)
@@ -1304,7 +1356,9 @@ internal sealed partial class PlannerMode
             if (showTag)
             {
                 var sign = stats.DeltaElevMetres >= 0.05f ? "+" : "";
-                var tag = $"{stats.LengthMetres:0.#} m · {sign}{stats.DeltaElevMetres:0.#} m ({stats.SlopePercent:0}%)";
+                var tag = profile.LevelElevation
+                    ? $"{stats.LengthMetres:0.#} m · Level"
+                    : $"{stats.LengthMetres:0.#} m · {sign}{stats.DeltaElevMetres:0.#} m ({stats.SlopePercent:0}%)";
                 DrawFloatingTag(ui, p1.X, p1.Y, tag, segColor, drawX, drawY, mapRight, mapBottom, u);
             }
             return;
@@ -1339,7 +1393,9 @@ internal sealed partial class PlannerMode
         if (showTag)
         {
             var sign = stats.DeltaElevMetres >= 0.05f ? "+" : "";
-            var tag = $"{stats.LengthMetres:0.#} m · {sign}{stats.DeltaElevMetres:0.#} m ({stats.SlopePercent:0}%)";
+            var tag = profile.LevelElevation
+                ? $"{stats.LengthMetres:0.#} m · Level"
+                : $"{stats.LengthMetres:0.#} m · {sign}{stats.DeltaElevMetres:0.#} m ({stats.SlopePercent:0}%)";
             DrawFloatingTag(ui, sp1.X, sp1.Y, tag, segColor, drawX, drawY, mapRight, mapBottom, u);
         }
     }
@@ -1645,7 +1701,7 @@ internal sealed partial class PlannerMode
                 curX += lw + itemGap;
             }
         }
-        else if (_tab == PlannerTab.RoadDetails)
+        else if (_tab is PlannerTab.RoadDetails or PlannerTab.CanalDetails)
         {
             (UiImage? MouseIcon, string? KeyCap, string Label)[] hints =
             [

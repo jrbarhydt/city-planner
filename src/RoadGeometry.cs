@@ -138,6 +138,25 @@ internal static class RoadGeometry
         var maxRadiusSq = maxRadius * maxRadius;
         var pad = (int)MathF.Ceiling(maxRadius);
 
+        // When LevelElevation is set (canals), lock every chain to one flat waterline (the lowest sampled waypoint)
+        // so simulated water never spills over a lower end.
+        float? flatSurfaceY = null;
+        if (profile.LevelElevation)
+        {
+            var minY = float.MaxValue;
+            foreach (var ch in chains)
+            {
+                if (ch.Points.Count < 2) continue;
+                foreach (var pt in ch.Points)
+                {
+                    if (sampleSurfaceCellY(pt.CellX, pt.CellZ) is { } sy && sy < minY)
+                        minY = sy;
+                }
+            }
+            if (minY < float.MaxValue)
+                flatSurfaceY = minY;
+        }
+
         var segments = 0;
         var totalLengthM = 0f;
         var maxSlope = 0f;
@@ -150,7 +169,7 @@ internal static class RoadGeometry
 
             var wpY = new float?[pts.Count];
             for (var i = 0; i < pts.Count; i++)
-                wpY[i] = sampleSurfaceCellY(pts[i].CellX, pts[i].CellZ);
+                wpY[i] = flatSurfaceY ?? sampleSurfaceCellY(pts[i].CellX, pts[i].CellZ);
 
             for (var i = 0; i < pts.Count - 1; i++)
             {
@@ -159,6 +178,10 @@ internal static class RoadGeometry
                 var ctrl = chain.ControlAt(i);
                 var yA = wpY[i] ?? wpY[i + 1];
                 var yB = wpY[i + 1] ?? wpY[i];
+                var isFirstSeg = i == 0;
+                var isLastSeg = i == pts.Count - 2;
+                var clipStart = !profile.SealEnds && isFirstSeg;
+                var clipEnd = !profile.SealEnds && isLastSeg;
 
                 if (ctrl is { } c)
                 {
@@ -196,7 +219,7 @@ internal static class RoadGeometry
                         var sy0 = yA.Value + (yB.Value - yA.Value) * frac0;
                         var sy1 = yA.Value + (yB.Value - yA.Value) * frac1;
                         RasterizeCapsule(working, chainIdx, subX[s], subZ[s], sy0, subX[s + 1], subZ[s + 1], sy1,
-                            profile, maxRadiusSq, pad, effectiveHug, sampleSurfaceCellY);
+                            profile, maxRadiusSq, pad, effectiveHug, clipStart && s == 0, clipEnd && s == steps - 1, sampleSurfaceCellY);
                     }
                 }
                 else
@@ -213,7 +236,7 @@ internal static class RoadGeometry
                     if (slope > maxSlope) maxSlope = slope;
 
                     RasterizeCapsule(working, chainIdx, a.CellX, a.CellZ, yA.Value, b.CellX, b.CellZ, yB.Value,
-                        profile, maxRadiusSq, pad, effectiveHug, sampleSurfaceCellY);
+                        profile, maxRadiusSq, pad, effectiveHug, clipStart, clipEnd, sampleSurfaceCellY);
                 }
             }
         }
@@ -232,6 +255,7 @@ internal static class RoadGeometry
         float bx, float bz, float yB,
         RoadProfile profile,
         float maxRadiusSq, int pad, bool hugTerrain,
+        bool clipStart, bool clipEnd,
         Func<int, int, float?> sampleSurfaceCellY)
     {
         var abx = bx - ax;
@@ -255,7 +279,11 @@ internal static class RoadGeometry
             {
                 var apx = cx - ax;
                 var apz = cz - az;
-                var t = Math.Clamp((apx * abx + apz * abz) / lenSq, 0f, 1f);
+                var rawT = (apx * abx + apz * abz) / lenSq;
+                // When SealEnds is OFF (open canal ends for lake/river joins), clip flat at the start/end plane.
+                if (clipStart && rawT < 0f) continue;
+                if (clipEnd && rawT > 1f) continue;
+                var t = Math.Clamp(rawT, 0f, 1f);
                 var projX = ax + abx * t;
                 var projZ = az + abz * t;
                 var dx = cx - projX;
@@ -300,22 +328,22 @@ internal static class RoadGeometry
         var ez = existing.Cell.Zone;
         var cz = candidate.Cell.Zone;
 
-        // Cross-chain intersection: roadway always cuts cleanly through another chain's curbs, sidewalks, medians, and walls.
+        // Cross-chain intersection: roadway/water always cut cleanly through another chain's curbs, sidewalks, medians, and walls.
         if (existing.ChainIdx != candidate.ChainIdx)
         {
-            var crossRoad = ez == RoadZone.Roadway || cz == RoadZone.Roadway;
+            var crossChannel = ez is RoadZone.Roadway or RoadZone.Water || cz is RoadZone.Roadway or RoadZone.Water;
             if (cz != ez)
             {
                 var pick = (int)cz < (int)ez ? candidate : existing;
-                return crossRoad ? pick with { Cell = pick.Cell with { IntersectedByRoadway = true } } : pick;
+                return crossChannel ? pick with { Cell = pick.Cell with { IntersectedByRoadway = true } } : pick;
             }
             var higher = candidate.Cell.SurfaceY > existing.Cell.SurfaceY ? candidate : existing;
-            return crossRoad ? higher with { Cell = higher.Cell with { IntersectedByRoadway = true } } : higher;
+            return crossChannel ? higher with { Cell = higher.Cell with { IntersectedByRoadway = true } } : higher;
         }
 
-        // Same chain: carriageway/median beat outer layers; within same group keep closest to centerline so curves stay smooth.
-        var eOuter = ez is RoadZone.Curb or RoadZone.Sidewalk or RoadZone.Wall or RoadZone.Foundation;
-        var cOuter = cz is RoadZone.Curb or RoadZone.Sidewalk or RoadZone.Wall or RoadZone.Foundation;
+        // Same chain: carriageway/water/median beat outer layers; within same group keep closest to centerline so curves stay smooth.
+        var eOuter = ez is RoadZone.Curb or RoadZone.Sidewalk or RoadZone.Wall or RoadZone.Foundation or RoadZone.Carve;
+        var cOuter = cz is RoadZone.Curb or RoadZone.Sidewalk or RoadZone.Wall or RoadZone.Foundation or RoadZone.Carve;
         if (eOuter != cOuter)
             return cOuter ? existing : candidate;
 

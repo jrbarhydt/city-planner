@@ -35,6 +35,18 @@ public sealed class PlannerClientConfig
     [Comment("Saved custom road cross-section presets (including materials and box geometry).")]
     public List<string> CustomPresets { get; set; } = [];
 
+    [Comment("Name of the last selected canal preset (empty if customized).")]
+    public string ActiveCanalPreset { get; set; } = "Venetian Quay";
+
+    [Comment("Active freeform canal & quay cross-section boxes edited in Canal Details.")]
+    public List<string> CurrentCanalBoxes { get; set; } = [];
+
+    [Comment("Saved custom canal & quay presets (including materials and box geometry).")]
+    public List<string> CustomCanalPresets { get; set; } = [];
+
+    [Comment("Seal open canal ends with waterproof quay walls so water stays inside (turn off to join a lake or river).")]
+    public bool SealCanalEnds { get; set; } = true;
+
     [Comment("Return reclaimed and undone materials to the base's Magic chests before your bag.")]
     public bool GiveBackToChests { get; set; }
 }

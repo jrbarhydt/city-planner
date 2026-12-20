@@ -198,6 +198,8 @@ internal static class RoadWire
     public static void WriteProfile(NetWriter w, RoadProfile p)
     {
         w.Byte(p.FallbackMaterial);
+        byte profileFlags = (byte)((p.LevelElevation ? 1 : 0) | (p.SealEnds ? 2 : 0));
+        w.Byte(profileFlags);
         var count = Math.Min(p.Boxes.Count, RoadProfile.MaxBoxes);
         w.Byte((byte)count);
         for (var i = 0; i < count; i++)
@@ -218,12 +220,15 @@ internal static class RoadWire
     public static RoadProfile ReadProfile(ref NetReader r)
     {
         var fallback = r.Byte();
+        var profileFlags = r.Byte();
+        var levelElev = (profileFlags & 1) != 0;
+        var sealEnds = (profileFlags & 2) != 0;
         var count = Math.Min((int)r.Byte(), RoadProfile.MaxBoxes);
         var boxes = new List<CrossSectionBox>(count);
         for (var i = 0; i < count; i++)
         {
             var name = r.String(48);
-            var kind = (RoadBoxKind)Math.Clamp((int)r.Byte(), 0, (int)RoadBoxKind.Custom);
+            var kind = (RoadBoxKind)Math.Clamp((int)r.Byte(), 0, (int)RoadBoxKind.Carve);
             var minX = r.Int32();
             var maxX = r.Int32();
             var minY = r.Int32();
@@ -236,7 +241,7 @@ internal static class RoadWire
                 (flags & 2) != 0,
                 (flags & 4) != 0).Clamped());
         }
-        return new RoadProfile(fallback, boxes);
+        return new RoadProfile(fallback, boxes, levelElev, sealEnds);
     }
 }
 
@@ -288,12 +293,14 @@ public sealed record RoadPreviewResult(
     int FootprintColumns,
     int CellsToPlace,
     int CellsToCarve,
+    int WaterCellsToFill,
     int BuildingConflicts,
     int OutsideBaseColumns,
     float TotalLengthMetres,
     float MaxSlopePercent,
     bool AllAffordable,
     bool AnyNeedsCraft,
+    string WaterWarning,
     List<MaterialCostLine> Materials) : INetMessage<RoadPreviewResult>
 {
     private const int MaxCostLines = 16;
@@ -307,12 +314,14 @@ public sealed record RoadPreviewResult(
          .Int32(FootprintColumns)
          .Int32(CellsToPlace)
          .Int32(CellsToCarve)
+         .Int32(WaterCellsToFill)
          .Int32(BuildingConflicts)
          .Int32(OutsideBaseColumns)
          .Single(TotalLengthMetres)
          .Single(MaxSlopePercent)
          .Bool(AllAffordable)
-         .Bool(AnyNeedsCraft);
+         .Bool(AnyNeedsCraft)
+         .String(WaterWarning);
 
         var count = Math.Min(Materials.Count, MaxCostLines);
         w.UInt16((ushort)count);
@@ -340,12 +349,14 @@ public sealed record RoadPreviewResult(
         var fp = r.Int32();
         var place = r.Int32();
         var carve = r.Int32();
+        var water = r.Int32();
         var bldg = r.Int32();
         var outside = r.Int32();
         var len = r.Single();
         var slope = r.Single();
         var afford = r.Bool();
         var craft = r.Bool();
+        var waterWarn = r.String(200);
         var count = Math.Min((int)r.UInt16(), MaxCostLines);
         var mats = new List<MaterialCostLine>(count);
         for (var i = 0; i < count; i++)
@@ -361,7 +372,7 @@ public sealed record RoadPreviewResult(
                 r.Int32(),
                 r.String(300)));
         }
-        return new RoadPreviewResult(seq, ok, msg, creative, fp, place, carve, bldg, outside, len, slope, afford, craft, mats);
+        return new RoadPreviewResult(seq, ok, msg, creative, fp, place, carve, water, bldg, outside, len, slope, afford, craft, waterWarn, mats);
     }
 }
 
