@@ -27,7 +27,7 @@ public sealed class PlannerClientConfig
     public int SelectedMaterial { get; set; }
 
     [Comment("Name of the last selected road preset (empty if customized).")]
-    public string ActivePreset { get; set; } = "";
+    public string ActivePreset { get; set; } = "Plain Road";
 
     [Comment("Active freeform road cross-section boxes edited in the Road Details cutaway.")]
     public List<string> CurrentBoxes { get; set; } = [];

@@ -16,6 +16,7 @@ internal sealed partial class PlannerMode
     private bool _mapFocus = true;       // controller focus: true = map canvas, false = sidebar
     private MaterialFilter _filter = MaterialFilter.Roads;
     private string _search = "";
+    private bool _roadDropdownOpen;
 
     // Mouse pan & click tracking on the map canvas.
     private bool _panning;
@@ -115,6 +116,7 @@ internal sealed partial class PlannerMode
             _padAWasDown = true;
             CancelNodeDrag();
             CancelCutawayDrag();
+            _roadDropdownOpen = false;
             log.Info("planner menu opened");
         };
 
@@ -124,6 +126,7 @@ internal sealed partial class PlannerMode
             _panning = false;
             CancelNodeDrag();
             CancelCutawayDrag();
+            _roadDropdownOpen = false;
             if (_configDirty)
             {
                 _configDirty = false;
@@ -244,6 +247,7 @@ internal sealed partial class PlannerMode
                 Interlocked.Exchange(ref _panKeys, 0);
                 CancelNodeDrag();
                 CancelCutawayDrag();
+                _roadDropdownOpen = false;
             }
         }
 
@@ -324,6 +328,7 @@ internal sealed partial class PlannerMode
             Interlocked.Exchange(ref _panKeys, 0);
             CancelNodeDrag();
             CancelCutawayDrag();
+            _roadDropdownOpen = false;
         }
 
         // Right-aligned Creative/Survival badge + Base subtitle.
@@ -355,7 +360,6 @@ internal sealed partial class PlannerMode
         var right = x + w;
         var curY = y;
         var map = _map;
-        var profile = RoadProfile.FromConfig(s);
 
         if (gamepad && !_mapFocus)
             ui.DrawRect(UiLayer.Window, x - 4, y - 4, right + 4, y + h + 4, Gold, 0.006f * u, 2f);
@@ -430,20 +434,16 @@ internal sealed partial class PlannerMode
 
         // ---- ROAD SETTINGS ----
         ui.DrawText(UiLayer.Window, x, curY, "ROAD SETTINGS", Gold, 0.015f * u);
-        var detBtnW = 0.115f * u;
-        if (DrawButton(ui, "open_road_details", "Edit Details", right - detBtnW, curY - 0.004f * u, detBtnW, 0.024f * u, u, false))
+        var detBtnW = 0.095f * u;
+        if (DrawButton(ui, "open_road_details", "Details", right - detBtnW, curY - 0.004f * u, detBtnW, 0.024f * u, u, false))
         {
             _tab = PlannerTab.RoadDetails;
             Interlocked.Exchange(ref _panKeys, 0);
             CancelNodeDrag();
             CancelCutawayDrag();
+            _roadDropdownOpen = false;
         }
-        curY += 0.024f * u;
-
-        // Active road preset/profile summary line.
-        var activeTitle = string.IsNullOrWhiteSpace(s.ActivePreset) ? "Custom Road" : s.ActivePreset;
-        ui.DrawText(UiLayer.Window, x, curY, $"{activeTitle} · {profile.ShortSummary()}", AccentBlue, 0.0145f * u, w);
-        curY += 0.021f * u;
+        curY += 0.026f * u;
 
         // Road shape: Straight vs. Curved (Cities: Skylines style Bezier)
         if (DrawIconButton(ui, "shape_straight", _icons.Straight, "Straight", x, curY, halfW, btnH, u, !s.CurvedRoads))
@@ -463,102 +463,127 @@ internal sealed partial class PlannerMode
                 SaveConfigLater();
             }
         }
-        curY += btnH + 0.010f * u;
-
-        ui.DrawText(UiLayer.Window, x, curY, "ROAD PRESET", Gold, 0.014f * u);
-        curY += 0.020f * u;
+        curY += btnH + 0.008f * u;
 
         // Reserve bottom space for the Plan Summary & Build/Undo card.
         var planCardH = 0.236f * u;
         var listBottom = y + h - planCardH - 0.010f * u;
-        var listH = Math.Max(0.10f * u, listBottom - curY);
+        var maxDropH = Math.Max(0.08f * u, listBottom - curY - 0.036f * u);
 
-        DrawMapPresetSelector(ui, s, x, curY, w, listH, u, creative);
+        // Compact Road dropdown box showing just the active road name.
+        DrawRoadPresetDropdown(ui, s, x, curY, w, 0.032f * u, maxDropH, u, creative);
 
         // ---- PLAN SUMMARY & BUILD/UNDO CARD ----
         DrawPlanSummaryCard(ui, s, x, listBottom + 0.010f * u, w, planCardH, u, creative);
     }
 
-    private void DrawMapPresetSelector(UiDraw ui, PlannerClientConfig s, float x, float y, float w, float h, float u, bool creative)
+    private void DrawRoadPresetDropdown(UiDraw ui, PlannerClientConfig s, float x, float y, float w, float boxH, float maxDropH, float u, bool creative)
     {
-        ui.DrawRect(UiLayer.Window, x, y, x + w, y + h, CardBg, 0.005f * u, 0);
-        Place(ui, x + 4, y + 4);
-        if (ui.BeginChild("map_preset_list", w - 8, h - 8, UiChildFlags.NavFlattened))
+        var currentName = string.IsNullOrWhiteSpace(s.ActivePreset) ? "Custom" : s.ActivePreset;
+
+        Place(ui, x, y);
+        var toggled = ui.Selectable("##road_preset_combo", _roadDropdownOpen, w, boxH);
+        var br = ui.LastItem;
+        if (toggled)
+            _roadDropdownOpen = !_roadDropdownOpen;
+
+        var bg = _roadDropdownOpen ? ButtonActive : br.Hovered || br.Focused ? new Color(62, 76, 108, 235) : CardBg;
+        var edge = _roadDropdownOpen || br.Hovered || br.Focused ? Gold : GoldSoft;
+        ui.DrawRect(UiLayer.Window, br.MinX, br.MinY, br.MaxX, br.MaxY, bg, 0.004f * u, 0);
+        ui.DrawRect(UiLayer.Window, br.MinX, br.MinY, br.MaxX, br.MaxY, edge, 0.004f * u, _roadDropdownOpen ? 1.5f : 1f);
+
+        var textSz = 0.0165f * u;
+        var (_, th) = ui.MeasureText(currentName, textSz);
+        ui.DrawText(UiLayer.Window, br.MinX + 0.011f * u, br.MinY + (boxH - th) / 2f, currentName, White, textSz, w - 0.038f * u);
+
+        var arrow = _roadDropdownOpen ? "^" : "v";
+        var (aw, ah) = ui.MeasureText(arrow, 0.015f * u);
+        ui.DrawText(UiLayer.Window, br.MaxX - aw - 0.011f * u, br.MinY + (boxH - ah) / 2f, arrow, Gold, 0.015f * u);
+
+        if (!_roadDropdownOpen) return;
+
+        // Build clean name-only list: saved custom presets + built-in presets.
+        var customPresets = new List<RoadPreset>(s.CustomPresets.Count);
+        for (var i = 0; i < s.CustomPresets.Count; i++)
+            if (RoadPreset.TryParse(s.CustomPresets[i], out var cp) && cp is not null)
+                customPresets.Add(cp);
+
+        var totalItems = customPresets.Count + RoadPreset.BuiltInSpecs.Length;
+        var rowH = 0.030f * u;
+        var dropY = y + boxH + 0.004f * u;
+        var dropH = Math.Min(maxDropH, totalItems * rowH + 10f);
+
+        ui.DrawRect(UiLayer.Window, x, dropY, x + w, dropY + dropH, PanelBg, 0.004f * u, 0);
+        ui.DrawRect(UiLayer.Window, x, dropY, x + w, dropY + dropH, Gold, 0.004f * u, 1.3f);
+
+        // Close dropdown if the user clicks anywhere outside the combo box and dropdown list.
+        var leftJustPressed = ui.ButtonHeld(UiMouseButton.Left) && !_leftButtonWasDown;
+        if (leftJustPressed && !toggled && ui.Pointer is { } ptr)
         {
-            var rowH = 0.040f * u;
-            var iconSize = 0.026f * u;
+            var inBox = ptr.X >= br.MinX && ptr.X <= br.MaxX && ptr.Y >= br.MinY && ptr.Y <= br.MaxY;
+            var inDrop = ptr.X >= x && ptr.X <= x + w && ptr.Y >= dropY && ptr.Y <= dropY + dropH;
+            if (!inBox && !inDrop)
+            {
+                _roadDropdownOpen = false;
+                return;
+            }
+        }
+
+        Place(ui, x + 4, dropY + 4);
+        if (ui.BeginChild("road_preset_drop", w - 8, dropH - 8, UiChildFlags.NavFlattened))
+        {
             var startX = ui.Cursor.X;
             float? nextRowY = null;
 
-            // 1. Saved custom presets first (most recently used city styles right at the top).
-            for (var i = 0; i < s.CustomPresets.Count; i++)
+            for (var i = 0; i < customPresets.Count; i++)
             {
-                if (!RoadPreset.TryParse(s.CustomPresets[i], out var cp) || cp is null) continue;
                 if (nextRowY is { } ny)
                     ui.SetCursor(startX, ny);
-
+                var cp = customPresets[i];
                 var selected = s.ActivePreset.Equals(cp.Name, StringComparison.OrdinalIgnoreCase);
-                var clicked = ui.Selectable($"##map_cp_{i}", selected, 0, rowH);
+                var clicked = ui.Selectable($"##dd_cp_{i}", selected, 0, rowH);
                 var r = ui.LastItem;
                 nextRowY = ui.Cursor.Y;
 
-                DrawPresetRowVisuals(ui, r, rowH, iconSize, u, selected, cp.Name,
-                    $"{new RoadProfile((byte)Math.Clamp(s.SelectedMaterial, 0, 255), cp.Boxes).ShortSummary()} · Custom",
-                    FindMaterialItemId(cp.Boxes[0].MaterialId));
-
+                DrawDropdownRow(ui, r, rowH, u, selected, cp.Name);
                 if (clicked)
+                {
                     ApplyCustomPreset(s, cp);
+                    _roadDropdownOpen = false;
+                }
             }
 
-            // 2. Built-in presets (with curated materials).
-            var specs = RoadPreset.BuiltInSpecs;
-            for (var i = 0; i < specs.Length; i++)
+            for (var i = 0; i < RoadPreset.BuiltInSpecs.Length; i++)
             {
                 if (nextRowY is { } ny)
                     ui.SetCursor(startX, ny);
-
-                var spec = specs[i];
+                var spec = RoadPreset.BuiltInSpecs[i];
                 var selected = s.ActivePreset.Equals(spec.Name, StringComparison.OrdinalIgnoreCase);
-                var clicked = ui.Selectable($"##map_bi_{i}", selected, 0, rowH);
+                var clicked = ui.Selectable($"##dd_bi_{i}", selected, 0, rowH);
                 var r = ui.LastItem;
                 nextRowY = ui.Cursor.Y;
 
-                var previewBoxes = RoadPreset.ResolveBuiltIn(
-                    spec, _materials, mat => creative || IsMaterialAllowed(mat), (byte)Math.Clamp(s.SelectedMaterial, 0, 255));
-                var iconItem = previewBoxes.Count > 0 ? FindMaterialItemId(previewBoxes[0].MaterialId) : 0u;
-                DrawPresetRowVisuals(ui, r, rowH, iconSize, u, selected, spec.Name, spec.Description, iconItem);
-
+                DrawDropdownRow(ui, r, rowH, u, selected, spec.Name);
                 if (clicked)
+                {
                     ApplyBuiltInPreset(s, spec, creative);
+                    _roadDropdownOpen = false;
+                }
             }
         }
         ui.EndChild();
     }
 
-    private static void DrawPresetRowVisuals(UiDraw ui, UiItem r, float rowH, float iconSize, float u,
-        bool selected, string title, string subtitle, uint iconItemId)
+    private static void DrawDropdownRow(UiDraw ui, UiItem r, float rowH, float u, bool selected, string label)
     {
         if (selected)
-        {
-            ui.DrawRect(UiLayer.Window, r.MinX, r.MinY, r.MaxX, r.MaxY, SelectedFill, 0.004f * u, 0);
-            ui.DrawRect(UiLayer.Window, r.MinX, r.MinY, r.MaxX, r.MaxY, Gold, 0.004f * u, 1.5f);
-        }
+            ui.DrawRect(UiLayer.Window, r.MinX, r.MinY, r.MaxX, r.MaxY, SelectedFill, 0.003f * u, 0);
         else if (r.Hovered || r.Focused)
-        {
-            ui.DrawRect(UiLayer.Window, r.MinX, r.MinY, r.MaxX, r.MaxY, new Color(255, 255, 255, 24), 0.004f * u, 0);
-        }
+            ui.DrawRect(UiLayer.Window, r.MinX, r.MinY, r.MaxX, r.MaxY, new Color(255, 255, 255, 24), 0.003f * u, 0);
 
-        if (iconItemId != 0 && Ui.ItemImage(new ItemId(iconItemId)) is { } icon)
-        {
-            var cur = ui.Cursor;
-            ui.SetCursor(r.MinX + 5 - cur.WindowX, r.MinY + (rowH - iconSize) / 2f - cur.WindowY + cur.ScrollY);
-            ui.ImageTrimmed(icon, iconSize, iconSize);
-        }
-
-        var tx = r.MinX + iconSize + 12;
-        var tw = r.Width - iconSize - 16;
-        ui.DrawText(UiLayer.Window, tx, r.MinY + 0.004f * u, title, selected ? Gold : White, 0.0155f * u, tw);
-        ui.DrawText(UiLayer.Window, tx, r.MinY + 0.021f * u, subtitle, Soft, 0.013f * u, tw);
+        var sz = 0.0155f * u;
+        var (_, th) = ui.MeasureText(label, sz);
+        ui.DrawText(UiLayer.Window, r.MinX + 0.009f * u, r.MinY + (rowH - th) / 2f, label, selected ? Gold : White, sz, r.Width - 0.018f * u);
     }
 
     private void DrawMaterialFilterRow(UiDraw ui, string idPrefix, float x, float y, float w, float h, float gap, float u)
