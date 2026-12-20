@@ -236,6 +236,12 @@ internal sealed partial class PlannerMode
                 if (!s.CurvedRoads) _pendingBend = null;
                 SaveConfigLater();
             }
+            if (ui.KeyPressed(UiKey.E, claim: true))
+            {
+                _tab = _tab == PlannerTab.Map ? PlannerTab.RoadDetails : PlannerTab.Map;
+                Interlocked.Exchange(ref _panKeys, 0);
+                CancelNodeDrag();
+            }
         }
 
         // Responsive unit based on 16:9 canvas height.
@@ -254,8 +260,13 @@ internal sealed partial class PlannerMode
         ui.DrawRect(UiLayer.Window, panelX, panelY, panelX + panelW, panelY + panelH, GoldSoft, 0.008f * u, 1.5f);
 
         var pad = 0.020f * u;
+        var headerH = 0.044f * u;
         var footerH = 0.042f * u;
-        var bodyTop = panelY + pad;
+        var creative = _state?.Creative == true;
+
+        DrawHeaderBar(ui, s, panelX + pad, panelY + pad * 0.75f, panelW - 2 * pad, headerH, u, creative);
+
+        var bodyTop = panelY + pad * 0.75f + headerH + 0.012f * u;
         var bodyBottom = panelY + panelH - footerH - 0.010f * u;
         var bodyH = bodyBottom - bodyTop;
 
@@ -264,37 +275,85 @@ internal sealed partial class PlannerMode
         var mapX = sideX + sideW + 0.016f * u;
         var mapW = panelX + panelW - pad - mapX;
 
-        DrawSidebar(ui, s, sideX, bodyTop, sideW, bodyH, u, gamepad);
-        DrawMapArea(ui, s, mapX, bodyTop, mapW, bodyH, u, gamepad, padPlace);
+        if (_tab == PlannerTab.RoadDetails)
+        {
+            DrawRoadDetailsTab(ui, s, sideX, sideW, mapX, mapW, bodyTop, bodyH, u, creative);
+        }
+        else
+        {
+            DrawSidebar(ui, s, sideX, bodyTop, sideW, bodyH, u, gamepad, creative);
+            DrawMapArea(ui, s, mapX, bodyTop, mapW, bodyH, u, gamepad, padPlace);
+        }
+
         DrawFooter(ui, panelX + pad, panelX + panelW - pad, panelY + panelH - footerH, u, gamepad);
     }
 
-    private void DrawSidebar(UiDraw ui, PlannerClientConfig s, float x, float y, float w, float h, float u, bool gamepad)
+    private void DrawHeaderBar(UiDraw ui, PlannerClientConfig s, float x, float y, float w, float h, float u, bool creative)
     {
         var right = x + w;
-        var curY = y;
-
-        if (gamepad && !_mapFocus)
-            ui.DrawRect(UiLayer.Window, x - 4, y - 4, right + 4, y + h + 4, Gold, 0.006f * u, 2f);
-
+        var profile = RoadProfile.FromConfig(s);
+        var titleSz = 0.032f * u;
+        float titleW;
         using (ui.Font(UiFont.GameBold))
-            ui.DrawText(UiLayer.Window, x, curY, "City Planner", White, 0.034f * u);
+        {
+            titleW = ui.MeasureText("City Planner", titleSz).Width;
+            ui.DrawText(UiLayer.Window, x, y + (h - titleSz) / 2f - 2f, "City Planner", White, titleSz);
+        }
 
-        var creative = _state?.Creative == true;
+        // Top mode tabs: [ Map ] | [ Road Details ]
+        var tabX = x + titleW + 0.024f * u;
+        var tabH = 0.031f * u;
+        var tabY = y + (h - tabH) / 2f;
+        var tabGap = 0.008f * u;
+        var mapTabW = 0.095f * u;
+        var detailsLabel = profile.HasDetails ? $"Road Details ({profile.TotalWidthMetres:0.#}m)" : "Road Details";
+        var detailsTabW = Math.Max(0.145f * u, ui.MeasureText(detailsLabel, 0.0165f * u).Width + 0.028f * u);
+
+        if (DrawButton(ui, "nav_tab_map", "Map", tabX, tabY, mapTabW, tabH, u, _tab == PlannerTab.Map))
+        {
+            _tab = PlannerTab.Map;
+            Interlocked.Exchange(ref _panKeys, 0);
+        }
+        if (DrawButton(ui, "nav_tab_details", detailsLabel, tabX + mapTabW + tabGap, tabY, detailsTabW, tabH, u, _tab == PlannerTab.RoadDetails))
+        {
+            _tab = PlannerTab.RoadDetails;
+            Interlocked.Exchange(ref _panKeys, 0);
+            CancelNodeDrag();
+        }
+
+        // Right-aligned Creative/Survival badge + Base subtitle.
         var modeText = creative ? "CREATIVE" : "SURVIVAL";
-        var modeW = ui.MeasureText(modeText, 0.0155f * u).Width;
-        ui.DrawText(UiLayer.Window, right - modeW, curY + 0.010f * u, modeText, creative ? CreativeGreen : Gold, 0.0155f * u);
-        curY += 0.040f * u;
+        var modeSz = 0.016f * u;
+        var (modeW, modeH) = ui.MeasureText(modeText, modeSz);
+        var modeX = right - modeW;
+        ui.DrawText(UiLayer.Window, modeX, y + (h - modeH) / 2f, modeText, creative ? CreativeGreen : Gold, modeSz);
 
         var map = _map;
         var subtitle = map is not null
             ? $"{map.Snapshot.BaseName} · {map.Width * 0.5f:0.#} × {map.Depth * 0.5f:0.#} m · Elev {map.MinElevMetres:0.#}–{map.MaxElevMetres:0.#} m"
             : _scanStatus ?? "No base scanned yet.";
-        ui.DrawText(UiLayer.Window, x, curY, subtitle, Soft, 0.016f * u, w);
-        curY += 0.030f * u;
+        var subSz = 0.0155f * u;
+        var (subW, subH) = ui.MeasureText(subtitle, subSz);
+        var subAvailLeft = tabX + mapTabW + tabGap + detailsTabW + 0.018f * u;
+        var subMaxW = modeX - 0.018f * u - subAvailLeft;
+        if (subMaxW > 80f)
+        {
+            var subDrawX = Math.Max(subAvailLeft, modeX - 0.018f * u - subW);
+            ui.DrawText(UiLayer.Window, subDrawX, y + (h - subH) / 2f, subtitle, Soft, subSz, subMaxW);
+        }
 
-        ui.DrawRect(UiLayer.Window, x, curY, right, curY + 1.5f, GoldSoft, 0, 0);
-        curY += 0.010f * u;
+        ui.DrawRect(UiLayer.Window, x, y + h + 0.004f * u, right, y + h + 0.0055f * u, GoldSoft, 0, 0);
+    }
+
+    private void DrawSidebar(UiDraw ui, PlannerClientConfig s, float x, float y, float w, float h, float u, bool gamepad, bool creative)
+    {
+        var right = x + w;
+        var curY = y;
+        var map = _map;
+        var profile = RoadProfile.FromConfig(s);
+
+        if (gamepad && !_mapFocus)
+            ui.DrawRect(UiLayer.Window, x - 4, y - 4, right + 4, y + h + 4, Gold, 0.006f * u, 2f);
 
         // ---- MAP VIEW CONTROLS ----
         ui.DrawText(UiLayer.Window, x, curY, "MAP VIEW", Gold, 0.015f * u);
@@ -366,7 +425,20 @@ internal sealed partial class PlannerMode
 
         // ---- ROAD SETTINGS ----
         ui.DrawText(UiLayer.Window, x, curY, "ROAD SETTINGS", Gold, 0.015f * u);
-        curY += 0.021f * u;
+        var detBtnW = 0.115f * u;
+        if (DrawButton(ui, "open_road_details", profile.HasDetails ? "Details (ON)" : "Road Details", right - detBtnW, curY - 0.004f * u, detBtnW, 0.024f * u, u, profile.HasDetails))
+        {
+            _tab = PlannerTab.RoadDetails;
+            Interlocked.Exchange(ref _panKeys, 0);
+            CancelNodeDrag();
+        }
+        curY += 0.024f * u;
+
+        if (profile.HasDetails)
+        {
+            ui.DrawText(UiLayer.Window, x, curY, profile.ShortSummary(), AccentBlue, 0.0145f * u, w);
+            curY += 0.019f * u;
+        }
 
         // Width slider
         var widthVal = Math.Clamp(s.RoadWidthMetres, 1, 8);
@@ -406,8 +478,9 @@ internal sealed partial class PlannerMode
         }
         curY += btnH + 0.007f * u;
 
-        // Grade mode: Graded Slope vs. Hug Terrain
-        if (DrawIconButton(ui, "grade_smooth", _icons.GradedSlope, "Graded Slope", x, curY, halfW, btnH, u, !s.HugTerrain))
+        // Grade mode: Graded Slope vs. Hug Terrain (detailed roads always use Graded Slope).
+        var effectiveHug = s.HugTerrain && !profile.HasDetails;
+        if (DrawIconButton(ui, "grade_smooth", _icons.GradedSlope, "Graded Slope", x, curY, halfW, btnH, u, !effectiveHug))
         {
             if (s.HugTerrain)
             {
@@ -416,7 +489,7 @@ internal sealed partial class PlannerMode
                 OnPlanEdited(immediatePreview: true);
             }
         }
-        if (DrawIconButton(ui, "grade_hug", _icons.HugTerrain, "Hug Terrain", x + halfW + gap, curY, halfW, btnH, u, s.HugTerrain))
+        if (DrawIconButton(ui, "grade_hug", _icons.HugTerrain, "Hug Terrain", x + halfW + gap, curY, halfW, btnH, u, effectiveHug, enabled: !profile.HasDetails))
         {
             if (!s.HugTerrain)
             {
@@ -425,6 +498,8 @@ internal sealed partial class PlannerMode
                 OnPlanEdited(immediatePreview: true);
             }
         }
+        if (profile.HasDetails)
+            ui.Tooltip("Detailed roads (curbs, sidewalks, trim) always use Graded Slope.");
         curY += btnH + 0.008f * u;
 
         // Material filter tabs: Roads | Blocks | All
@@ -460,18 +535,33 @@ internal sealed partial class PlannerMode
         curY += searchH + 0.007f * u;
 
         // Reserve bottom space for the Plan Summary & Build/Undo card.
-        var planCardH = 0.228f * u;
+        var planCardH = 0.236f * u;
         var listBottom = y + h - planCardH - 0.010f * u;
         var listH = Math.Max(0.10f * u, listBottom - curY);
 
-        ui.DrawRect(UiLayer.Window, x, curY, right, curY + listH, CardBg, 0.005f * u, 0);
-        Place(ui, x + 4, curY + 4);
-        if (ui.BeginChild("mat_list", w - 8, listH - 8, UiChildFlags.NavFlattened))
+        DrawMaterialListBox(ui, "mat_list", x, curY, w, listH, u, creative, (byte)Math.Clamp(s.SelectedMaterial, 0, 255), picked =>
+        {
+            s.SelectedMaterial = picked.MaterialId;
+            SaveConfigLater();
+            if (HasAnySegments()) SchedulePreview(immediate: true);
+            var label = Items.DisplayName(new ItemId(picked.ItemId)) ?? $"Material {picked.MaterialId}";
+            log.Info($"selected road material: {picked.MaterialId} ({label})");
+        });
+
+        // ---- PLAN SUMMARY & BUILD/UNDO CARD ----
+        DrawPlanSummaryCard(ui, s, x, listBottom + 0.010f * u, w, planCardH, u, creative);
+    }
+
+    private void DrawMaterialListBox(UiDraw ui, string childId, float x, float y, float w, float h, float u, bool creative, byte selectedMaterial, Action<RoadMaterial> onSelect)
+    {
+        ui.DrawRect(UiLayer.Window, x, y, x + w, y + h, CardBg, 0.005f * u, 0);
+        Place(ui, x + 4, y + 4);
+        if (ui.BeginChild(childId, w - 8, h - 8, UiChildFlags.NavFlattened))
         {
             var all = _materials;
             if (all is null || all.Count == 0)
             {
-                ui.DrawText(UiLayer.Window, x + 12, curY + 12, "Loading road materials...", Soft, 0.017f * u);
+                ui.DrawText(UiLayer.Window, x + 12, y + 12, "Loading road materials...", Soft, 0.017f * u);
             }
             else
             {
@@ -495,8 +585,8 @@ internal sealed partial class PlannerMode
                     if (nextRowY is { } ny)
                         ui.SetCursor(startX, ny);
 
-                    var selected = s.SelectedMaterial == m.MaterialId;
-                    var clicked = ui.Selectable($"##mat_{m.MaterialId}", selected, 0, rowH);
+                    var selected = selectedMaterial == m.MaterialId;
+                    var clicked = ui.Selectable($"##{childId}_{m.MaterialId}", selected, 0, rowH);
                     var itemRect = ui.LastItem;
                     nextRowY = ui.Cursor.Y;
 
@@ -523,26 +613,18 @@ internal sealed partial class PlannerMode
                         label, selected ? White : Soft, 0.017f * u, itemRect.Width - iconSize - 14);
 
                     if (clicked)
-                    {
-                        s.SelectedMaterial = m.MaterialId;
-                        SaveConfigLater();
-                        if (HasAnySegments()) SchedulePreview(immediate: true);
-                        log.Info($"selected road material: {m.MaterialId} ({label})");
-                    }
+                        onSelect(m);
                 }
                 if (shownCount == 0)
                 {
                     var emptyMsg = query.Length > 0
                         ? $"No materials match \"{query}\"."
                         : "No unlocked recipes in this tab yet. Switch to Creative to see all blocks.";
-                    ui.DrawText(UiLayer.Window, x + 12, curY + 12, emptyMsg, Soft, 0.016f * u, w - 24);
+                    ui.DrawText(UiLayer.Window, x + 12, y + 12, emptyMsg, Soft, 0.016f * u, w - 24);
                 }
             }
         }
         ui.EndChild();
-
-        // ---- PLAN SUMMARY & BUILD/UNDO CARD ----
-        DrawPlanSummaryCard(ui, s, x, listBottom + 0.010f * u, w, planCardH, u, creative);
     }
 
     private void DrawPlanSummaryCard(UiDraw ui, PlannerClientConfig s, float x, float y, float w, float h, float u, bool creative)
@@ -604,39 +686,78 @@ internal sealed partial class PlannerMode
             ui.DrawText(UiLayer.Window, ix, curY, statsLine, slopeColor, 0.0155f * u, iw);
             curY += 0.020f * u;
 
-            var matName = preview.ItemId != 0
-                ? Items.DisplayName(new ItemId(preview.ItemId)) ?? $"Material {preview.MaterialId}"
-                : $"Material {preview.MaterialId}";
-
             if (creative || preview.Creative)
             {
-                ui.DrawText(UiLayer.Window, ix, curY, $"Cost: FREE (Creative) · {matName}", CreativeGreen, textSz, iw);
+                var matCount = preview.Materials.Count;
+                var freeText = matCount == 1 && preview.Materials[0].ItemId != 0
+                    ? $"Cost: FREE (Creative) · {Items.DisplayName(new ItemId(preview.Materials[0].ItemId)) ?? $"Mat {preview.Materials[0].MaterialId}"}"
+                    : $"Cost: FREE (Creative) · {Math.Max(1, matCount)} material{(matCount == 1 ? "" : "s")}";
+                ui.DrawText(UiLayer.Window, ix, curY, freeText, CreativeGreen, textSz, iw);
                 curY += 0.020f * u;
             }
-            else
+            else if (preview.Materials.Count == 1)
             {
-                var have = preview.ItemsInBag + preview.ItemsInBaseChests + preview.ItemsInOtherBases;
-                var enough = have >= preview.ItemsNeeded;
-                var costText = enough
-                    ? $"Need {preview.ItemsNeeded} {matName} (Have {have})"
-                    : $"Need {preview.ItemsNeeded} {matName} (Short {preview.ItemsNeeded - have})";
-                var costColor = enough ? CreativeGreen : preview.CanCraftMissing ? WarnAmber : ErrorCoral;
+                var m0 = preview.Materials[0];
+                var matName = m0.ItemId != 0
+                    ? Items.DisplayName(new ItemId(m0.ItemId)) ?? $"Material {m0.MaterialId}"
+                    : $"Material {m0.MaterialId}";
+                var costText = m0.Enough
+                    ? $"Need {m0.ItemsNeeded} {matName} (Have {m0.Have})"
+                    : $"Need {m0.ItemsNeeded} {matName} (Short {m0.ItemsNeeded - m0.Have})";
+                var costColor = m0.Enough ? CreativeGreen : m0.CanCraftMissing ? WarnAmber : ErrorCoral;
                 ui.DrawText(UiLayer.Window, ix, curY, costText, costColor, textSz, iw);
                 curY += 0.019f * u;
 
-                if (!enough && preview.CraftSummary.Length > 0)
+                if (!m0.Enough && m0.CraftSummary.Length > 0)
                 {
-                    ui.DrawText(UiLayer.Window, ix, curY, preview.CraftSummary,
-                        preview.CanCraftMissing ? AccentBlue : ErrorCoral, 0.0145f * u, iw);
+                    ui.DrawText(UiLayer.Window, ix, curY, m0.CraftSummary,
+                        m0.CanCraftMissing ? AccentBlue : ErrorCoral, 0.0145f * u, iw);
                     curY += 0.020f * u;
                 }
                 else
                 {
-                    var stockLine = preview.ItemsInOtherBases > 0
-                        ? $"Stock: Bag {preview.ItemsInBag} · Base {preview.ItemsInBaseChests} · Other {preview.ItemsInOtherBases}"
-                        : $"Stock: Bag {preview.ItemsInBag} · Base Magic Chests {preview.ItemsInBaseChests}";
+                    var stockLine = m0.ItemsInOtherBases > 0
+                        ? $"Stock: Bag {m0.ItemsInBag} · Base {m0.ItemsInBaseChests} · Other {m0.ItemsInOtherBases}"
+                        : $"Stock: Bag {m0.ItemsInBag} · Base Magic Chests {m0.ItemsInBaseChests}";
                     ui.DrawText(UiLayer.Window, ix, curY, stockLine, Soft, 0.0145f * u, iw);
                     curY += 0.018f * u;
+                }
+            }
+            else if (preview.Materials.Count > 1)
+            {
+                var maxRows = Math.Min(preview.Materials.Count, 3);
+                string? firstShortCraft = null;
+                var firstShortCanCraft = false;
+                for (var mi = 0; mi < maxRows; mi++)
+                {
+                    var m = preview.Materials[mi];
+                    var name = m.ItemId != 0
+                        ? Items.DisplayName(new ItemId(m.ItemId)) ?? $"Mat {m.MaterialId}"
+                        : $"Mat {m.MaterialId}";
+                    var line = m.Enough
+                        ? $"{name}: {m.ItemsNeeded} (Have {m.Have})"
+                        : m.CanCraftMissing
+                            ? $"{name}: {m.ItemsNeeded} (Craft +{m.CraftOutputCount})"
+                            : $"{name}: {m.ItemsNeeded} (Short {m.ItemsNeeded - m.Have})";
+                    var col = m.Enough ? CreativeGreen : m.CanCraftMissing ? WarnAmber : ErrorCoral;
+                    ui.DrawText(UiLayer.Window, ix, curY, line, col, 0.014f * u, iw);
+                    curY += 0.0165f * u;
+                    if (!m.Enough && firstShortCraft is null && m.CraftSummary.Length > 0)
+                    {
+                        firstShortCraft = m.CraftSummary;
+                        firstShortCanCraft = m.CanCraftMissing;
+                    }
+                }
+                if (preview.Materials.Count > 3)
+                {
+                    ui.DrawText(UiLayer.Window, ix, curY, $"+ {preview.Materials.Count - 3} more material(s)", Soft, 0.0135f * u, iw);
+                    curY += 0.0155f * u;
+                }
+                else if (firstShortCraft is not null)
+                {
+                    ui.DrawText(UiLayer.Window, ix, curY, firstShortCraft,
+                        firstShortCanCraft ? AccentBlue : ErrorCoral, 0.0135f * u, iw);
+                    curY += 0.016f * u;
                 }
             }
 
@@ -1033,7 +1154,7 @@ internal sealed partial class PlannerMode
         var stats = RoadGeometry.MeasureSegment(a, control, b, map.SampleWorldSurfaceCellY);
         var segColor = stats.SlopePercent > 30f ? ErrorCoral : stats.SlopePercent > 15f ? WarnAmber : AccentBlue;
         var pxPerCell = drawW / ((u1 - u0) * map.Width);
-        var halfRoadPx = Math.Clamp(s.RoadWidthMetres, 1, 8) * pxPerCell;
+        var halfRoadPx = RoadProfile.FromConfig(s).MaxOuterCells * pxPerCell;
         var edgeCol = new Color(segColor.R, segColor.G, segColor.B, 145);
 
         if (control is { } c)
@@ -1419,6 +1540,34 @@ internal sealed partial class PlannerMode
                 curX += lw + itemGap;
             }
         }
+        else if (_tab == PlannerTab.RoadDetails)
+        {
+            (UiImage? MouseIcon, string? KeyCap, string Label)[] hints =
+            [
+                (_icons.MouseLeft, null, "Select Cutaway Layer / Pick Material"),
+                (null, "E", "Back to Map"),
+                (null, "TAB", "Close"),
+            ];
+
+            var capH = 0.024f * u;
+            var mouseH = 0.025f * u;
+            var mouseW = mouseH * (32f / 40f);
+            foreach (var (mouseIcon, keyCap, label) in hints)
+            {
+                var (lw, lh) = ui.MeasureText(label, textSize);
+                var badgeW = mouseIcon is not null ? mouseW : MeasureKeycapWidth(ui, keyCap!, capH, u);
+                if (curX + badgeW + badgeGap + lw > right - 0.006f * u) break;
+
+                if (mouseIcon is not null)
+                    PlannerIcons.Draw(ui, mouseIcon, curX, midY - mouseH / 2f, mouseW, mouseH, KeycapFill);
+                else
+                    DrawKeycap(ui, keyCap!, curX, midY, badgeW, capH, u);
+
+                curX += badgeW + badgeGap;
+                ui.DrawText(UiLayer.Window, curX, midY - lh / 2f, label, FooterText, textSize);
+                curX += lw + itemGap;
+            }
+        }
         else
         {
             (UiImage? MouseIcon, string? KeyCap, string Label)[] hints =
@@ -1427,10 +1576,11 @@ internal sealed partial class PlannerMode
                 (_icons.MouseRight, null, "Finish / Pan"),
                 (_icons.MouseWheel, null, "Zoom"),
                 (null, "WASD", "Pan"),
-                (null, "V", "Straight / Curve"),
+                (null, "E", "Details"),
+                (null, "V", "Curve"),
                 (null, "G", "Grid"),
                 (null, "Z", "Undo Pt"),
-                (null, "U", "Undo Build"),
+                (null, "U", "Undo"),
                 (null, "C", "Clear"),
                 (null, "TAB", "Close"),
             ];

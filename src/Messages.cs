@@ -194,13 +194,64 @@ internal static class RoadWire
         }
         return chains;
     }
+
+    public static void WriteProfile(NetWriter w, RoadProfile p) =>
+        w.Int32(p.ClampedRoadWidth)
+         .Byte(p.RoadMaterial)
+         .Byte((byte)p.CurbStyle)
+         .Byte((byte)p.ClampedCurbCells)
+         .Byte((byte)p.CurbSides)
+         .Byte(p.CurbMaterial)
+         .Bool(p.SidewalkEnabled)
+         .Byte((byte)p.ClampedSidewalkCells)
+         .Byte((byte)p.SidewalkSides)
+         .Byte(p.SidewalkMaterial)
+         .Byte((byte)p.MedianStyle)
+         .Byte((byte)p.ClampedMedianCells)
+         .Byte(p.MedianMaterial)
+         .Byte(p.FoundationMaterial)
+         .Bool(p.DropoffParapet);
+
+    public static RoadProfile ReadProfile(ref NetReader r) =>
+        new(
+            Math.Clamp(r.Int32(), 1, 8),
+            r.Byte(),
+            (CurbStyle)Math.Clamp((int)r.Byte(), 0, 2),
+            Math.Clamp((int)r.Byte(), 1, 2),
+            (RoadSides)Math.Clamp((int)r.Byte(), 0, 2),
+            r.Byte(),
+            r.Bool(),
+            Math.Clamp((int)r.Byte(), 1, 8),
+            (RoadSides)Math.Clamp((int)r.Byte(), 0, 2),
+            r.Byte(),
+            (MedianStyle)Math.Clamp((int)r.Byte(), 0, 2),
+            Math.Clamp((int)r.Byte(), 1, 2),
+            r.Byte(),
+            r.Byte(),
+            r.Bool());
+}
+
+/// <summary>Per-material stock & crafting breakdown for a multi-material road preview.</summary>
+public readonly record struct MaterialCostLine(
+    byte MaterialId,
+    uint ItemId,
+    int ItemsNeeded,
+    int ItemsInBag,
+    int ItemsInBaseChests,
+    int ItemsInOtherBases,
+    bool CanCraftMissing,
+    int CraftOutputCount,
+    string CraftSummary)
+{
+    public int Have => ItemsInBag + ItemsInBaseChests + ItemsInOtherBases;
+    public bool Enough => Have >= ItemsNeeded;
+    public bool Affordable => Enough || CanCraftMissing;
 }
 
 /// <summary>Player to server: compute exact voxel changes, building conflicts and material costs for a planned road.</summary>
 public sealed record RoadPreviewRequest(
     uint Seq,
-    byte MaterialId,
-    int WidthMetres,
+    RoadProfile Profile,
     bool HugTerrain,
     List<RoadChain> Chains) : INetMessage<RoadPreviewRequest>
 {
@@ -209,100 +260,120 @@ public sealed record RoadPreviewRequest(
 
     public void Encode(NetWriter w)
     {
-        w.UInt32(Seq).Byte(MaterialId).Int32(WidthMetres).Bool(HugTerrain);
+        w.UInt32(Seq);
+        RoadWire.WriteProfile(w, Profile);
+        w.Bool(HugTerrain);
         RoadWire.WriteChains(w, Chains);
     }
 
     public static RoadPreviewRequest Decode(ref NetReader r) =>
-        new(r.UInt32(), r.Byte(), Math.Clamp(r.Int32(), 1, 8), r.Bool(), RoadWire.ReadChains(ref r));
+        new(r.UInt32(), RoadWire.ReadProfile(ref r), r.Bool(), RoadWire.ReadChains(ref r));
 }
 
-/// <summary>Server to player: exact voxel, material cost, and on-the-spot crafting preview for the current road plan.</summary>
+/// <summary>Server to player: exact voxel, per-material cost, and on-the-spot crafting preview for the current road plan.</summary>
 public sealed record RoadPreviewResult(
     uint Seq,
     bool Ok,
     string Message,
     bool Creative,
-    byte MaterialId,
-    uint ItemId,
     int FootprintColumns,
     int CellsToPlace,
     int CellsToCarve,
     int BuildingConflicts,
     int OutsideBaseColumns,
-    int ItemsNeeded,
-    int ItemsInBag,
-    int ItemsInBaseChests,
-    int ItemsInOtherBases,
     float TotalLengthMetres,
     float MaxSlopePercent,
-    bool CanCraftMissing,
-    int CraftOutputCount,
-    string CraftSummary) : INetMessage<RoadPreviewResult>
+    bool AllAffordable,
+    bool AnyNeedsCraft,
+    List<MaterialCostLine> Materials) : INetMessage<RoadPreviewResult>
 {
-    public void Encode(NetWriter w) =>
+    private const int MaxCostLines = 16;
+
+    public void Encode(NetWriter w)
+    {
         w.UInt32(Seq)
          .Bool(Ok)
          .String(Message)
          .Bool(Creative)
-         .Byte(MaterialId)
-         .UInt32(ItemId)
          .Int32(FootprintColumns)
          .Int32(CellsToPlace)
          .Int32(CellsToCarve)
          .Int32(BuildingConflicts)
          .Int32(OutsideBaseColumns)
-         .Int32(ItemsNeeded)
-         .Int32(ItemsInBag)
-         .Int32(ItemsInBaseChests)
-         .Int32(ItemsInOtherBases)
          .Single(TotalLengthMetres)
          .Single(MaxSlopePercent)
-         .Bool(CanCraftMissing)
-         .Int32(CraftOutputCount)
-         .String(CraftSummary);
+         .Bool(AllAffordable)
+         .Bool(AnyNeedsCraft);
 
-    public static RoadPreviewResult Decode(ref NetReader r) =>
-        new(
-            r.UInt32(),
-            r.Bool(),
-            r.String(300),
-            r.Bool(),
-            r.Byte(),
-            r.UInt32(),
-            r.Int32(),
-            r.Int32(),
-            r.Int32(),
-            r.Int32(),
-            r.Int32(),
-            r.Int32(),
-            r.Int32(),
-            r.Int32(),
-            r.Int32(),
-            r.Single(),
-            r.Single(),
-            r.Bool(),
-            r.Int32(),
-            r.String(300));
+        var count = Math.Min(Materials.Count, MaxCostLines);
+        w.UInt16((ushort)count);
+        for (var i = 0; i < count; i++)
+        {
+            var m = Materials[i];
+            w.Byte(m.MaterialId)
+             .UInt32(m.ItemId)
+             .Int32(m.ItemsNeeded)
+             .Int32(m.ItemsInBag)
+             .Int32(m.ItemsInBaseChests)
+             .Int32(m.ItemsInOtherBases)
+             .Bool(m.CanCraftMissing)
+             .Int32(m.CraftOutputCount)
+             .String(m.CraftSummary);
+        }
+    }
+
+    public static RoadPreviewResult Decode(ref NetReader r)
+    {
+        var seq = r.UInt32();
+        var ok = r.Bool();
+        var msg = r.String(300);
+        var creative = r.Bool();
+        var fp = r.Int32();
+        var place = r.Int32();
+        var carve = r.Int32();
+        var bldg = r.Int32();
+        var outside = r.Int32();
+        var len = r.Single();
+        var slope = r.Single();
+        var afford = r.Bool();
+        var craft = r.Bool();
+        var count = Math.Min((int)r.UInt16(), MaxCostLines);
+        var mats = new List<MaterialCostLine>(count);
+        for (var i = 0; i < count; i++)
+        {
+            mats.Add(new MaterialCostLine(
+                r.Byte(),
+                r.UInt32(),
+                r.Int32(),
+                r.Int32(),
+                r.Int32(),
+                r.Int32(),
+                r.Bool(),
+                r.Int32(),
+                r.String(300)));
+        }
+        return new RoadPreviewResult(seq, ok, msg, creative, fp, place, carve, bldg, outside, len, slope, afford, craft, mats);
+    }
 }
 
 /// <summary>Player to server: build the planned road inside the current Flame Altar base.</summary>
 public sealed record RoadBuildRequest(
     uint Seq,
-    byte MaterialId,
-    int WidthMetres,
+    RoadProfile Profile,
     bool HugTerrain,
     bool GiveBackToChests,
     List<RoadChain> Chains) : INetMessage<RoadBuildRequest>
 {
     public void Encode(NetWriter w)
     {
-        w.UInt32(Seq).Byte(MaterialId).Int32(WidthMetres).Bool(HugTerrain).Bool(GiveBackToChests);
+        w.UInt32(Seq);
+        RoadWire.WriteProfile(w, Profile);
+        w.Bool(HugTerrain).Bool(GiveBackToChests);
         RoadWire.WriteChains(w, Chains);
     }
 
     public static RoadBuildRequest Decode(ref NetReader r) =>
-        new(r.UInt32(), r.Byte(), Math.Clamp(r.Int32(), 1, 8), r.Bool(), r.Bool(), RoadWire.ReadChains(ref r));
+        new(r.UInt32(), RoadWire.ReadProfile(ref r), r.Bool(), r.Bool(), RoadWire.ReadChains(ref r));
 }
 
 /// <summary>Server to player: outcome of a road build.</summary>

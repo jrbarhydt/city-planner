@@ -200,7 +200,7 @@ internal static class TopoRenderer
     }
 
     /// <summary>Composites the optional planned-road footprint onto a copy of <paramref name="basePixels"/> and encodes PNG.</summary>
-    public static byte[] EncodeWithOverlay(DecodedMap map, byte[] basePixels, IReadOnlyDictionary<(int X, int Z), float>? roadColumns, Logger log, bool logTiming = false)
+    public static byte[] EncodeWithOverlay(DecodedMap map, byte[] basePixels, IReadOnlyDictionary<(int X, int Z), RoadCell>? roadColumns, Logger log, bool logTiming = false)
     {
         var sw = logTiming ? Stopwatch.StartNew() : null;
         var w = map.Width;
@@ -222,7 +222,7 @@ internal static class TopoRenderer
             var bMinZ = map.Snapshot.BaseMinCellZ;
             var bMaxZ = map.Snapshot.BaseMaxCellZ;
 
-            foreach (var (cx, cz) in roadColumns.Keys)
+            foreach (var ((cx, cz), cell) in roadColumns)
             {
                 var wx = cx - ox;
                 var wz = cz - oz;
@@ -257,15 +257,17 @@ internal static class TopoRenderer
                     tr = 112; tg = 214; tb = 244;
                     mix = isEdge ? 0.88f : 0.58f;
                 }
-                else if (isEdge)
-                {
-                    tr = 255; tg = 242; tb = 188;
-                    mix = 0.88f;
-                }
                 else
                 {
-                    tr = 232; tg = 196; tb = 104;
-                    mix = 0.62f;
+                    (tr, tg, tb, mix) = cell.Zone switch
+                    {
+                        RoadZone.Curb => ((byte)246, (byte)242, (byte)230, isEdge ? 0.90f : 0.78f),
+                        RoadZone.Sidewalk => ((byte)176, (byte)204, (byte)236, isEdge ? 0.86f : 0.64f),
+                        RoadZone.Median => ((byte)154, (byte)222, (byte)138, 0.78f),
+                        _ => isEdge
+                            ? ((byte)255, (byte)242, (byte)188, 0.88f)
+                            : ((byte)232, (byte)196, (byte)104, 0.62f),
+                    };
                 }
 
                 pixels[pOff] = Blend(pixels[pOff], tr, mix);

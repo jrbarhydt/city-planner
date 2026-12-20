@@ -168,16 +168,29 @@ internal sealed partial class PlannerMode(
         var all = _materials;
         if (all is null || all.Count == 0) return;
         var s = config.Value;
-        if (s.SelectedMaterial != 0 && IsMaterialAllowed((byte)s.SelectedMaterial))
-            return;
+        var changed = false;
 
-        foreach (var m in all)
+        if (s.SelectedMaterial == 0 || !IsMaterialAllowed((byte)s.SelectedMaterial))
         {
-            if (!IsMaterialAllowed(m.MaterialId)) continue;
-            s.SelectedMaterial = m.MaterialId;
+            foreach (var m in all)
+            {
+                if (!IsMaterialAllowed(m.MaterialId)) continue;
+                s.SelectedMaterial = m.MaterialId;
+                changed = true;
+                break;
+            }
+        }
+
+        // In Survival mode, reset any secondary slot material that isn't learned back to 0 (Match Road).
+        if (s.CurbMaterial != 0 && !IsMaterialAllowed((byte)s.CurbMaterial)) { s.CurbMaterial = 0; changed = true; }
+        if (s.SidewalkMaterial != 0 && !IsMaterialAllowed((byte)s.SidewalkMaterial)) { s.SidewalkMaterial = 0; changed = true; }
+        if (s.MedianMaterial != 0 && !IsMaterialAllowed((byte)s.MedianMaterial)) { s.MedianMaterial = 0; changed = true; }
+        if (s.FoundationMaterial != 0 && !IsMaterialAllowed((byte)s.FoundationMaterial)) { s.FoundationMaterial = 0; changed = true; }
+
+        if (changed)
+        {
             _configDirty = true;
             if (HasAnySegments()) SchedulePreview(immediate: true);
-            return;
         }
     }
 
@@ -359,16 +372,14 @@ internal sealed partial class PlannerMode(
         if (_preview is not { Ok: true } p) return false;
         if (p.CellsToPlace == 0 && p.CellsToCarve == 0) return false;
         if (p.Creative || _state?.Creative == true) return true;
-        var have = p.ItemsInBag + p.ItemsInBaseChests + p.ItemsInOtherBases;
-        return have >= p.ItemsNeeded || p.CanCraftMissing;
+        return p.AllAffordable;
     }
 
     private bool WillCraftOnBuild()
     {
         if (_preview is not { Ok: true } p) return false;
         if (p.Creative || _state?.Creative == true) return false;
-        var have = p.ItemsInBag + p.ItemsInBaseChests + p.ItemsInOtherBases;
-        return have < p.ItemsNeeded && p.CanCraftMissing;
+        return p.AllAffordable && p.AnyNeedsCraft;
     }
 
     private void TriggerBuildRoad()
@@ -383,11 +394,11 @@ internal sealed partial class PlannerMode(
         var seq = (uint)Interlocked.Increment(ref _buildSeq);
         _building = true;
         SetFeedback("Building road...", isError: false);
+        var profile = RoadProfile.FromConfig(s);
         var req = new RoadBuildRequest(
             seq,
-            (byte)Math.Clamp(s.SelectedMaterial, 0, 255),
-            Math.Clamp(s.RoadWidthMetres, 1, 8),
-            s.HugTerrain,
+            profile,
+            s.HugTerrain && !profile.HasDetails,
             s.GiveBackToChests,
             copy);
         Client.Post(() => requestBuild(req));
@@ -526,7 +537,8 @@ internal sealed partial class PlannerMode(
         if (_map is { } map)
         {
             var s = config.Value;
-            _footprint = RoadGeometry.Rasterize(_chains, Math.Clamp(s.RoadWidthMetres, 1, 8), s.HugTerrain, map.SampleWorldSurfaceCellY);
+            var profile = RoadProfile.FromConfig(s);
+            _footprint = RoadGeometry.Rasterize(_chains, profile, s.HugTerrain, map.SampleWorldSurfaceCellY);
             if (recompositePng && _basePixels is { } basePx)
                 _pendingPng = TopoRenderer.EncodeWithOverlay(map, basePx, _footprint.Columns, log, logTiming: false);
         }
@@ -547,7 +559,8 @@ internal sealed partial class PlannerMode(
     private void RecomputeFootprintAndComposite(DecodedMap map, bool logTiming)
     {
         var s = config.Value;
-        _footprint = RoadGeometry.Rasterize(_chains, Math.Clamp(s.RoadWidthMetres, 1, 8), s.HugTerrain, map.SampleWorldSurfaceCellY);
+        var profile = RoadProfile.FromConfig(s);
+        _footprint = RoadGeometry.Rasterize(_chains, profile, s.HugTerrain, map.SampleWorldSurfaceCellY);
         if (_basePixels is { } basePx)
             _pendingPng = TopoRenderer.EncodeWithOverlay(map, basePx, _footprint.Columns, log, logTiming);
     }
@@ -591,7 +604,8 @@ internal sealed partial class PlannerMode(
             return;
         }
 
-        var req = new RoadPreviewRequest(seq, (byte)Math.Clamp(s.SelectedMaterial, 0, 255), Math.Clamp(s.RoadWidthMetres, 1, 8), s.HugTerrain, copy);
+        var profile = RoadProfile.FromConfig(s);
+        var req = new RoadPreviewRequest(seq, profile, s.HugTerrain && !profile.HasDetails, copy);
         Client.Post(() => requestPreview(req));
     }
 

@@ -29,9 +29,16 @@ public sealed class RoadChain
     public RoadChain Clone() => new([.. Points], [.. Controls]);
 }
 
+/// <summary>One rasterized horizontal column belonging to a planned road cross-section.</summary>
+public readonly record struct RoadCell(
+    float SurfaceY,
+    RoadZone Zone,
+    sbyte ElevDelta,
+    bool OuterEdge);
+
 /// <summary>
-/// Deterministic road geometry (straight segments and quadratic Bezier curves) shared by the client map overlay and the
-/// server cost preview / builder. Works in world voxel cell coordinates (each cell is 0.5 m).
+/// Deterministic road geometry (straight segments and quadratic Bezier curves with full cross-section profiles) shared
+/// by the client map overlay and the server cost preview / builder. Works in world voxel cell coordinates (1 cell = 0.5 m).
 /// </summary>
 internal static class RoadGeometry
 {
@@ -39,9 +46,9 @@ internal static class RoadGeometry
     public const int HeadroomCells = 6;       // 3.0 m clear walking/riding height above road surface
     public const int TerrainCellsPerItem = 16;
 
-    /// <summary>Result of rasterizing all road chains into unique horizontal columns.</summary>
+    /// <summary>Result of rasterizing all road chains into unique horizontal columns with zone classification.</summary>
     public readonly record struct Footprint(
-        Dictionary<(int X, int Z), float> Columns,
+        Dictionary<(int X, int Z), RoadCell> Columns,
         int SegmentCount,
         float TotalLengthMetres,
         float MaxSlopePercent);
@@ -51,6 +58,8 @@ internal static class RoadGeometry
         float LengthMetres,
         float DeltaElevMetres,
         float SlopePercent);
+
+    private readonly record struct RasterEntry(RoadCell Cell, float AbsDist, int ChainIdx);
 
     /// <summary>Evaluates a quadratic Bezier curve at parameter <paramref name="t"/> in [0, 1].</summary>
     public static (float X, float Z) EvalQuad(RoadPoint a, RoadPoint control, RoadPoint b, float t)
@@ -109,27 +118,29 @@ internal static class RoadGeometry
     }
 
     /// <summary>
-    /// Rasterizes every straight and curved segment of every chain into unique (CellX, CellZ) columns and their target
-    /// road top surface height in cell-Y units. Uses capsule distance for smooth edges and rounded joints, and
-    /// arc-length elevation interpolation along curves so hills grade evenly around bends.
+    /// Rasterizes every straight and curved segment of every chain into unique (CellX, CellZ) columns with full
+    /// cross-section zone classification (Roadway, Median, Curb, Sidewalk). Detailed roads always use graded slopes
+    /// so curbs and sidewalks stay crisp and level across hills.
     /// </summary>
     public static Footprint Rasterize(
         IReadOnlyList<RoadChain> chains,
-        int widthMetres,
+        RoadProfile profile,
         bool hugTerrain,
         Func<int, int, float?> sampleSurfaceCellY)
     {
-        var columns = new Dictionary<(int X, int Z), float>();
-        var halfRadius = Math.Clamp(widthMetres, 1, 8) * 1.0f; // widthMetres * 2 cells / 2 = widthMetres cells
-        var radiusSq = halfRadius * halfRadius;
-        var pad = (int)MathF.Ceiling(halfRadius);
+        var effectiveHug = hugTerrain && !profile.HasDetails;
+        var working = new Dictionary<(int X, int Z), RasterEntry>();
+        var maxRadius = profile.MaxOuterCells;
+        var maxRadiusSq = maxRadius * maxRadius;
+        var pad = (int)MathF.Ceiling(maxRadius);
 
         var segments = 0;
         var totalLengthM = 0f;
         var maxSlope = 0f;
 
-        foreach (var chain in chains)
+        for (var chainIdx = 0; chainIdx < chains.Count; chainIdx++)
         {
+            var chain = chains[chainIdx];
             var pts = chain.Points;
             if (pts.Count < 2) continue;
 
@@ -180,8 +191,8 @@ internal static class RoadGeometry
                         var frac1 = cumLen[s + 1] / arcCells;
                         var sy0 = yA.Value + (yB.Value - yA.Value) * frac0;
                         var sy1 = yA.Value + (yB.Value - yA.Value) * frac1;
-                        RasterizeCapsule(columns, subX[s], subZ[s], sy0, subX[s + 1], subZ[s + 1], sy1,
-                            radiusSq, pad, hugTerrain, sampleSurfaceCellY);
+                        RasterizeCapsule(working, chainIdx, subX[s], subZ[s], sy0, subX[s + 1], subZ[s + 1], sy1,
+                            profile, maxRadiusSq, pad, effectiveHug, sampleSurfaceCellY);
                     }
                 }
                 else
@@ -197,26 +208,37 @@ internal static class RoadGeometry
                     var slope = MathF.Abs((yB.Value - yA.Value) * 0.5f) / MathF.Max(0.5f, lenM) * 100f;
                     if (slope > maxSlope) maxSlope = slope;
 
-                    RasterizeCapsule(columns, a.CellX, a.CellZ, yA.Value, b.CellX, b.CellZ, yB.Value,
-                        radiusSq, pad, hugTerrain, sampleSurfaceCellY);
+                    RasterizeCapsule(working, chainIdx, a.CellX, a.CellZ, yA.Value, b.CellX, b.CellZ, yB.Value,
+                        profile, maxRadiusSq, pad, effectiveHug, sampleSurfaceCellY);
                 }
             }
         }
+
+        var columns = new Dictionary<(int X, int Z), RoadCell>(working.Count);
+        foreach (var (key, entry) in working)
+            columns[key] = entry.Cell;
 
         return new Footprint(columns, segments, totalLengthM, maxSlope);
     }
 
     private static void RasterizeCapsule(
-        Dictionary<(int X, int Z), float> columns,
+        Dictionary<(int X, int Z), RasterEntry> working,
+        int chainIdx,
         float ax, float az, float yA,
         float bx, float bz, float yB,
-        float radiusSq, int pad, bool hugTerrain,
+        RoadProfile profile,
+        float maxRadiusSq, int pad, bool hugTerrain,
         Func<int, int, float?> sampleSurfaceCellY)
     {
         var abx = bx - ax;
         var abz = bz - az;
         var lenSq = abx * abx + abz * abz;
         if (lenSq < 1e-6f) return;
+
+        var invLen = 1f / MathF.Sqrt(lenSq);
+        // Right normal when looking from A -> B in Enshrouded world coords (+X East, +Z North): (abz, -abx) / len.
+        var rx = abz * invLen;
+        var rz = -abx * invLen;
 
         var minX = (int)MathF.Floor(MathF.Min(ax, bx)) - pad;
         var maxX = (int)MathF.Ceiling(MathF.Max(ax, bx)) + pad;
@@ -234,7 +256,15 @@ internal static class RoadGeometry
                 var projZ = az + abz * t;
                 var dx = cx - projX;
                 var dz = cz - projZ;
-                if (dx * dx + dz * dz > radiusSq) continue;
+                var distSq = dx * dx + dz * dz;
+                if (distSq > maxRadiusSq) continue;
+
+                var dist = MathF.Sqrt(distSq);
+                var side = dx * rx + dz * rz;
+                var signedLat = side < 0f ? -dist : dist;
+
+                if (!profile.TryClassify(signedLat, out var zone, out var elevDelta, out var outerEdge))
+                    continue;
 
                 float targetY;
                 if (hugTerrain)
@@ -247,15 +277,47 @@ internal static class RoadGeometry
                     targetY = yA + (yB - yA) * t;
                 }
 
+                var candidate = new RasterEntry(new RoadCell(targetY, zone, elevDelta, outerEdge), dist, chainIdx);
                 var key = (cx, cz);
-                if (!columns.TryGetValue(key, out var existing) || targetY > existing)
-                    columns[key] = targetY;
+                if (!working.TryGetValue(key, out var existing) || ShouldReplace(existing, candidate))
+                    working[key] = candidate;
             }
         }
     }
 
-    /// <summary>Computes horizontal cell bounds enclosing all anchors and Bezier control hulls expanded by road radius.</summary>
-    public static bool TryBounds(IReadOnlyList<RoadChain> chains, int widthMetres,
+    /// <summary>
+    /// Priority rules for overlapping cells:
+    /// - Roadway always beats Curb and Sidewalk (cleanly carves intersections and tight bends).
+    /// - Across different chains (street crossings), Roadway beats Median so cross-traffic cuts through medians cleanly.
+    /// - Within the same chain, closer centerline distance wins so curved medians/curbs stay smooth at joints.
+    /// - Among equal-priority entries, closer distance (or higher elevation on tie) wins.
+    /// </summary>
+    private static bool ShouldReplace(RasterEntry existing, RasterEntry candidate)
+    {
+        var ez = existing.Cell.Zone;
+        var cz = candidate.Cell.Zone;
+
+        if (existing.ChainIdx != candidate.ChainIdx)
+        {
+            if (cz != ez)
+                return (int)cz < (int)ez; // Roadway(0) > Median(1) > Curb(2) > Sidewalk(3)
+            return candidate.Cell.SurfaceY > existing.Cell.SurfaceY;
+        }
+
+        // Same chain: carriageway/median beat curb/sidewalk; within carriageway+median keep closer-to-centerline.
+        var eOuter = ez is RoadZone.Curb or RoadZone.Sidewalk;
+        var cOuter = cz is RoadZone.Curb or RoadZone.Sidewalk;
+        if (eOuter != cOuter)
+            return !cOuter;
+
+        if (MathF.Abs(candidate.AbsDist - existing.AbsDist) > 0.05f)
+            return candidate.AbsDist < existing.AbsDist;
+
+        return candidate.Cell.SurfaceY > existing.Cell.SurfaceY;
+    }
+
+    /// <summary>Computes horizontal cell bounds enclosing all anchors and Bezier control hulls expanded by full profile width.</summary>
+    public static bool TryBounds(IReadOnlyList<RoadChain> chains, RoadProfile profile,
         out int minX, out int maxX, out int minZ, out int maxZ)
     {
         minX = int.MaxValue;
@@ -285,7 +347,7 @@ internal static class RoadGeometry
             }
         }
         if (!any) return false;
-        var pad = Math.Clamp(widthMetres, 1, 8) + 1;
+        var pad = (int)MathF.Ceiling(profile.MaxOuterCells) + 1;
         minX -= pad;
         maxX += pad;
         minZ -= pad;

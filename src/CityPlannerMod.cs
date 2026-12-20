@@ -47,7 +47,7 @@ public sealed class CityPlannerMod : Mod
         }
 
         // Register in the same order on both sides; raise the version whenever a message changes.
-        _channel = Network.Channel(ChannelName, "6", maxMessageBytes: 512 * 1024)
+        _channel = Network.Channel(ChannelName, "7", maxMessageBytes: 512 * 1024)
             .Register<PlannerState>((m, _) => _mode?.OnState(m), NetDirection.ToClient)
             .Register<MaterialList>((m, _) => _mode?.OnMaterials(m), NetDirection.ToClient)
             .Register<LearnedMaterials>((m, _) => _mode?.OnLearnedMaterials(m), NetDirection.ToClient)
@@ -192,7 +192,7 @@ public sealed class CityPlannerMod : Mod
         catch (Exception e)
         {
             Log.Warn($"road preview failed for player {playerId.Value}: {e}");
-            _channel!.SendTo(playerId, new RoadPreviewResult(request.Seq, false, "Road preview failed. See kiln.log.", false, request.MaterialId, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0f, 0f, false, 0, ""));
+            _channel!.SendTo(playerId, new RoadPreviewResult(request.Seq, false, "Road preview failed. See kiln.log.", false, 0, 0, 0, 0, 0, 0f, 0f, false, false, []));
         }
         finally
         {
