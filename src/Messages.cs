@@ -77,6 +77,13 @@ public sealed record MapRequest(uint Seq) : INetMessage<MapRequest>
     public static MapRequest Decode(ref NetReader r) => new(r.UInt32());
 }
 
+/// <summary>One standing tree or sapling trunk located inside the scanned base.</summary>
+public readonly record struct MapTree(int CellX, int CellZ, byte Flags, string Name)
+{
+    public bool IsSapling => (Flags & 1) != 0;
+    public bool IsPlanted => (Flags & 2) != 0;
+}
+
 /// <summary>
 /// Server to player: top-down topographic scan of the player's current Flame Altar base.
 /// <see cref="CompressedColumns"/> is Deflate-compressed: Width * Depth records of 4 bytes each
@@ -99,11 +106,14 @@ public sealed record MapSnapshot(
     int PlayerCellX,
     int PlayerCellY,
     int PlayerCellZ,
-    byte[] CompressedColumns) : INetMessage<MapSnapshot>
+    byte[] CompressedColumns,
+    List<MapTree> Trees) : INetMessage<MapSnapshot>
 {
     private const int MaxPayloadBytes = 400 * 1024;
+    private const int MaxTrees = 1024;
 
-    public void Encode(NetWriter w) =>
+    public void Encode(NetWriter w)
+    {
         w.UInt32(Seq)
          .Bool(Ok)
          .String(Message)
@@ -122,25 +132,42 @@ public sealed record MapSnapshot(
          .Int32(PlayerCellZ)
          .Bytes(CompressedColumns);
 
-    public static MapSnapshot Decode(ref NetReader r) =>
-        new(
-            r.UInt32(),
-            r.Bool(),
-            r.String(300),
-            r.String(120),
-            r.Int32(),
-            r.Int32(),
-            r.Int32(),
-            r.Int32(),
-            r.Int32(),
-            r.Int32(),
-            r.Int32(),
-            r.Int32(),
-            r.Int32(),
-            r.Int32(),
-            r.Int32(),
-            r.Int32(),
-            r.Bytes(MaxPayloadBytes));
+        var count = Math.Min(Trees.Count, MaxTrees);
+        w.UInt16((ushort)count);
+        for (var i = 0; i < count; i++)
+        {
+            var t = Trees[i];
+            w.Int32(t.CellX).Int32(t.CellZ).Byte(t.Flags).String(t.Name);
+        }
+    }
+
+    public static MapSnapshot Decode(ref NetReader r)
+    {
+        var seq = r.UInt32();
+        var ok = r.Bool();
+        var msg = r.String(300);
+        var baseName = r.String(120);
+        var ox = r.Int32();
+        var oy = r.Int32();
+        var oz = r.Int32();
+        var w = r.Int32();
+        var d = r.Int32();
+        var bMinX = r.Int32();
+        var bMaxX = r.Int32();
+        var bMinZ = r.Int32();
+        var bMaxZ = r.Int32();
+        var px = r.Int32();
+        var py = r.Int32();
+        var pz = r.Int32();
+        var cols = r.Bytes(MaxPayloadBytes);
+
+        var treeCount = Math.Min((int)r.UInt16(), MaxTrees);
+        var trees = new List<MapTree>(treeCount);
+        for (var i = 0; i < treeCount; i++)
+            trees.Add(new MapTree(r.Int32(), r.Int32(), r.Byte(), r.String(64)));
+
+        return new MapSnapshot(seq, ok, msg, baseName, ox, oy, oz, w, d, bMinX, bMaxX, bMinZ, bMaxZ, px, py, pz, cols, trees);
+    }
 }
 
 /// <summary>One world-cell waypoint on a planned road chain.</summary>

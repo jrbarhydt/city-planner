@@ -14,6 +14,9 @@ public sealed class PlannerClientConfig
     [Comment("Draw elevation contour lines on the topographic map.")]
     public bool ShowContours { get; set; } = true;
 
+    [Comment("Show standing tree trunk markers on the topographic map.")]
+    public bool ShowTrees { get; set; } = true;
+
     [Comment("Default road width in metres (1 to 8).")]
     public int RoadWidthMetres { get; set; } = 3;
 

@@ -198,13 +198,16 @@ internal sealed class BaseScanner(MaterialCatalog catalog, Scheduler scheduler, 
             }
         }
 
+        // Scan standing tree trunks inside the base via Build.Props (gives exact trunk base positions, no canopy clutter).
+        var trees = ScanTrees(new CellBox(minX, minY, minZ, width, sizeY, depth));
+
         workMs += slice.Elapsed.TotalMilliseconds;
         var compressed = Compress(raw);
         swTotal.Stop();
 
         log.Info($"player {player.Entity.Value}: scanned base '{baseName}' {width}x{depth} cells ({width * 0.5:0.#}x{depth * 0.5:0.#} m, Y {minY}..{maxY}) " +
                  $"in {workMs:0.0} ms work / {swTotal.Elapsed.TotalMilliseconds:0.0} ms wall over {ticks} ticks; " +
-                 $"solid {solidCols}, buildings {buildingCols}, roads {roadCols}, water {waterCols}, " +
+                 $"solid {solidCols}, buildings {buildingCols}, roads {roadCols}, water {waterCols}, trees {trees.Count}, " +
                  $"elev {(minH <= maxH ? $"{minY + minH}..{minY + maxH}" : "none")}, payload {compressed.Length / 1024.0:0.0} KiB");
 
         return new MapSnapshot(
@@ -212,7 +215,124 @@ internal sealed class BaseScanner(MaterialCatalog catalog, Scheduler scheduler, 
             minX, minY, minZ, width, depth,
             bMinX, bMaxX, bMinZ, bMaxZ,
             playerCell.X, playerCell.Y, playerCell.Z,
-            compressed);
+            compressed,
+            trees);
+    }
+
+    private List<MapTree> ScanTrees(CellBox scanBox)
+    {
+        var result = new List<MapTree>();
+        try
+        {
+            var props = Build.Props(scanBox, PropFilter.All);
+            for (var i = 0; i < props.Count; i++)
+            {
+                var p = props[i];
+                if (!TryClassifyTree(p, out var isSapling, out var isPlanted, out var label))
+                    continue;
+
+                var cell = Build.CellOf(p.Position);
+                byte flags = (byte)((isSapling ? 1 : 0) | (isPlanted ? 2 : 0));
+
+                // Deduplicate growth-root + growth-stage pairs sitting at the exact same trunk base.
+                var merged = false;
+                for (var j = 0; j < result.Count; j++)
+                {
+                    var prev = result[j];
+                    if (Math.Abs(prev.CellX - cell.X) <= 1 && Math.Abs(prev.CellZ - cell.Z) <= 1)
+                    {
+                        if (prev.IsSapling && !isSapling)
+                            result[j] = new MapTree(cell.X, cell.Z, flags, label);
+                        merged = true;
+                        break;
+                    }
+                }
+                if (!merged)
+                    result.Add(new MapTree(cell.X, cell.Z, flags, label));
+            }
+        }
+        catch (Exception e) when (e is KilnUnavailableException or BuildException)
+        {
+            log.Info($"tree prop scan unavailable ({e.Message})");
+        }
+        return result;
+    }
+
+    private static bool TryClassifyTree(PlacedProp p, out bool isSapling, out bool isPlanted, out string label)
+    {
+        isSapling = false;
+        isPlanted = false;
+        label = "Tree";
+
+        var name = p.TemplateName;
+        if (string.IsNullOrEmpty(name)) return false;
+
+        // Exclude stumps, fallen logs/branches, foliage clutter, furniture, and architectural frames.
+        if (ContainsAny(name, "stump", "fallen", "branch", "woodpile", "bush", "shrub", "moss", "flower", "mushroom",
+                "berry", "plantfiber", "frame", "door", "bed", "chair", "table", "window", "fence", "roof", "wall",
+                "boardwalk", "crate", "basket", "totem", "bowl", "christmas", "skillpoint", "donotplace"))
+            return false;
+
+        var isGrowth = name.Contains("Plant_Growth_", StringComparison.OrdinalIgnoreCase);
+        var isScatter = name.StartsWith("Scatter_Loot_", StringComparison.OrdinalIgnoreCase);
+        var isEnv = name.StartsWith("Env_", StringComparison.OrdinalIgnoreCase);
+
+        if (isGrowth)
+        {
+            if (!ContainsAny(name, "tree", "palm")) return false;
+            isPlanted = true;
+        }
+        else if (isScatter)
+        {
+            if (!ContainsAny(name, "tree", "palm", "bananaplant", "birch", "conifer", "hornbeam", "cedar", "cypress", "oak", "pine", "willow"))
+                return false;
+            isPlanted = name.Contains("PlayerPlanted", StringComparison.OrdinalIgnoreCase);
+        }
+        else if (isEnv)
+        {
+            if (!ContainsAny(name, "_tree_", "palm")) return false;
+        }
+        else
+        {
+            return false;
+        }
+
+        isSapling = ContainsAny(name, "seedling", "sapling");
+        label = FormatTreeLabel(name, isSapling);
+        return true;
+    }
+
+    private static bool ContainsAny(string haystack, params string[] needles)
+    {
+        for (var i = 0; i < needles.Length; i++)
+            if (haystack.Contains(needles[i], StringComparison.OrdinalIgnoreCase))
+                return true;
+        return false;
+    }
+
+    private static string FormatTreeLabel(string templateName, bool isSapling)
+    {
+        string species =
+            templateName.Contains("ResinTree", StringComparison.OrdinalIgnoreCase) ? "Resin Tree" :
+            templateName.Contains("LivingBirch", StringComparison.OrdinalIgnoreCase) ? "Living Birch" :
+            templateName.Contains("Birch", StringComparison.OrdinalIgnoreCase) ? "Birch Tree" :
+            templateName.Contains("Conifer", StringComparison.OrdinalIgnoreCase) ? "Conifer Tree" :
+            templateName.Contains("Hornbeam", StringComparison.OrdinalIgnoreCase) ? "Hornbeam Tree" :
+            templateName.Contains("Mangrove", StringComparison.OrdinalIgnoreCase) ? "Mangrove Tree" :
+            templateName.Contains("Datepalm", StringComparison.OrdinalIgnoreCase) ? "Date Palm" :
+            templateName.Contains("Coconutpalm", StringComparison.OrdinalIgnoreCase) ? "Coconut Palm" :
+            templateName.Contains("Licualapalm", StringComparison.OrdinalIgnoreCase) ? "Licuala Palm" :
+            templateName.Contains("Coffeetree", StringComparison.OrdinalIgnoreCase) ? "Coffee Tree" :
+            templateName.Contains("Bananaplant", StringComparison.OrdinalIgnoreCase) ? "Banana Tree" :
+            templateName.Contains("Treefern", StringComparison.OrdinalIgnoreCase) ? "Tree Fern" :
+            templateName.Contains("TallTrees", StringComparison.OrdinalIgnoreCase) || templateName.Contains("Tall_Trees", StringComparison.OrdinalIgnoreCase) ? "Giant Tree" :
+            templateName.Contains("Deepforest", StringComparison.OrdinalIgnoreCase) || templateName.Contains("Deepwoods", StringComparison.OrdinalIgnoreCase) ? "Revelwood Tree" :
+            templateName.Contains("Coldheights", StringComparison.OrdinalIgnoreCase) ? "Alpine Tree" :
+            templateName.Contains("Grassland", StringComparison.OrdinalIgnoreCase) || templateName.Contains("Greenhillzone", StringComparison.OrdinalIgnoreCase) ? "Oak Tree" :
+            templateName.Contains("Steppes", StringComparison.OrdinalIgnoreCase) ? "Nomad Tree" :
+            templateName.Contains("Wetland", StringComparison.OrdinalIgnoreCase) ? "Mire Tree" :
+            "Tree";
+        return isSapling ? $"{species} Sapling" : species;
     }
 
     private static PlayerBase? FindBase(WorldPosition pos)
@@ -274,5 +394,5 @@ internal sealed class BaseScanner(MaterialCatalog catalog, Scheduler scheduler, 
     }
 
     private static MapSnapshot Fail(uint seq, string message) =>
-        new(seq, false, message, "", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, []);
+        new(seq, false, message, "", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, [], []);
 }

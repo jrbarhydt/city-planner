@@ -1342,7 +1342,7 @@ internal sealed class RoadPlanner(
     public async Task<RoadUndoResult> UndoAsync(Player player, RoadUndoRequest req)
     {
         if (!_history.TryGetValue(player.Entity, out var list) || list.Count == 0)
-            return new RoadUndoResult(req.Seq, false, "No road builds to undo.", 0);
+            return new RoadUndoResult(req.Seq, false, "No builds to undo.", 0);
 
         var last = list[^1];
         var sw = Stopwatch.StartNew();
@@ -1350,7 +1350,7 @@ internal sealed class RoadPlanner(
         if (undone is null)
         {
             list.RemoveAt(list.Count - 1);
-            return new RoadUndoResult(req.Seq, false, "That road build is no longer in the session undo journal.", list.Count);
+            return new RoadUndoResult(req.Seq, false, "That build is no longer in the session undo journal.", list.Count);
         }
 
         list.RemoveAt(list.Count - 1);
@@ -1389,12 +1389,12 @@ internal sealed class RoadPlanner(
         }
 
         sw.Stop();
-        log.Info($"player {player.Entity.Value}: undid road journal {last.JournalId} in {sw.Elapsed.TotalMilliseconds:0.0} ms " +
+        log.Info($"player {player.Entity.Value}: undid journal {last.JournalId} in {sw.Elapsed.TotalMilliseconds:0.0} ms " +
                  $"(kept {undone.CellsKept} newer cells, refunded {totalReturned}/{totalPaid}){refundNote}");
 
         var msg = undone.CellsKept > 0
-            ? $"Undid road (kept {undone.CellsKept} blocks you edited since).{refundNote}"
-            : $"Undid last road build.{refundNote}";
+            ? $"Undid last build (kept {undone.CellsKept} blocks you edited since).{refundNote}"
+            : $"Undid last build.{refundNote}";
         return new RoadUndoResult(req.Seq, true, msg, list.Count);
     }
 

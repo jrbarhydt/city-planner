@@ -448,17 +448,23 @@ internal sealed partial class PlannerMode
             RequestFreshMap();
         curY += btnH + 0.008f * u;
 
-        // Toggles: Grid: ON/OFF | Contours: ON/OFF
-        if (DrawButton(ui, "grid_toggle", s.GridEnabled ? "Grid: ON" : "Grid: OFF", x, curY, halfW, btnH, u, s.GridEnabled))
+        // Toggles: Grid: ON/OFF | Contours: ON/OFF | Trees: ON/OFF
+        var togW = (w - 2 * gap) / 3f;
+        if (DrawButton(ui, "grid_toggle", s.GridEnabled ? "Grid: ON" : "Grid: OFF", x, curY, togW, btnH, u, s.GridEnabled))
         {
             s.GridEnabled = !s.GridEnabled;
             SaveConfigLater();
         }
-        if (DrawButton(ui, "topo_toggle", s.ShowContours ? "Contours: ON" : "Contours: OFF", x + halfW + gap, curY, halfW, btnH, u, s.ShowContours))
+        if (DrawButton(ui, "topo_toggle", s.ShowContours ? "Contours: ON" : "Contours: OFF", x + togW + gap, curY, togW, btnH, u, s.ShowContours))
         {
             s.ShowContours = !s.ShowContours;
             SaveConfigLater();
             RequestContourRerender();
+        }
+        if (DrawButton(ui, "tree_toggle", s.ShowTrees ? "Trees: ON" : "Trees: OFF", x + 2 * (togW + gap), curY, togW, btnH, u, s.ShowTrees))
+        {
+            s.ShowTrees = !s.ShowTrees;
+            SaveConfigLater();
         }
         curY += btnH + 0.008f * u;
 
@@ -1141,7 +1147,7 @@ internal sealed partial class PlannerMode
             var msg = _scanStatus ?? "Scanning base topography...";
             var (tw, th) = ui.MeasureText(msg, 0.022f * u);
             ui.DrawText(UiLayer.Window, x + (w - tw) / 2f, y + (mapH - th) / 2f, msg, Soft, 0.022f * u);
-            DrawTelemetryBar(ui, x, mapBottom + 0.008f * u, w, telemetryH, u, null, null);
+            DrawTelemetryBar(ui, x, mapBottom + 0.008f * u, w, telemetryH, u, null, null, s.ShowTrees);
             return;
         }
 
@@ -1187,6 +1193,9 @@ internal sealed partial class PlannerMode
 
         if (s.GridEnabled)
             DrawGridOverlay(ui, map, s.GridSizeMetres, drawX, drawY, drawW, drawH, u0, v0, u1, v1);
+
+        if (s.ShowTrees && map.Snapshot.Trees.Count > 0)
+            DrawTreeMarkersOverlay(ui, map, drawX, drawY, drawW, drawH, u0, v0, u1, v1, _zoom);
 
         (int LocalX, int LocalZ, int WorldX, int WorldZ)? cursorCell = null;
         float? cursorU = null, cursorV = null;
@@ -1370,7 +1379,7 @@ internal sealed partial class PlannerMode
             ui.DrawText(UiLayer.Window, bx0 + 14f, by0 + (bh - th) / 2f, fb, White, fbSz, bx1 - bx0 - 20f);
         }
 
-        DrawTelemetryBar(ui, x, mapBottom + 0.008f * u, w, telemetryH, u, map, cursorCell is { } c ? (c.LocalX, c.LocalZ) : null);
+        DrawTelemetryBar(ui, x, mapBottom + 0.008f * u, w, telemetryH, u, map, cursorCell is { } c ? (c.LocalX, c.LocalZ) : null, s.ShowTrees);
     }
 
     private RoadPoint? TryGetSquareOrigin(PlannerClientConfig s)
@@ -2140,25 +2149,80 @@ internal sealed partial class PlannerMode
         }
     }
 
-    private static void DrawTelemetryBar(UiDraw ui, float x, float y, float w, float h, float u, DecodedMap? map, (int X, int Z)? cell)
+    private static void DrawTreeMarkersOverlay(UiDraw ui, DecodedMap map,
+        float drawX, float drawY, float drawW, float drawH, float u0, float v0, float u1, float v1, float zoom)
+    {
+        var trees = map.Snapshot.Trees;
+        var baseR = Math.Clamp(2.6f + zoom * 0.42f, 2.8f, 6.0f);
+        var outline = new Color(10, 18, 12, 225);
+        var treeRing = new Color(76, 178, 88, 240);
+        var saplingRing = new Color(148, 222, 114, 235);
+        var trunkCore = new Color(156, 108, 66, 255);
+
+        for (var i = 0; i < trees.Count; i++)
+        {
+            var t = trees[i];
+            if (!WorldCellToScreen(map, t.CellX, t.CellZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1, out var tx, out var ty))
+                continue;
+
+            var r = t.IsSapling ? Math.Max(2.2f, baseR * 0.72f) : baseR;
+            var core = Math.Max(1.1f, r * 0.42f);
+            ui.DrawRect(UiLayer.Window, tx - r - 1f, ty - r - 1f, tx + r + 1f, ty + r + 1f, outline, r + 1f, 0);
+            ui.DrawRect(UiLayer.Window, tx - r, ty - r, tx + r, ty + r, t.IsSapling ? saplingRing : treeRing, r, 0);
+            ui.DrawRect(UiLayer.Window, tx - core, ty - core, tx + core, ty + core, trunkCore, core, 0);
+        }
+    }
+
+    private static void DrawTelemetryBar(UiDraw ui, float x, float y, float w, float h, float u, DecodedMap? map, (int X, int Z)? cell, bool showTrees)
     {
         ui.DrawRect(UiLayer.Window, x, y, x + w, y + h, CardBg, 0.004f * u, 0);
         string text;
         if (map is not null && cell is { } c && map.TrySample(c.X, c.Z, out var elev, out var mat, out var flags))
         {
-            var worldX = (map.Snapshot.OriginCellX + c.X) * 0.5f;
-            var worldZ = (map.Snapshot.OriginCellZ + c.Z) * 0.5f;
+            var worldCellX = map.Snapshot.OriginCellX + c.X;
+            var worldCellZ = map.Snapshot.OriginCellZ + c.Z;
+            var worldX = worldCellX * 0.5f;
+            var worldZ = worldCellZ * 0.5f;
             var kind = flags.HasFlag(TopoFlags.Water) ? "Water"
                 : flags.HasFlag(TopoFlags.Building) ? "Building"
                 : flags.HasFlag(TopoFlags.Road) ? "Road"
                 : "Terrain";
-            text = $"Pos ({worldX:0.#}, {worldZ:0.#}) m   ·   Elev {elev:0.0} m   ·   {kind} (mat {mat})";
+
+            string? nearTree = null;
+            if (showTrees && map.Snapshot.Trees.Count > 0)
+            {
+                var bestDistSq = 5; // within ~2 cells (1 m) of trunk base
+                var trees = map.Snapshot.Trees;
+                for (var i = 0; i < trees.Count; i++)
+                {
+                    var t = trees[i];
+                    var dx = t.CellX - worldCellX;
+                    var dz = t.CellZ - worldCellZ;
+                    var dSq = dx * dx + dz * dz;
+                    if (dSq < bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                        nearTree = t.Name;
+                    }
+                }
+            }
+
+            text = nearTree is not null
+                ? $"Pos ({worldX:0.#}, {worldZ:0.#}) m   ·   Elev {elev:0.0} m   ·   {kind} (mat {mat})   ·   {nearTree}"
+                : $"Pos ({worldX:0.#}, {worldZ:0.#}) m   ·   Elev {elev:0.0} m   ·   {kind} (mat {mat})";
         }
         else
         {
-            text = "Click map to place road waypoints · Move cursor to inspect elevation.";
+            text = "Click map to place waypoints · Move cursor to inspect elevation.";
         }
-        ui.DrawText(UiLayer.Window, x + 0.012f * u, y + (h - 0.0175f * u) / 2f, text, White, 0.0175f * u);
+        ui.DrawText(UiLayer.Window, x + 0.012f * u, y + (h - 0.0175f * u) / 2f, text, White, 0.0175f * u, w - 0.11f * u);
+
+        if (map is not null && showTrees && map.Snapshot.Trees.Count > 0)
+        {
+            var tCount = $"{map.Snapshot.Trees.Count} tree{(map.Snapshot.Trees.Count == 1 ? "" : "s")}";
+            var (tw, th) = ui.MeasureText(tCount, 0.015f * u);
+            ui.DrawText(UiLayer.Window, x + w - tw - 0.012f * u, y + (h - th) / 2f, tCount, CreativeGreen, 0.015f * u);
+        }
     }
 
     private void DrawFooter(UiDraw ui, float left, float right, float y, float u, bool gamepad)
