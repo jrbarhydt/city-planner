@@ -264,6 +264,8 @@ internal static class TopoRenderer
                         RoadZone.Curb => ((byte)246, (byte)242, (byte)230, isEdge ? 0.90f : 0.78f),
                         RoadZone.Sidewalk => ((byte)176, (byte)204, (byte)236, isEdge ? 0.86f : 0.64f),
                         RoadZone.Median => ((byte)154, (byte)222, (byte)138, 0.78f),
+                        RoadZone.Wall => ((byte)216, (byte)184, (byte)236, isEdge ? 0.92f : 0.80f),
+                        RoadZone.Foundation => ((byte)156, (byte)164, (byte)180, 0.62f),
                         _ => isEdge
                             ? ((byte)255, (byte)242, (byte)188, 0.88f)
                             : ((byte)232, (byte)196, (byte)104, 0.62f),

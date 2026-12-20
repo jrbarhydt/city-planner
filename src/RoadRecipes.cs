@@ -32,24 +32,71 @@ internal sealed class RoadRecipes(MaterialCatalog catalog, Logger log)
 
     public void Forget(EntityId player) => _loggedLearned.Remove(player);
 
-    /// <summary>Material IDs from <see cref="MaterialCatalog"/> whose crafting recipe <paramref name="player"/> has learned.</summary>
+    /// <summary>
+    /// Material IDs from <see cref="MaterialCatalog"/> usable by <paramref name="player"/> in survival mode:
+    /// craftable blocks/roads/soils whose recipe the player has learned, plus mined terrain materials (no recipe)
+    /// that the player has in their bag or any accessible base's Magic chests.
+    /// </summary>
     public List<byte> LearnedMaterialIds(Player player)
     {
         var map = EnsureLoaded();
         var learned = new List<byte>();
         var total = 0;
+        List<EntityId>? chests = null;
+
         foreach (var m in catalog.All)
         {
             total++;
-            if (!map.TryGetValue(m.ItemId, out var entry)) continue;
-            if (entry.Need is not { } need || IsLearned(player, need) != false)
-                learned.Add(m.MaterialId);
+            if (map.TryGetValue(m.ItemId, out var entry))
+            {
+                if (entry.Need is not { } need || IsLearned(player, need) != false)
+                    learned.Add(m.MaterialId);
+                continue;
+            }
+
+            // Mined terrain materials (dirt, stone, sand, snow, etc.) have no crafting recipe — show them in survival
+            // whenever the player actually has some in their bag or base Magic chests.
+            if (!m.IsBuilding && m.ItemId != 0)
+            {
+                var item = new ItemId(m.ItemId);
+                var has = ItemLedger.Held(player.Entity, item) > 0;
+                if (!has && Bases.Available)
+                {
+                    chests ??= AccessibleChests(player);
+                    for (var i = 0; i < chests.Count; i++)
+                    {
+                        if (ItemLedger.Held(chests[i], item) > 0)
+                        {
+                            has = true;
+                            break;
+                        }
+                    }
+                }
+                if (has)
+                    learned.Add(m.MaterialId);
+            }
         }
 
         if (_loggedLearned.Add(player.Entity))
-            log.Info($"player {player.Entity.Value}: learned {learned.Count} of {total} road/block materials (knowledge {(Knowledge.Available ? "on" : "off")})");
+            log.Info($"player {player.Entity.Value}: unlocked {learned.Count} of {total} materials (knowledge {(Knowledge.Available ? "on" : "off")})");
 
         return learned;
+    }
+
+    private static List<EntityId> AccessibleChests(Player player)
+    {
+        var list = new List<EntityId>();
+        if (!Bases.Available) return list;
+        if (player.PermissionsKnown && !player.Can(PlayerPermissions.AccessInventories))
+            return list;
+
+        foreach (var b in Bases.All)
+        {
+            if (Bases.MayBuildAvailable && !Bases.MayBuild(player, b).Allowed) continue;
+            foreach (var chest in Bases.Storage(b.Id, deposit: false))
+                list.Add(chest);
+        }
+        return list;
     }
 
     private Dictionary<uint, RecipeEntry> EnsureLoaded()

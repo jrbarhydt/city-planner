@@ -181,11 +181,28 @@ internal sealed partial class PlannerMode(
             }
         }
 
-        // In Survival mode, reset any secondary slot material that isn't learned back to 0 (Match Road).
-        if (s.CurbMaterial != 0 && !IsMaterialAllowed((byte)s.CurbMaterial)) { s.CurbMaterial = 0; changed = true; }
-        if (s.SidewalkMaterial != 0 && !IsMaterialAllowed((byte)s.SidewalkMaterial)) { s.SidewalkMaterial = 0; changed = true; }
-        if (s.MedianMaterial != 0 && !IsMaterialAllowed((byte)s.MedianMaterial)) { s.MedianMaterial = 0; changed = true; }
-        if (s.FoundationMaterial != 0 && !IsMaterialAllowed((byte)s.FoundationMaterial)) { s.FoundationMaterial = 0; changed = true; }
+        // In Survival mode, reset any unlearned box material back to 0 (matches primary road material).
+        if (s.CurrentBoxes.Count > 0)
+        {
+            var profile = RoadProfile.FromConfig(s);
+            var boxChanged = false;
+            var primaryIdx = profile.PrimaryRoadIndex();
+            for (var i = 0; i < profile.Boxes.Count; i++)
+            {
+                var b = profile.Boxes[i];
+                if (b.MaterialId != 0 && !IsMaterialAllowed(b.MaterialId))
+                {
+                    var replacement = i == primaryIdx ? (byte)Math.Clamp(s.SelectedMaterial, 0, 255) : (byte)0;
+                    profile.Boxes[i] = b with { MaterialId = replacement };
+                    boxChanged = true;
+                }
+            }
+            if (boxChanged)
+            {
+                profile.SaveToConfig(s);
+                changed = true;
+            }
+        }
 
         if (changed)
         {

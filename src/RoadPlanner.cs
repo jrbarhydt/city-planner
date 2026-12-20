@@ -80,11 +80,18 @@ internal sealed class RoadPlanner(
         if (Refusal(player.Entity, pos) is { } refusal)
             return Error(refusal, creative);
 
-        if (profile.RoadMaterial == 0)
-            return Error("Pick a road material first.", creative);
+        if (profile.Boxes.Count == 0)
+            return Error("Add at least one road box in Road Details.", creative);
 
-        if (!creative && catalog.ItemIdFor(profile.RoadMaterial) == 0)
-            return Error("That road material cannot be placed in survival mode.", creative);
+        // Verify every active box resolves to a valid material (and item in Survival).
+        foreach (var b in profile.Boxes)
+        {
+            var m = profile.EffectiveMaterial(b);
+            if (m == 0)
+                return Error($"Pick a material for \"{b.Name}\" first.", creative);
+            if (!creative && catalog.ItemIdFor(m) == 0)
+                return Error($"Material {m} ({b.Name}) cannot be placed in survival mode.", creative);
+        }
 
         if (!RoadGeometry.TryBounds(chains, profile, out var minX, out var maxX, out var minZ, out var maxZ))
             return new EvaluatedPlan { Creative = creative, At = pos, Grid = grid };
@@ -192,19 +199,15 @@ internal sealed class RoadPlanner(
         if (footprint.Columns.Count > MaxFootprintColumns)
             return Error("Planned road is too large for a single build.", creative);
 
-        var foundMat = profile.EffectiveFoundationMaterial;
-        var isFoundBlock = foundMat >= 128;
-        var parapetMat = profile.EffectiveParapetMaterial;
-        var isParapetBlock = parapetMat >= 128;
-
         var cellsToPlace = 0;
         var cellsToCarve = 0;
         var buildingConflicts = 0;
         var outsideBase = 0;
-        var matOrder = new List<byte>(6);
+        var matOrder = new List<byte>(8);
         var matBlockCells = new Dictionary<byte, int>();
         var matTerrainFill = new Dictionary<byte, long>();
         var patches = buildPatches ? new BuildPatchSet(grid) : null;
+        var colWrites = new Dictionary<int, Voxel>(24);
 
         void Tally(byte matId, byte fill)
         {
@@ -234,25 +237,92 @@ internal sealed class RoadPlanner(
                 continue;
             }
 
-            var zoneMat = profile.MaterialFor(cell.Zone);
-            var isZoneBlock = zoneMat >= 128;
-            var topTargetY = cell.SurfaceY + cell.ElevDelta;
-            var surfaceCellY = (int)MathF.Floor(topTargetY - 0.001f);
-            var frac = topTargetY - surfaceCellY;
-            var surfaceFill = isZoneBlock ? (byte)0 : (byte)Math.Clamp((int)MathF.Round(frac * 255f), 64, 255);
-
-            var nativeY = surfaceY[lz * spanX + lx];
-            var placeParapet = profile.DropoffParapet && cell.OuterEdge && !float.IsNaN(nativeY) && topTargetY - nativeY >= 3.0f;
-
+            var baseCellY = (int)MathF.Floor(cell.SurfaceY - 0.001f);
+            var frac = cell.SurfaceY - baseCellY;
             var colOffset = lz * sizeY * spanX + lx;
-            var hasBuildingConflict = false;
 
-            var checkLo = Math.Max(minY, surfaceCellY - 1);
-            var checkHi = Math.Min(maxY, surfaceCellY + RoadGeometry.HeadroomCells + (placeParapet ? 1 : 0));
-            for (var wy = checkLo; wy <= checkHi; wy++)
+            colWrites.Clear();
+            var anyBox = false;
+            var anyCarve = false;
+            var carveLo = int.MaxValue;
+            var carveHi = int.MinValue;
+            var checkLo = int.MaxValue;
+            var checkHi = int.MinValue;
+
+            for (var bi = 0; bi < profile.Boxes.Count; bi++)
             {
-                var v = voxels[colOffset + (wy - minY) * spanX];
-                if (v.IsBuilding)
+                var box = profile.Boxes[bi];
+                if (!box.CoversLateral(cell.SignedLateralCells)) continue;
+                if (cell.IntersectedByRoadway && box.Kind is not (RoadBoxKind.Roadway or RoadBoxKind.Foundation))
+                    continue;
+
+                var mat = profile.EffectiveMaterial(box);
+                if (mat == 0) continue;
+                var isBlock = mat >= 128;
+
+                // Y=0 corresponds to baseCellY; box [MinY..MaxY) spans baseCellY + MinY .. baseCellY + MaxY - 1.
+                var yLo = baseCellY + box.MinY;
+                var yHi = baseCellY + box.MaxY - 1;
+                anyBox = true;
+                if (yLo < checkLo) checkLo = yLo;
+                if (yHi > checkHi) checkHi = yHi;
+
+                var smoothTerrainTop = !isBlock && box.Kind == RoadBoxKind.Roadway && box.MinY == 0 && box.MaxY == 1;
+                var topFill = smoothTerrainTop ? (byte)Math.Clamp((int)MathF.Round(frac * 255f), 64, 255) : (isBlock ? (byte)0 : (byte)255);
+
+                for (var wy = yLo; wy <= yHi; wy++)
+                {
+                    if (wy < minY || wy > maxY) continue;
+                    var fill = wy == yHi ? topFill : (isBlock ? (byte)0 : (byte)255);
+                    colWrites[wy] = Voxel.Of(mat, fill);
+                }
+
+                // For single-cell ground terrain roads, ensure 1 solid support voxel directly underneath so slopes never tear.
+                if (smoothTerrainTop && box.FillToGround)
+                {
+                    var supY = yLo - 1;
+                    if (supY >= minY && supY <= maxY && !colWrites.ContainsKey(supY))
+                    {
+                        var oldSup = voxels[colOffset + (supY - minY) * spanX];
+                        if (!oldSup.IsBuilding)
+                            colWrites[supY] = Voxel.Of(mat, 255);
+                    }
+                }
+
+                if (box.FillToGround)
+                {
+                    var embBottom = Math.Max(minY, yLo - RoadGeometry.MaxEmbankmentCells);
+                    for (var wy = yLo - 1; wy >= embBottom; wy--)
+                    {
+                        if (wy > maxY) continue;
+                        if (colWrites.ContainsKey(wy)) continue;
+                        var old = voxels[colOffset + (wy - minY) * spanX];
+                        if (IsSolid(old) || old.IsBuilding)
+                            break;
+                        colWrites[wy] = Voxel.Of(mat, isBlock ? (byte)0 : (byte)255);
+                    }
+                }
+
+                if (box.CarveAbove)
+                {
+                    anyCarve = true;
+                    var cLo = yHi + 1;
+                    var cHi = yHi + RoadGeometry.HeadroomCells;
+                    if (cLo < carveLo) carveLo = cLo;
+                    if (cHi > carveHi) carveHi = cHi;
+                    if (cHi > checkHi) checkHi = cHi;
+                }
+            }
+
+            if (!anyBox) continue;
+
+            // Preserve existing player buildings anywhere in the affected vertical envelope.
+            var hasBuildingConflict = false;
+            var bLo = Math.Max(minY, checkLo);
+            var bHi = Math.Min(maxY, checkHi);
+            for (var wy = bLo; wy <= bHi; wy++)
+            {
+                if (voxels[colOffset + (wy - minY) * spanX].IsBuilding)
                 {
                     hasBuildingConflict = true;
                     break;
@@ -265,64 +335,33 @@ internal sealed class RoadPlanner(
                 continue;
             }
 
-            // 1. Place top deck (zone material) and embankment/retaining wall underneath (foundation material).
-            var minDeckY = cell.ElevDelta > 0 || !isZoneBlock ? surfaceCellY - 1 : surfaceCellY;
-            var embankmentBottom = Math.Max(minY, surfaceCellY - RoadGeometry.MaxEmbankmentCells);
-
-            for (var wy = surfaceCellY; wy >= embankmentBottom; wy--)
+            // 1. Apply deduplicated box writes for this column.
+            foreach (var (wy, target) in colWrites)
             {
-                if (wy < minY || wy > maxY) continue;
                 var old = voxels[colOffset + (wy - minY) * spanX];
-                var inDeck = wy >= minDeckY;
-                if (!inDeck && IsSolid(old))
-                    break;
-                if (old.IsBuilding)
-                    break;
-
-                var placeMat = inDeck ? zoneMat : foundMat;
-                var placeBlock = inDeck ? isZoneBlock : isFoundBlock;
-                var targetFill = wy == surfaceCellY
-                    ? surfaceFill
-                    : (placeBlock ? (byte)0 : (byte)255);
-
-                if (old.Material == placeMat && (placeBlock || old.Fill >= targetFill))
+                if (old.IsBuilding) continue;
+                var isBlock = target.Material >= 128;
+                if (old.Material == target.Material && (isBlock || old.Fill >= target.Fill))
                     continue;
 
-                Tally(placeMat, targetFill);
-                patches?.Add(new CellPos(cx, wy, cz), Voxel.Of(placeMat, targetFill), old);
+                Tally(target.Material, target.Fill);
+                patches?.Add(new CellPos(cx, wy, cz), target, old);
             }
 
-            // 2. Optional drop-off safety parapet (+0.5 m along outer edge where native ground drops >= 1.5 m).
-            var carveStartY = surfaceCellY + 1;
-            if (placeParapet)
+            // 2. Carve terrain headroom above CarveAbove boxes (never touching buildings or other boxes of this road).
+            if (anyCarve)
             {
-                var parapetY = surfaceCellY + 1;
-                if (parapetY >= minY && parapetY <= maxY)
+                var cLo = Math.Max(minY, carveLo);
+                var cHi = Math.Min(maxY, carveHi);
+                for (var wy = cLo; wy <= cHi; wy++)
                 {
-                    var old = voxels[colOffset + (parapetY - minY) * spanX];
-                    if (!old.IsBuilding)
-                    {
-                        var pFill = isParapetBlock ? (byte)0 : (byte)255;
-                        if (old.Material != parapetMat || (!isParapetBlock && old.Fill < pFill))
-                        {
-                            Tally(parapetMat, pFill);
-                            patches?.Add(new CellPos(cx, parapetY, cz), Voxel.Of(parapetMat, pFill), old);
-                        }
-                        carveStartY = surfaceCellY + 2;
-                    }
+                    if (colWrites.ContainsKey(wy)) continue;
+                    var old = voxels[colOffset + (wy - minY) * spanX];
+                    if (old.IsBuilding || !IsSolid(old)) continue;
+
+                    cellsToCarve++;
+                    patches?.Add(new CellPos(cx, wy, cz), Voxel.Air, old);
                 }
-            }
-
-            // 3. Carve terrain headroom above the road surface (never touching buildings).
-            var carveHi = Math.Min(maxY, surfaceCellY + RoadGeometry.HeadroomCells);
-            for (var wy = carveStartY; wy <= carveHi; wy++)
-            {
-                if (wy < minY || wy > maxY) continue;
-                var old = voxels[colOffset + (wy - minY) * spanX];
-                if (old.IsBuilding || !IsSolid(old)) continue;
-
-                cellsToCarve++;
-                patches?.Add(new CellPos(cx, wy, cz), Voxel.Air, old);
             }
         }
 

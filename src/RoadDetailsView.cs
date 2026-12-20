@@ -1,3 +1,4 @@
+using System.Numerics;
 using Kiln;
 
 namespace CityPlanner;
@@ -6,75 +7,111 @@ internal sealed partial class PlannerMode
 {
     private enum PlannerTab : byte { Map = 0, RoadDetails = 1 }
 
+    private enum CutDragMode : byte
+    {
+        None = 0,
+        Move = 1,
+        ResizeLeft = 2,
+        ResizeRight = 3,
+        ResizeTop = 4,
+        ResizeBottom = 5,
+        ScaleTL = 6,
+        ScaleTR = 7,
+        ScaleBL = 8,
+        ScaleBR = 9,
+    }
+
     private PlannerTab _tab = PlannerTab.Map;
-    private ProfileSlot _editingSlot = ProfileSlot.Roadway;
+    private int _selectedBoxIdx;
     private string _presetName = "";
+
+    // Cutaway canvas view & drag state.
+    private float _cutZoom = 1f;
+    private CutDragMode _cutDragMode;
+    private int _cutDragBoxIdx = -1;
+    private bool _cutDragMirroredSide;
+    private int _cutDragStartCellX;
+    private int _cutDragStartCellY;
+    private CrossSectionBox? _cutDragOriginBox;
 
     private static readonly Color CutawayBg = new(11, 15, 24, 255);
     private static readonly Color CutawayGrid = new(255, 255, 255, 16);
-    private static readonly Color CutawayGridMajor = new(255, 255, 255, 34);
-    private static readonly Color GroundFill = new(48, 62, 46, 225);
-    private static readonly Color GroundGrass = new(96, 134, 78, 255);
-    private static readonly Color ZoneRoadFill = new(146, 122, 74, 235);
-    private static readonly Color ZoneCurbFill = new(176, 174, 164, 240);
-    private static readonly Color ZoneWalkFill = new(112, 136, 166, 235);
-    private static readonly Color ZoneMedianFill = new(102, 148, 92, 235);
-    private static readonly Color ZoneFoundFill = new(82, 86, 98, 240);
-    private static readonly Color ZoneParapetFill = new(156, 154, 146, 240);
+    private static readonly Color CutawayGridMajor = new(255, 255, 255, 36);
+    private static readonly Color GroundFill = new(42, 56, 40, 140);
+    private static readonly Color GroundGrass = new(104, 148, 84, 235);
+    private static readonly Color ZoneRoadFill = new(152, 126, 74, 232);
+    private static readonly Color ZoneCurbFill = new(182, 178, 166, 238);
+    private static readonly Color ZoneWalkFill = new(112, 138, 172, 232);
+    private static readonly Color ZoneMedianFill = new(104, 154, 94, 232);
+    private static readonly Color ZoneFoundFill = new(86, 92, 108, 238);
+    private static readonly Color ZoneWallFill = new(146, 122, 164, 236);
+    private static readonly Color ZoneCustomFill = new(116, 148, 152, 232);
+
+    private void CancelCutawayDrag()
+    {
+        _cutDragMode = CutDragMode.None;
+        _cutDragBoxIdx = -1;
+        _cutDragOriginBox = null;
+        _cutDragMirroredSide = false;
+    }
 
     private void DrawRoadDetailsTab(UiDraw ui, PlannerClientConfig s, float sideX, float sideW, float rightX, float rightW, float bodyTop, float bodyH, float u, bool creative)
     {
         var profile = RoadProfile.FromConfig(s);
+        if (profile.Boxes.Count == 0)
+            return;
+        _selectedBoxIdx = Math.Clamp(_selectedBoxIdx, 0, profile.Boxes.Count - 1);
 
-        // Left column: Material picker wired to the active cutaway slot.
-        DrawSlotMaterialPicker(ui, s, profile, sideX, bodyTop, sideW, bodyH, u, creative);
+        // Left column: Material picker wired to the currently selected cross-section box.
+        DrawBoxMaterialPicker(ui, s, profile, sideX, bodyTop, sideW, bodyH, u, creative);
 
-        // Right column: Top = Interactive Cross-Section Cutaway, Bottom = Profile Controls + Presets.
-        var cutawayH = Math.Clamp(bodyH * 0.47f, 0.28f * u, 0.44f * u);
+        // Right column: Top = Interactive Draggable/Resizable Cutaway Canvas, Bottom = Box Controls & Presets.
+        var cutawayH = Math.Clamp(bodyH * 0.50f, 0.30f * u, 0.48f * u);
         var gap = 0.012f * u;
         DrawCutawayCard(ui, s, profile, rightX, bodyTop, rightW, cutawayH, u);
 
         var bottomY = bodyTop + cutawayH + gap;
         var bottomH = bodyH - cutawayH - gap;
-        var ctrlW = (rightW - gap) * 0.56f;
+        var ctrlW = (rightW - gap) * 0.57f;
         var presetW = rightW - gap - ctrlW;
 
-        DrawRoadDetailControlsCard(ui, s, profile, rightX, bottomY, ctrlW, bottomH, u);
-        DrawPresetsCard(ui, s, profile, rightX + ctrlW + gap, bottomY, presetW, bottomH, u);
+        DrawSelectedBoxControlsCard(ui, s, profile, rightX, bottomY, ctrlW, bottomH, u);
+        DrawPresetsCard(ui, s, profile, rightX + ctrlW + gap, bottomY, presetW, bottomH, u, creative);
 
         // Keep left-click edge tracking fresh while on the Road Details tab (HandleMapInput does this on the Map tab).
         _leftButtonWasDown = ui.ButtonHeld(UiMouseButton.Left);
     }
 
-    private void DrawSlotMaterialPicker(UiDraw ui, PlannerClientConfig s, RoadProfile profile, float x, float y, float w, float h, float u, bool creative)
+    private void DrawBoxMaterialPicker(UiDraw ui, PlannerClientConfig s, RoadProfile profile, float x, float y, float w, float h, float u, bool creative)
     {
         var right = x + w;
         var curY = y;
         var gap = 0.006f * u;
         var btnH = 0.028f * u;
 
-        ui.DrawText(UiLayer.Window, x, curY, $"EDITING: {SlotTitle(_editingSlot).ToUpperInvariant()}", Gold, 0.0155f * u);
-        var activeMat = GetSlotRawMaterial(s, _editingSlot);
-        if (_editingSlot != ProfileSlot.Roadway && activeMat != 0)
+        var box = profile.Boxes[_selectedBoxIdx];
+        var primaryIdx = profile.PrimaryRoadIndex();
+        ui.DrawText(UiLayer.Window, x, curY, $"BOX MATERIAL: {box.Name.ToUpperInvariant()}", Gold, 0.015f * u, w - 0.10f * u);
+
+        if (_selectedBoxIdx != primaryIdx && box.MaterialId != 0)
         {
             var resetW = 0.095f * u;
-            if (DrawButton(ui, "slot_match_road", "Match Road", right - resetW, curY - 0.003f * u, resetW, 0.023f * u, u, false))
+            if (DrawButton(ui, "box_match_road", "Match Road", right - resetW, curY - 0.003f * u, resetW, 0.023f * u, u, false))
             {
-                SetSlotMaterial(s, _editingSlot, 0);
-                SaveConfigLater();
-                OnPlanEdited(immediatePreview: true);
+                profile.Boxes[_selectedBoxIdx] = box with { MaterialId = 0 };
+                ApplyProfileChange(s, profile, immediatePreview: true);
             }
         }
         curY += 0.024f * u;
 
-        // Current slot material readout card.
-        var cardH = 0.042f * u;
+        // Current selected box material readout card.
+        var cardH = 0.044f * u;
         ui.DrawRect(UiLayer.Window, x, curY, right, curY + cardH, CardBg, 0.005f * u, 0);
         ui.DrawRect(UiLayer.Window, x, curY, right, curY + cardH, GoldSoft, 0.005f * u, 1f);
-        var effMat = GetSlotEffectiveMaterial(profile, _editingSlot);
+        var effMat = profile.EffectiveMaterial(box);
         var effItem = FindMaterialItemId(effMat);
         var effName = effItem != 0 ? Items.DisplayName(new ItemId(effItem)) ?? $"Material {effMat}" : "None selected";
-        var subLabel = _editingSlot != ProfileSlot.Roadway && activeMat == 0
+        var subLabel = _selectedBoxIdx != primaryIdx && box.MaterialId == 0
             ? $"Matching: {effName}"
             : effName;
 
@@ -84,36 +121,13 @@ internal sealed partial class PlannerMode
             Place(ui, x + 8, curY + (cardH - iconSz) / 2f);
             ui.ImageTrimmed(curIcon, iconSz, iconSz);
         }
-        ui.DrawText(UiLayer.Window, x + iconSz + 16, curY + 0.006f * u, SlotTitle(_editingSlot), Gold, 0.0135f * u);
-        ui.DrawText(UiLayer.Window, x + iconSz + 16, curY + 0.021f * u, subLabel, White, 0.016f * u, w - iconSz - 24);
+        var dims = $"{box.WidthMetres:0.#}m × {box.HeightMetres:0.#}m · Y {box.MinY * 0.5f:+0.#;-0.#;0}..{box.MaxY * 0.5f:+0.#;-0.#;0}m";
+        ui.DrawText(UiLayer.Window, x + iconSz + 16, curY + 0.005f * u, dims, Gold, 0.0132f * u, w - iconSz - 24);
+        ui.DrawText(UiLayer.Window, x + iconSz + 16, curY + 0.022f * u, subLabel, White, 0.0155f * u, w - iconSz - 24);
         curY += cardH + 0.008f * u;
 
-        // 5 quick slot selector buttons (synced with clicking the cutaway).
-        (ProfileSlot Slot, string Label)[] slots =
-        [
-            (ProfileSlot.Roadway, "Road"),
-            (ProfileSlot.Curb, "Curb"),
-            (ProfileSlot.Sidewalk, "Walk"),
-            (ProfileSlot.Median, "Trim"),
-            (ProfileSlot.Foundation, "Wall"),
-        ];
-        var sw = (w - (slots.Length - 1) * gap) / slots.Length;
-        for (var i = 0; i < slots.Length; i++)
-        {
-            var (slot, lbl) = slots[i];
-            if (DrawButton(ui, $"slot_tab_{i}", lbl, x + i * (sw + gap), curY, sw, btnH * 0.90f, u, _editingSlot == slot))
-                _editingSlot = slot;
-        }
-        curY += btnH * 0.90f + 0.008f * u;
-
-        // Filter tabs: Roads | Blocks | All
-        var tabW = (w - 2 * gap) / 3f;
-        if (DrawButton(ui, "det_tab_roads", "Roads", x, curY, tabW, btnH * 0.88f, u, _filter == MaterialFilter.Roads))
-            _filter = MaterialFilter.Roads;
-        if (DrawButton(ui, "det_tab_blocks", "Blocks", x + tabW + gap, curY, tabW, btnH * 0.88f, u, _filter == MaterialFilter.Blocks))
-            _filter = MaterialFilter.Blocks;
-        if (DrawButton(ui, "det_tab_all", "All", x + 2 * (tabW + gap), curY, tabW, btnH * 0.88f, u, _filter == MaterialFilter.All))
-            _filter = MaterialFilter.All;
+        // 4 material filter tabs: Roads | Blocks | Terrain | All
+        DrawMaterialFilterRow(ui, "det_tab", x, curY, w, btnH * 0.88f, gap, u);
         curY += btnH * 0.88f + 0.007f * u;
 
         // Search input box.
@@ -141,11 +155,10 @@ internal sealed partial class PlannerMode
         var listH = Math.Max(0.12f * u, y + h - curY);
         DrawMaterialListBox(ui, "det_mat_list", x, curY, w, listH, u, creative, effMat, picked =>
         {
-            SetSlotMaterial(s, _editingSlot, picked.MaterialId);
-            SaveConfigLater();
-            OnPlanEdited(immediatePreview: true);
+            profile.Boxes[_selectedBoxIdx] = profile.Boxes[_selectedBoxIdx] with { MaterialId = picked.MaterialId };
+            ApplyProfileChange(s, profile, immediatePreview: true);
             var label = Items.DisplayName(new ItemId(picked.ItemId)) ?? $"Material {picked.MaterialId}";
-            log.Info($"selected {_editingSlot} material: {picked.MaterialId} ({label})");
+            log.Info($"selected box '{box.Name}' material: {picked.MaterialId} ({label})");
         });
     }
 
@@ -158,498 +171,670 @@ internal sealed partial class PlannerMode
 
         var pad = 0.012f * u;
         var headerY = y + pad;
-        ui.DrawText(UiLayer.Window, x + pad, headerY, "CROSS-SECTION CUTAWAY", Gold, 0.0155f * u);
-        var hintText = "Click any layer to choose its material";
-        var hw = ui.MeasureText("CROSS-SECTION CUTAWAY", 0.0155f * u).Width;
-        ui.DrawText(UiLayer.Window, x + pad + hw + 0.014f * u, headerY + 0.001f * u, hintText, Soft, 0.0145f * u);
+        ui.DrawText(UiLayer.Window, x + pad, headerY + 0.002f * u, "CROSS-SECTION EDITOR", Gold, 0.015f * u);
+        var hdrW = ui.MeasureText("CROSS-SECTION EDITOR", 0.015f * u).Width;
+        ui.DrawText(UiLayer.Window, x + pad + hdrW + 0.012f * u, headerY + 0.003f * u,
+            "Drag box to move · Edges to resize · Corners to scale (0.5 m grid)", Soft, 0.0138f * u);
 
-        var totalSummary = $"Total: {p.TotalWidthMetres:0.#} m  (Road {p.ClampedRoadWidth}m" +
-            (p.LeftCurbCells + p.RightCurbCells > 0 ? $" + Curb {(p.LeftCurbCells + p.RightCurbCells) * 0.5f:0.#}m" : "") +
-            (p.LeftSidewalkCells + p.RightSidewalkCells > 0 ? $" + Walk {(p.LeftSidewalkCells + p.RightSidewalkCells) * 0.5f:0.#}m" : "") + ")";
-        var tsw = ui.MeasureText(totalSummary, 0.0155f * u).Width;
-        ui.DrawText(UiLayer.Window, right - pad - tsw, headerY, totalSummary, White, 0.0155f * u);
+        // Zoom buttons on top-right of cutaway card.
+        var zBtnH = 0.023f * u;
+        var zBtnW = 0.026f * u;
+        var zGap = 0.004f * u;
+        var fitW = 0.038f * u;
+        var zRight = right - pad;
+        if (DrawButton(ui, "cut_fit", "Fit", zRight - fitW, headerY - 1f, fitW, zBtnH, u, false))
+            _cutZoom = 1f;
+        if (DrawButton(ui, "cut_zin", "+", zRight - fitW - zGap - zBtnW, headerY - 1f, zBtnW, zBtnH, u, false))
+            _cutZoom = Math.Clamp(_cutZoom * 1.25f, 0.55f, 2.4f);
+        if (DrawButton(ui, "cut_zout", "-", zRight - fitW - 2 * (zGap + zBtnW), headerY - 1f, zBtnW, zBtnH, u, false))
+            _cutZoom = Math.Clamp(_cutZoom / 1.25f, 0.55f, 2.4f);
 
-        // Bottom swatch bar (5 clickable pills showing exact material icons & names for every layer).
-        var pillH = 0.044f * u;
-        var pillY = bottom - pad - pillH;
+        var totalText = $"Total: {p.TotalWidthMetres:0.#} m";
+        var ttw = ui.MeasureText(totalText, 0.0145f * u).Width;
+        ui.DrawText(UiLayer.Window, zRight - fitW - 2 * (zGap + zBtnW) - ttw - 0.014f * u, headerY + 0.002f * u, totalText, White, 0.0145f * u);
 
-        // Cutaway canvas area between header and bottom swatch bar.
-        var canvasX0 = x + pad + 0.044f * u; // room for elevation ruler on left
+        // Cutaway blueprint canvas bounds.
+        var canvasX0 = x + pad + 0.044f * u;
         var canvasX1 = right - pad;
-        var canvasY0 = headerY + 0.026f * u;
-        var canvasY1 = pillY - 0.010f * u;
+        var canvasY0 = headerY + zBtnH + 0.008f * u;
+        var canvasY1 = bottom - pad - 0.022f * u;
         var canvasW = Math.Max(80f, canvasX1 - canvasX0);
         var canvasH = Math.Max(60f, canvasY1 - canvasY0);
 
-        // Scale cells so full road + 3 cells of natural terrain on each side fits cleanly.
-        var roadTotalCells = p.LeftOuterCells + p.RightOuterCells;
-        var totalSceneCellsX = MathF.Max(14f, roadTotalCells + 6f);
-        var pxPerCellX = canvasW / totalSceneCellsX;
-        var pxPerCellY = canvasH / 7.5f; // spans roughly +2.5 cells above to -5.0 cells below
-        var cellPx = Math.Clamp(MathF.Min(pxPerCellX, pxPerCellY), 10f, 0.048f * u);
-
-        // Center road cross-section horizontally; road surface (0.0 m) sits at 52% down the canvas.
-        var roadPixelW = roadTotalCells * cellPx;
-        var leftEdgeX = canvasX0 + (canvasW - roadPixelW) / 2f;
-        var centerX = leftEdgeX + p.LeftOuterCells * cellPx;
-        var baseY = canvasY0 + canvasH * 0.52f; // 0.0 m road top surface
-
-        // Draw blueprint grid & elevation ruler (+1.0 m down to -1.5 m).
-        for (var ey = -4; ey <= 2; ey++)
+        // Compute dynamic auto-fit cell scale based on all boxes (with room to drag higher/wider).
+        var maxHalfX = MathF.Max(10f, p.MaxOuterCells + 3.5f);
+        var maxYCell = 6;
+        var minYCell = -4;
+        foreach (var b in p.Boxes)
         {
-            var gy = baseY - ey * cellPx;
-            if (gy < canvasY0 || gy > canvasY1) continue;
-            var major = (ey & 1) == 0;
-            ui.DrawRect(UiLayer.Window, canvasX0, gy, canvasX1, gy + 1f, major ? CutawayGridMajor : CutawayGrid, 0, 0);
-            if (major || ey == 1)
+            if (b.MaxY + 2 > maxYCell) maxYCell = b.MaxY + 2;
+            if (b.MinY - 2 < minYCell) minYCell = b.MinY - 2;
+        }
+        var spanYCells = Math.Max(10, maxYCell - minYCell);
+        var baseCellPx = MathF.Min(canvasW / (2f * maxHalfX), canvasH / spanYCells);
+        var cellPx = Math.Clamp(baseCellPx * _cutZoom, 10f, 0.056f * u);
+
+        // Mouse wheel zooms cutaway when hovering it.
+        var wheel = Interlocked.Exchange(ref _wheelNotches, 0);
+        if (wheel != 0 && ui.Pointer is { } wp && wp.X >= canvasX0 && wp.X <= canvasX1 && wp.Y >= canvasY0 && wp.Y <= canvasY1)
+            _cutZoom = Math.Clamp(_cutZoom * MathF.Pow(1.16f, wheel), 0.55f, 2.4f);
+
+        var centerX = canvasX0 + canvasW * 0.5f;
+        var midCellY = (maxYCell + minYCell) * 0.5f;
+        var groundY = canvasY0 + canvasH * 0.5f + midCellY * cellPx;
+        groundY = Math.Clamp(groundY, canvasY0 + 3f * cellPx, canvasY1 - 1.5f * cellPx);
+
+        float CellToX(float cx) => centerX + cx * cellPx;
+        float CellToY(float cy) => groundY - cy * cellPx;
+        int ScreenToCellX(float sx) => (int)MathF.Round((sx - centerX) / cellPx);
+        int ScreenToCellY(float sy) => (int)MathF.Round((groundY - sy) / cellPx);
+
+        // 1. Draw translucent ground reference zone below Y = 0 and crisp 0.5 m blueprint grid.
+        if (groundY < canvasY1)
+        {
+            ui.DrawRect(UiLayer.Window, canvasX0, groundY, canvasX1, canvasY1, GroundFill, 0, 0);
+            ui.DrawRect(UiLayer.Window, canvasX0, groundY - 1f, canvasX1, groundY + 1.5f, GroundGrass, 0, 0);
+        }
+
+        // Horizontal grid lines + left elevation ruler.
+        var firstGy = (int)MathF.Floor((groundY - canvasY1) / cellPx);
+        var lastGy = (int)MathF.Ceiling((groundY - canvasY0) / cellPx);
+        for (var cy = firstGy; cy <= lastGy; cy++)
+        {
+            var sy = CellToY(cy);
+            if (sy < canvasY0 || sy > canvasY1) continue;
+            var major = (cy & 1) == 0;
+            if (cy != 0)
+                ui.DrawRect(UiLayer.Window, canvasX0, sy, canvasX1, sy + 1f, major ? CutawayGridMajor : CutawayGrid, 0, 0);
+            if (major && (cellPx >= 15f || cy % 2 == 0))
             {
-                var elevM = ey * 0.5f;
-                var lbl = elevM > 0 ? $"+{elevM:0.0}m" : $"{elevM:0.0}m";
-                var (lw, lh) = ui.MeasureText(lbl, 0.0125f * u);
-                ui.DrawText(UiLayer.Window, canvasX0 - lw - 6f, gy - lh / 2f, lbl, ey == 0 ? Gold : Soft, 0.0125f * u);
+                var elevM = cy * 0.5f;
+                var lbl = elevM > 0 ? $"+{elevM:0}m" : $"{elevM:0}m";
+                var (lw, lh) = ui.MeasureText(lbl, 0.012f * u);
+                ui.DrawText(UiLayer.Window, canvasX0 - lw - 6f, sy - lh / 2f, lbl, cy == 0 ? GroundGrass : Soft, 0.012f * u);
             }
         }
-        var gridStartX = centerX - MathF.Floor((centerX - canvasX0) / cellPx) * cellPx;
-        for (var gx = gridStartX; gx <= canvasX1; gx += cellPx)
-            ui.DrawRect(UiLayer.Window, gx, canvasY0, gx + 1f, canvasY1, CutawayGrid, 0, 0);
 
-        // Natural terrain banks on far left (level) and far right (sloped drop-off to showcase retaining wall & parapet).
-        var roadRightX = centerX + p.RightOuterCells * cellPx;
-        var groundBottomY = Math.Min(canvasY1, baseY + 3.2f * cellPx);
-        var leftGroundTopY = baseY + 0.1f * cellPx;
-        if (leftEdgeX > canvasX0)
+        // Vertical grid lines + bottom distance ruler.
+        var firstGx = (int)MathF.Floor((canvasX0 - centerX) / cellPx);
+        var lastGx = (int)MathF.Ceiling((canvasX1 - centerX) / cellPx);
+        for (var cx = firstGx; cx <= lastGx; cx++)
         {
-            ui.DrawRect(UiLayer.Window, canvasX0, leftGroundTopY, leftEdgeX, groundBottomY, GroundFill, 0, 0);
-            ui.DrawRect(UiLayer.Window, canvasX0, leftGroundTopY, leftEdgeX, leftGroundTopY + 3f, GroundGrass, 0, 0);
-            ui.DrawText(UiLayer.Window, canvasX0 + 6f, leftGroundTopY + 6f, "Ground", Soft, 0.0125f * u);
-        }
-        var rightDropTopY = Math.Min(groundBottomY - 8f, baseY + 2.4f * cellPx);
-        if (roadRightX < canvasX1)
-        {
-            ui.DrawRect(UiLayer.Window, roadRightX, rightDropTopY, canvasX1, groundBottomY, GroundFill, 0, 0);
-            ui.DrawRect(UiLayer.Window, roadRightX, rightDropTopY, canvasX1, rightDropTopY + 3f, GroundGrass, 0, 0);
-            ui.DrawText(UiLayer.Window, roadRightX + 6f, rightDropTopY - 16f, "Drop-off", Soft, 0.012f * u);
+            var sx = CellToX(cx);
+            if (sx < canvasX0 || sx > canvasX1) continue;
+            var major = (cx & 1) == 0;
+            ui.DrawRect(UiLayer.Window, sx, canvasY0, sx + 1f, canvasY1,
+                cx == 0 ? GoldSoft : major ? CutawayGridMajor : CutawayGrid, 0, 0);
+            if (cx % 4 == 0)
+            {
+                var distM = cx * 0.5f;
+                var lbl = cx == 0 ? "0" : $"{distM:+0;-0}m";
+                var lw = ui.MeasureText(lbl, 0.0115f * u).Width;
+                ui.DrawText(UiLayer.Window, sx - lw / 2f, canvasY1 + 3f, lbl, cx == 0 ? Gold : Soft, 0.0115f * u);
+            }
         }
 
-        // Collect clickable cutaway rectangles (drawn back-to-front).
-        var hitZones = new List<(float X0, float Y0, float X1, float Y1, ProfileSlot Slot)>(8);
+        // 2. Build rendered box list (primary + mirrored twins) and run hover/drag hit-testing.
         var ptr = ui.Pointer;
-        var clickedLeft = ui.ButtonHeld(UiMouseButton.Left) && !_leftButtonWasDown;
+        var leftDown = ui.ButtonHeld(UiMouseButton.Left);
+        var leftJustPressed = leftDown && !_leftButtonWasDown;
+        var leftJustReleased = !leftDown && _leftButtonWasDown;
 
-        // Helper to draw one architectural cross-section block.
-        void DrawZoneBlock(float bx0, float by0, float bx1, float by1, Color fill, ProfileSlot slot, string? label, bool masonryLines = false)
+        // Handle active drag updates BEFORE drawing so boxes follow the cursor with zero lag.
+        if (_cutDragMode != CutDragMode.None && _cutDragBoxIdx >= 0 && _cutDragBoxIdx < p.Boxes.Count && _cutDragOriginBox is { } orig)
         {
-            var selected = _editingSlot == slot;
-            var hovered = ptr is { } mp && mp.X >= bx0 && mp.X <= bx1 && mp.Y >= by0 && mp.Y <= by1;
-            var actualFill = hovered
-                ? new Color((byte)Math.Min(255, fill.R + 22), (byte)Math.Min(255, fill.G + 22), (byte)Math.Min(255, fill.B + 22), fill.A)
-                : fill;
-            ui.DrawRect(UiLayer.Window, bx0, by0, bx1, by1, actualFill, 2f, 0);
-
-            if (masonryLines)
+            if (leftDown && ptr is { } mp)
             {
-                var lineCol = new Color(20, 24, 34, 105);
-                for (var ly = by0 + cellPx * 0.55f; ly < by1 - 3f; ly += cellPx * 0.65f)
-                    ui.DrawRect(UiLayer.Window, bx0 + 2f, ly, bx1 - 2f, ly + 1.2f, lineCol, 0, 0);
-            }
-
-            var border = selected ? Gold : hovered ? White : new Color(255, 255, 255, 95);
-            var thick = selected ? 2.5f : hovered ? 1.8f : 1.1f;
-            ui.DrawRect(UiLayer.Window, bx0, by0, bx1, by1, border, 2f, thick);
-
-            if (label is not null && bx1 - bx0 >= 32f && by1 - by0 >= 14f)
-            {
-                var lsz = 0.013f * u;
-                var (lw, lh) = ui.MeasureText(label, lsz);
-                if (lw <= bx1 - bx0 - 6f)
-                    ui.DrawText(UiLayer.Window, (bx0 + bx1 - lw) / 2f, (by0 + by1 - lh) / 2f, label, White, lsz);
-            }
-
-            hitZones.Add((bx0, by0, bx1, by1, slot));
-        }
-
-        // 1. Foundation / Retaining Wall underneath the full cross-section deck.
-        var deckBottomY = baseY + cellPx;
-        DrawZoneBlock(leftEdgeX, deckBottomY, roadRightX, groundBottomY, ZoneFoundFill, ProfileSlot.Foundation,
-            "Foundation / Retaining Wall", masonryLines: true);
-
-        // 2. Roadway (drawn as continuous deck across [-roadHalf, +roadHalf]).
-        var roadX0 = centerX - p.RoadHalfCells * cellPx;
-        var roadX1 = centerX + p.RoadHalfCells * cellPx;
-        DrawZoneBlock(roadX0, baseY, roadX1, deckBottomY, ZoneRoadFill, ProfileSlot.Roadway,
-            p.EffectiveMedianCells > 0 ? null : $"Roadway {p.ClampedRoadWidth}m");
-
-        // 3. Center Trim / Median (if active).
-        if (p.EffectiveMedianCells > 0)
-        {
-            var medHalfPx = p.EffectiveMedianCells * 0.5f * cellPx;
-            var medTopY = baseY - p.MedianElevationDelta * cellPx;
-            DrawZoneBlock(centerX - medHalfPx, medTopY, centerX + medHalfPx, deckBottomY, ZoneMedianFill, ProfileSlot.Median,
-                p.EffectiveMedianCells >= 2 ? "Median" : null);
-            // Draw left/right lane labels cleanly on either side of the median.
-            var laneW = (centerX - medHalfPx) - roadX0;
-            if (laneW >= 34f)
-            {
-                var (lw, lh) = ui.MeasureText("Road", 0.0125f * u);
-                ui.DrawText(UiLayer.Window, roadX0 + (laneW - lw) / 2f, baseY + (cellPx - lh) / 2f, "Road", White, 0.0125f * u);
-                ui.DrawText(UiLayer.Window, centerX + medHalfPx + (laneW - lw) / 2f, baseY + (cellPx - lh) / 2f, "Road", White, 0.0125f * u);
-            }
-        }
-
-        // 4. Left & Right Curbs (if active).
-        var curbTopY = baseY - p.CurbElevationDelta * cellPx;
-        var lCurbX0 = roadX0 - p.LeftCurbCells * cellPx;
-        var rCurbX1 = roadX1 + p.RightCurbCells * cellPx;
-        if (p.LeftCurbCells > 0)
-            DrawZoneBlock(lCurbX0, curbTopY, roadX0, deckBottomY, ZoneCurbFill, ProfileSlot.Curb, null);
-        if (p.RightCurbCells > 0)
-            DrawZoneBlock(roadX1, curbTopY, rCurbX1, deckBottomY, ZoneCurbFill, ProfileSlot.Curb, null);
-
-        // 5. Left & Right Sidewalks (if active).
-        var walkTopY = baseY - p.SidewalkElevationDelta * cellPx;
-        if (p.LeftSidewalkCells > 0)
-            DrawZoneBlock(leftEdgeX, walkTopY, lCurbX0, deckBottomY, ZoneWalkFill, ProfileSlot.Sidewalk,
-                $"Walk {p.LeftSidewalkCells * 0.5f:0.#}m");
-        if (p.RightSidewalkCells > 0)
-            DrawZoneBlock(rCurbX1, walkTopY, roadRightX, deckBottomY, ZoneWalkFill, ProfileSlot.Sidewalk,
-                $"Walk {p.RightSidewalkCells * 0.5f:0.#}m");
-
-        // 6. Optional Drop-off Parapet shown on the right cliff drop-off edge.
-        if (p.DropoffParapet)
-        {
-            var parX0 = roadRightX - cellPx;
-            var outerTopY = p.RightSidewalkCells > 0 ? walkTopY : p.RightCurbCells > 0 ? curbTopY : baseY;
-            var parTopY = outerTopY - cellPx;
-            DrawZoneBlock(parX0, parTopY, roadRightX, outerTopY, ZoneParapetFill, ProfileSlot.Curb, null);
-            var (pw, _) = ui.MeasureText("Parapet", 0.0115f * u);
-            ui.DrawText(UiLayer.Window, parX0 + (cellPx - pw) / 2f, parTopY - 0.016f * u, "Parapet", Gold, 0.0115f * u);
-        }
-
-        // Dimension callout brackets along the top of the cross-section.
-        var dimY = Math.Min(curbTopY, walkTopY) - (p.DropoffParapet ? 1.35f * cellPx : 0.65f * cellPx);
-        dimY = Math.Max(canvasY0 + 6f, dimY);
-        DrawDimBracket(ui, leftEdgeX, roadRightX, dimY, $"{p.TotalWidthMetres:0.#} m total", Gold, u);
-
-        // Apply click hit-testing (topmost drawn zone wins).
-        if (clickedLeft && ptr is { } clickPos)
-        {
-            for (var i = hitZones.Count - 1; i >= 0; i--)
-            {
-                var hz = hitZones[i];
-                if (clickPos.X >= hz.X0 && clickPos.X <= hz.X1 && clickPos.Y >= hz.Y0 && clickPos.Y <= hz.Y1)
+                var curCx = ScreenToCellX(mp.X);
+                var curCy = ScreenToCellY(mp.Y);
+                var dx = curCx - _cutDragStartCellX;
+                var dy = curCy - _cutDragStartCellY;
+                var updated = ApplyCutawayDrag(orig, _cutDragMode, _cutDragMirroredSide, dx, dy);
+                if (updated != p.Boxes[_cutDragBoxIdx])
                 {
-                    _editingSlot = hz.Slot;
-                    break;
+                    p.Boxes[_cutDragBoxIdx] = updated;
+                    ApplyProfileChange(s, p, immediatePreview: false);
                 }
             }
-        }
-
-        // Bottom 5 clickable layer-material swatch pills.
-        (ProfileSlot Slot, string Title, Color Swatch, bool Active)[] pills =
-        [
-            (ProfileSlot.Roadway, "Roadway", ZoneRoadFill, true),
-            (ProfileSlot.Curb, "Curb", ZoneCurbFill, p.CurbStyle != CurbStyle.None),
-            (ProfileSlot.Sidewalk, "Sidewalk", ZoneWalkFill, p.SidewalkEnabled),
-            (ProfileSlot.Median, "Center Trim", ZoneMedianFill, p.EffectiveMedianCells > 0),
-            (ProfileSlot.Foundation, "Foundation", ZoneFoundFill, true),
-        ];
-
-        var pGap = 0.007f * u;
-        var pillW = (w - 2 * pad - (pills.Length - 1) * pGap) / pills.Length;
-        for (var i = 0; i < pills.Length; i++)
-        {
-            var (slot, title, swatch, layerActive) = pills[i];
-            var px = x + pad + i * (pillW + pGap);
-            var selected = _editingSlot == slot;
-
-            Place(ui, px, pillY);
-            if (ui.Selectable($"##cut_pill_{i}", selected, pillW, pillH))
-                _editingSlot = slot;
-            var r = ui.LastItem;
-
-            var bg = selected ? ButtonActive : r.Hovered ? new Color(56, 68, 96, 235) : CardBg;
-            var edge = selected ? Gold : r.Hovered ? White : GoldSoft;
-            ui.DrawRect(UiLayer.Window, r.MinX, r.MinY, r.MaxX, r.MaxY, bg, 0.004f * u, 0);
-            ui.DrawRect(UiLayer.Window, r.MinX, r.MinY, r.MinX + 4f, r.MaxY, layerActive ? swatch : new Color(90, 96, 110, 140), 2f, 0);
-            ui.DrawRect(UiLayer.Window, r.MinX, r.MinY, r.MaxX, r.MaxY, edge, 0.004f * u, selected ? 1.8f : 1f);
-
-            var rawMat = GetSlotRawMaterial(s, slot);
-            var effMat = GetSlotEffectiveMaterial(p, slot);
-            var itemId = FindMaterialItemId(effMat);
-            var iconSz = 0.026f * u;
-            if (itemId != 0 && Ui.ItemImage(new ItemId(itemId)) is { } pIcon)
+            if (leftJustReleased || !leftDown)
             {
-                Place(ui, r.MinX + 8f, r.MinY + (pillH - iconSz) / 2f);
-                ui.ImageTrimmed(pIcon, iconSz, iconSz);
-            }
-
-            var tx = r.MinX + iconSz + 13f;
-            var twMax = r.Width - iconSz - 18f;
-            var statusTag = !layerActive ? $"{title} (Off)" : title;
-            var matLabel = slot != ProfileSlot.Roadway && rawMat == 0
-                ? "Match Road"
-                : itemId != 0 ? Items.DisplayName(new ItemId(itemId)) ?? $"Mat {effMat}" : "None";
-
-            ui.DrawText(UiLayer.Window, tx, r.MinY + 0.005f * u, statusTag, selected ? Gold : layerActive ? White : Soft, 0.013f * u, twMax);
-            ui.DrawText(UiLayer.Window, tx, r.MinY + 0.021f * u, matLabel, layerActive ? Soft : new Color(150, 156, 170, 140), 0.013f * u, twMax);
-        }
-    }
-
-    private static void DrawDimBracket(UiDraw ui, float x0, float x1, float y, string text, Color color, float u)
-    {
-        if (x1 - x0 < 24f) return;
-        ui.DrawRect(UiLayer.Window, x0, y - 4f, x0 + 1.5f, y + 5f, color, 0, 0);
-        ui.DrawRect(UiLayer.Window, x1 - 1.5f, y - 4f, x1, y + 5f, color, 0, 0);
-        var (tw, th) = ui.MeasureText(text, 0.0135f * u);
-        var mid = (x0 + x1) / 2f;
-        var gapHalf = tw / 2f + 6f;
-        if (mid - gapHalf > x0 + 3f)
-            ui.DrawRect(UiLayer.Window, x0, y, mid - gapHalf, y + 1.2f, color, 0, 0);
-        if (mid + gapHalf < x1 - 3f)
-            ui.DrawRect(UiLayer.Window, mid + gapHalf, y, x1, y + 1.2f, color, 0, 0);
-        ui.DrawText(UiLayer.Window, mid - tw / 2f, y - th / 2f, text, color, 0.0135f * u);
-    }
-
-    private void DrawRoadDetailControlsCard(UiDraw ui, PlannerClientConfig s, RoadProfile p, float x, float y, float w, float h, float u)
-    {
-        var right = x + w;
-        ui.DrawRect(UiLayer.Window, x, y, right, y + h, CardBg, 0.006f * u, 0);
-        ui.DrawRect(UiLayer.Window, x, y, right, y + h, GoldSoft, 0.006f * u, 1f);
-
-        var pad = 0.012f * u;
-        var ix = x + pad;
-        var iw = w - 2 * pad;
-        var curY = y + pad;
-        var gap = 0.006f * u;
-        var btnH = 0.028f * u;
-        var lblW = 0.115f * u;
-        var ctrlX = ix + lblW;
-        var ctrlW = iw - lblW;
-
-        ui.DrawText(UiLayer.Window, ix, curY, "ROAD PROFILE SETTINGS", Gold, 0.015f * u);
-        var slopeNote = p.HasDetails ? "Graded Slope (auto for detailed roads)" : "Plain road";
-        var snw = ui.MeasureText(slopeNote, 0.0135f * u).Width;
-        ui.DrawText(UiLayer.Window, ix + iw - snw, curY + 0.001f * u, slopeNote, Soft, 0.0135f * u);
-        curY += 0.025f * u;
-
-        // 1. Roadway Width (1-8 m)
-        var widthVal = Math.Clamp(s.RoadWidthMetres, 1, 8);
-        ui.DrawText(UiLayer.Window, ix, curY + 0.004f * u, $"Roadway: {widthVal} m", White, 0.016f * u);
-        using (ui.FontSize(0.016f * u))
-        using (ui.PushColor(UiColorSlot.FrameBg, PanelBg))
-        using (ui.PushColor(UiColorSlot.SliderGrab, Gold))
-        {
-            Place(ui, ctrlX, curY);
-            ui.NextItemWidth(ctrlW);
-            if (ui.Slider("##det_road_width", ref widthVal, 1, 8))
-            {
-                s.RoadWidthMetres = widthVal;
-                SaveConfigLater();
-                OnPlanEdited(immediatePreview: false);
-            }
-        }
-        curY += 0.034f * u;
-
-        // 2. Curbs: Style (None | Flush | Raised +0.5m)
-        ui.DrawText(UiLayer.Window, ix, curY + 0.005f * u, "Curbs", White, 0.016f * u);
-        var triW = (ctrlW - 2 * gap) / 3f;
-        if (DrawButton(ui, "curb_none", "None", ctrlX, curY, triW, btnH, u, p.CurbStyle == CurbStyle.None))
-        {
-            s.CurbStyle = (int)CurbStyle.None;
-            SaveConfigLater();
-            OnPlanEdited(immediatePreview: true);
-        }
-        if (DrawButton(ui, "curb_flush", "Flush", ctrlX + triW + gap, curY, triW, btnH, u, p.CurbStyle == CurbStyle.Flush))
-        {
-            s.CurbStyle = (int)CurbStyle.Flush;
-            _editingSlot = ProfileSlot.Curb;
-            SaveConfigLater();
-            OnPlanEdited(immediatePreview: true);
-        }
-        if (DrawButton(ui, "curb_raised", "Raised +0.5m", ctrlX + 2 * (triW + gap), curY, triW, btnH, u, p.CurbStyle == CurbStyle.Raised))
-        {
-            s.CurbStyle = (int)CurbStyle.Raised;
-            _editingSlot = ProfileSlot.Curb;
-            SaveConfigLater();
-            OnPlanEdited(immediatePreview: true);
-        }
-        curY += btnH + 0.006f * u;
-
-        // Curb width & sides
-        var curbOn = p.CurbStyle != CurbStyle.None;
-        ui.DrawText(UiLayer.Window, ix + 0.010f * u, curY + 0.005f * u, "Curb Size / Side", Soft, 0.0145f * u);
-        var cwPart = (ctrlW - gap) * 0.38f;
-        var csPart = ctrlW - gap - cwPart;
-        var cw2 = (cwPart - gap) / 2f;
-        if (DrawButton(ui, "curb_w1", "0.5m", ctrlX, curY, cw2, btnH * 0.90f, u, p.ClampedCurbCells == 1, enabled: curbOn))
-        {
-            s.CurbWidthCells = 1;
-            SaveConfigLater();
-            OnPlanEdited(immediatePreview: true);
-        }
-        if (DrawButton(ui, "curb_w2", "1.0m", ctrlX + cw2 + gap, curY, cw2, btnH * 0.90f, u, p.ClampedCurbCells == 2, enabled: curbOn))
-        {
-            s.CurbWidthCells = 2;
-            SaveConfigLater();
-            OnPlanEdited(immediatePreview: true);
-        }
-        DrawSidesRow(ui, "curb_side", ctrlX + cwPart + gap, curY, csPart, btnH * 0.90f, gap, u, p.CurbSides, curbOn, side =>
-        {
-            s.CurbSides = (int)side;
-            SaveConfigLater();
-            OnPlanEdited(immediatePreview: true);
-        });
-        curY += btnH * 0.90f + 0.011f * u;
-
-        // 3. Sidewalks: OFF/ON + Width stepper
-        ui.DrawText(UiLayer.Window, ix, curY + 0.005f * u, "Sidewalks", White, 0.016f * u);
-        var onOffW = 0.088f * u;
-        if (DrawButton(ui, "sw_toggle", p.SidewalkEnabled ? "Sidewalk: ON" : "Sidewalk: OFF", ctrlX, curY, onOffW * 1.25f, btnH, u, p.SidewalkEnabled))
-        {
-            s.SidewalkEnabled = !s.SidewalkEnabled;
-            if (s.SidewalkEnabled) _editingSlot = ProfileSlot.Sidewalk;
-            SaveConfigLater();
-            OnPlanEdited(immediatePreview: true);
-        }
-        var swStepX = ctrlX + onOffW * 1.25f + gap;
-        var swStepW = ctrlW - onOffW * 1.25f - gap;
-        var stepBtn = 0.032f * u;
-        var readW = Math.Max(0.050f * u, swStepW - 2 * stepBtn - 2 * gap);
-        if (DrawButton(ui, "sw_minus", "-", swStepX, curY, stepBtn, btnH, u, false, enabled: p.SidewalkEnabled && p.ClampedSidewalkCells > 1))
-        {
-            s.SidewalkWidthCells = Math.Max(1, p.ClampedSidewalkCells - 1);
-            SaveConfigLater();
-            OnPlanEdited(immediatePreview: true);
-        }
-        ui.DrawRect(UiLayer.Window, swStepX + stepBtn + gap, curY, swStepX + stepBtn + gap + readW, curY + btnH, PanelBg, 0.004f * u, 0);
-        var swText = $"{p.ClampedSidewalkCells * 0.5f:0.0} m";
-        var (swtw, swth) = ui.MeasureText(swText, 0.0155f * u);
-        ui.DrawText(UiLayer.Window, swStepX + stepBtn + gap + (readW - swtw) / 2f, curY + (btnH - swth) / 2f, swText,
-            p.SidewalkEnabled ? White : Soft, 0.0155f * u);
-        if (DrawButton(ui, "sw_plus", "+", swStepX + stepBtn + gap + readW + gap, curY, stepBtn, btnH, u, false, enabled: p.SidewalkEnabled && p.ClampedSidewalkCells < 8))
-        {
-            s.SidewalkWidthCells = Math.Min(8, p.ClampedSidewalkCells + 1);
-            SaveConfigLater();
-            OnPlanEdited(immediatePreview: true);
-        }
-        curY += btnH + 0.006f * u;
-
-        // Sidewalk sides
-        ui.DrawText(UiLayer.Window, ix + 0.010f * u, curY + 0.005f * u, "Sidewalk Sides", Soft, 0.0145f * u);
-        DrawSidesRow(ui, "sw_side", ctrlX, curY, ctrlW, btnH * 0.90f, gap, u, p.SidewalkSides, p.SidewalkEnabled, side =>
-        {
-            s.SidewalkSides = (int)side;
-            SaveConfigLater();
-            OnPlanEdited(immediatePreview: true);
-        });
-        curY += btnH * 0.90f + 0.011f * u;
-
-        // 4. Center Trim / Median
-        ui.DrawText(UiLayer.Window, ix, curY + 0.005f * u, "Center Trim", White, 0.016f * u);
-        var medAllowed = p.ClampedRoadWidth >= 2;
-        if (DrawButton(ui, "med_none", "None", ctrlX, curY, triW, btnH, u, p.MedianStyle == MedianStyle.None))
-        {
-            s.MedianStyle = (int)MedianStyle.None;
-            SaveConfigLater();
-            OnPlanEdited(immediatePreview: true);
-        }
-        if (DrawButton(ui, "med_flush", "Flush", ctrlX + triW + gap, curY, triW, btnH, u, p.MedianStyle == MedianStyle.Flush, enabled: medAllowed))
-        {
-            s.MedianStyle = (int)MedianStyle.Flush;
-            _editingSlot = ProfileSlot.Median;
-            SaveConfigLater();
-            OnPlanEdited(immediatePreview: true);
-        }
-        if (DrawButton(ui, "med_raised", "Raised +0.5m", ctrlX + 2 * (triW + gap), curY, triW, btnH, u, p.MedianStyle == MedianStyle.Raised, enabled: medAllowed))
-        {
-            s.MedianStyle = (int)MedianStyle.Raised;
-            _editingSlot = ProfileSlot.Median;
-            SaveConfigLater();
-            OnPlanEdited(immediatePreview: true);
-        }
-        curY += btnH + 0.006f * u;
-
-        var medOn = p.MedianStyle != MedianStyle.None && medAllowed;
-        ui.DrawText(UiLayer.Window, ix + 0.010f * u, curY + 0.005f * u, "Center Width", Soft, 0.0145f * u);
-        var halfCtrl = (ctrlW - gap) / 2f;
-        if (DrawButton(ui, "med_w1", "0.5 m (1 block)", ctrlX, curY, halfCtrl, btnH * 0.90f, u, p.ClampedMedianCells == 1, enabled: medOn))
-        {
-            s.MedianWidthCells = 1;
-            SaveConfigLater();
-            OnPlanEdited(immediatePreview: true);
-        }
-        if (DrawButton(ui, "med_w2", "1.0 m (2 blocks)", ctrlX + halfCtrl + gap, curY, halfCtrl, btnH * 0.90f, u, p.ClampedMedianCells == 2, enabled: medOn && p.ClampedRoadWidth >= 3))
-        {
-            s.MedianWidthCells = 2;
-            SaveConfigLater();
-            OnPlanEdited(immediatePreview: true);
-        }
-        curY += btnH * 0.90f + 0.011f * u;
-
-        // 5. Hills & Drop-off Parapet
-        ui.DrawText(UiLayer.Window, ix, curY + 0.005f * u, "Hillside Edge", White, 0.016f * u);
-        if (DrawButton(ui, "dropoff_parapet", p.DropoffParapet ? "Drop-off Parapet: ON" : "Drop-off Parapet: OFF",
-            ctrlX, curY, ctrlW, btnH, u, p.DropoffParapet))
-        {
-            s.DropoffParapet = !s.DropoffParapet;
-            SaveConfigLater();
-            OnPlanEdited(immediatePreview: true);
-        }
-    }
-
-    private static void DrawSidesRow(UiDraw ui, string idPrefix, float x, float y, float w, float h, float gap, float u,
-        RoadSides current, bool enabled, Action<RoadSides> onPick)
-    {
-        var tw = (w - 2 * gap) / 3f;
-        if (DrawButton(ui, $"{idPrefix}_both", "Both", x, y, tw, h, u, current == RoadSides.Both, enabled))
-            onPick(RoadSides.Both);
-        if (DrawButton(ui, $"{idPrefix}_left", "Left", x + tw + gap, y, tw, h, u, current == RoadSides.Left, enabled))
-            onPick(RoadSides.Left);
-        if (DrawButton(ui, $"{idPrefix}_right", "Right", x + 2 * (tw + gap), y, tw, h, u, current == RoadSides.Right, enabled))
-            onPick(RoadSides.Right);
-    }
-
-    private void DrawPresetsCard(UiDraw ui, PlannerClientConfig s, RoadProfile p, float x, float y, float w, float h, float u)
-    {
-        var right = x + w;
-        ui.DrawRect(UiLayer.Window, x, y, right, y + h, CardBg, 0.006f * u, 0);
-        ui.DrawRect(UiLayer.Window, x, y, right, y + h, GoldSoft, 0.006f * u, 1f);
-
-        var pad = 0.012f * u;
-        var ix = x + pad;
-        var iw = w - 2 * pad;
-        var curY = y + pad;
-        var gap = 0.006f * u;
-        var btnH = 0.029f * u;
-
-        ui.DrawText(UiLayer.Window, ix, curY, "ROAD PRESETS", Gold, 0.015f * u);
-        curY += 0.023f * u;
-
-        // 2x2 grid of built-in starter presets.
-        var halfW = (iw - gap) / 2f;
-        for (var i = 0; i < RoadPreset.BuiltIns.Length; i++)
-        {
-            var preset = RoadPreset.BuiltIns[i];
-            var col = i % 2;
-            var row = i / 2;
-            var bx = ix + col * (halfW + gap);
-            var by = curY + row * (btnH + gap);
-            if (DrawButton(ui, $"preset_bi_{i}", preset.Name, bx, by, halfW, btnH, u, false))
-            {
-                preset.Profile.ApplyToConfig(s, applyMaterials: false);
-                SaveConfigLater();
+                CancelCutawayDrag();
                 OnPlanEdited(immediatePreview: true);
             }
         }
-        curY += 2 * (btnH + gap) + 0.004f * u;
 
-        // Save current profile as a custom preset.
-        ui.DrawText(UiLayer.Window, ix, curY, "SAVED PRESETS", Gold, 0.014f * u);
+        // Precompute screen rectangles for every box (and its distinct mirror twin).
+        var rects = new List<(int BoxIdx, bool IsMirror, float X0, float Y0, float X1, float Y1)>(p.Boxes.Count * 2);
+        for (var i = 0; i < p.Boxes.Count; i++)
+        {
+            var b = p.Boxes[i];
+            rects.Add((i, false, CellToX(b.MinX), CellToY(b.MaxY), CellToX(b.MaxX), CellToY(b.MinY)));
+            if (b.HasDistinctMirror)
+                rects.Add((i, true, CellToX(-b.MaxX), CellToY(b.MaxY), CellToX(-b.MinX), CellToY(b.MinY)));
+        }
+
+        // Hit-test pointer against selected box handles first, then any box edge/corner/body (topmost first).
+        var hoverBoxIdx = -1;
+        var hoverMirror = false;
+        var hoverMode = CutDragMode.None;
+        if (_cutDragMode == CutDragMode.None && ptr is { } hp && hp.X >= canvasX0 && hp.X <= canvasX1 && hp.Y >= canvasY0 && hp.Y <= canvasY1)
+        {
+            // Check selected box edges/corners first so overlapping boxes never steal resize handles.
+            for (var ri = rects.Count - 1; ri >= 0; ri--)
+            {
+                var rc = rects[ri];
+                if (rc.BoxIdx != _selectedBoxIdx) continue;
+                var mode = HitTestBox(hp, rc.X0, rc.Y0, rc.X1, rc.Y1, edgesAndCornersOnly: true);
+                if (mode != CutDragMode.None)
+                {
+                    hoverBoxIdx = rc.BoxIdx;
+                    hoverMirror = rc.IsMirror;
+                    hoverMode = mode;
+                    break;
+                }
+            }
+
+            // Otherwise check topmost box (corners -> edges -> body).
+            if (hoverMode == CutDragMode.None)
+            {
+                for (var ri = rects.Count - 1; ri >= 0; ri--)
+                {
+                    var rc = rects[ri];
+                    var mode = HitTestBox(hp, rc.X0, rc.Y0, rc.X1, rc.Y1, edgesAndCornersOnly: false);
+                    if (mode != CutDragMode.None)
+                    {
+                        hoverBoxIdx = rc.BoxIdx;
+                        hoverMirror = rc.IsMirror;
+                        hoverMode = mode;
+                        break;
+                    }
+                }
+            }
+
+            if (leftJustPressed && hoverBoxIdx >= 0)
+            {
+                _selectedBoxIdx = hoverBoxIdx;
+                _cutDragBoxIdx = hoverBoxIdx;
+                _cutDragMirroredSide = hoverMirror;
+                _cutDragMode = hoverMode;
+                _cutDragStartCellX = ScreenToCellX(hp.X);
+                _cutDragStartCellY = ScreenToCellY(hp.Y);
+                _cutDragOriginBox = p.Boxes[hoverBoxIdx];
+            }
+        }
+
+        // 3. Draw fill-to-ground support shadows first so floating vs grounded is unmistakable.
+        foreach (var rc in rects)
+        {
+            var b = p.Boxes[rc.BoxIdx];
+            if (!b.FillToGround) continue;
+            var fillTop = Math.Clamp(rc.Y1, canvasY0, canvasY1);
+            var fillBot = Math.Min(canvasY1, Math.Max(groundY, rc.Y1 + cellPx * 1.4f));
+            var fx0 = Math.Clamp(rc.X0, canvasX0, canvasX1);
+            var fx1 = Math.Clamp(rc.X1, canvasX0, canvasX1);
+            if (fx1 - fx0 > 1f && fillBot - fillTop > 1f)
+            {
+                ui.DrawRect(UiLayer.Window, fx0, fillTop, fx1, fillBot, new Color(110, 120, 140, 58), 0, 0);
+                // Vertical pillar hatch lines showing downward embankment fill.
+                for (var hx = fx0 + cellPx * 0.5f; hx < fx1 - 2f; hx += cellPx)
+                    ui.DrawRect(UiLayer.Window, hx, fillTop + 2f, hx + 1.2f, fillBot - 2f, new Color(180, 192, 210, 52), 0, 0);
+            }
+        }
+
+        // 4. Draw every cross-section box (and mirrored twin).
+        foreach (var rc in rects)
+        {
+            var b = p.Boxes[rc.BoxIdx];
+            var selected = rc.BoxIdx == _selectedBoxIdx;
+            var hovered = rc.BoxIdx == hoverBoxIdx && _cutDragMode == CutDragMode.None;
+            var dragging = rc.BoxIdx == _cutDragBoxIdx && _cutDragMode != CutDragMode.None;
+
+            var bx0 = Math.Clamp(rc.X0, canvasX0, canvasX1);
+            var bx1 = Math.Clamp(rc.X1, canvasX0, canvasX1);
+            var by0 = Math.Clamp(rc.Y0, canvasY0, canvasY1);
+            var by1 = Math.Clamp(rc.Y1, canvasY0, canvasY1);
+            if (bx1 - bx0 < 2f || by1 - by0 < 2f) continue;
+
+            var baseFill = BoxKindColor(b.Kind);
+            var fill = rc.IsMirror
+                ? new Color(baseFill.R, baseFill.G, baseFill.B, (byte)(baseFill.A * 0.78f))
+                : baseFill;
+            if (hovered || dragging)
+                fill = new Color((byte)Math.Min(255, fill.R + 24), (byte)Math.Min(255, fill.G + 24), (byte)Math.Min(255, fill.B + 24), fill.A);
+
+            ui.DrawRect(UiLayer.Window, bx0, by0, bx1, by1, fill, 2f, 0);
+
+            // Subtle masonry stripes on foundations & walls.
+            if (b.Kind is RoadBoxKind.Foundation or RoadBoxKind.Wall)
+            {
+                var stripe = new Color(16, 20, 28, 95);
+                for (var ly = by0 + cellPx * 0.5f; ly < by1 - 2f; ly += cellPx * 0.5f)
+                    ui.DrawRect(UiLayer.Window, bx0 + 2f, ly, bx1 - 2f, ly + 1f, stripe, 0, 0);
+            }
+
+            var borderCol = selected || dragging ? Gold : hovered ? White : new Color(255, 255, 255, 110);
+            var borderW = selected || dragging ? 2.4f : hovered ? 1.8f : 1.1f;
+            ui.DrawRect(UiLayer.Window, bx0, by0, bx1, by1, borderCol, 2f, borderW);
+
+            // Label & material icon inside box when large enough.
+            var bw = bx1 - bx0;
+            var bh = by1 - by0;
+            var effMat = p.EffectiveMaterial(b);
+            var itemId = FindMaterialItemId(effMat);
+            var showIcon = !rc.IsMirror && itemId != 0 && bw >= 22f && bh >= 18f;
+            var iconSz = Math.Min(bh - 6f, Math.Min(bw - 6f, 0.022f * u));
+            var lsz = 0.0125f * u;
+            var labelText = rc.IsMirror ? $"{b.Name} (M)" : b.Name;
+            var (lw, lh) = ui.MeasureText(labelText, lsz);
+
+            if (showIcon && bw >= iconSz + lw + 12f && Ui.ItemImage(new ItemId(itemId)) is { } bIcon)
+            {
+                var contentW = iconSz + 4f + lw;
+                var sx = (bx0 + bx1 - contentW) / 2f;
+                Place(ui, sx, (by0 + by1 - iconSz) / 2f);
+                ui.ImageTrimmed(bIcon, iconSz, iconSz);
+                ui.DrawText(UiLayer.Window, sx + iconSz + 4f, (by0 + by1 - lh) / 2f, labelText, White, lsz);
+            }
+            else if (bw >= lw + 8f && bh >= lh + 4f)
+            {
+                ui.DrawText(UiLayer.Window, (bx0 + bx1 - lw) / 2f, (by0 + by1 - lh) / 2f, labelText, White, lsz);
+            }
+            else if (showIcon && Ui.ItemImage(new ItemId(itemId)) is { } smallIcon)
+            {
+                Place(ui, (bx0 + bx1 - iconSz) / 2f, (by0 + by1 - iconSz) / 2f);
+                ui.ImageTrimmed(smallIcon, iconSz, iconSz);
+            }
+
+            // Draw crisp resize/scale handles on the selected box!
+            if (selected)
+            {
+                var activeEdge = dragging ? _cutDragMode : (hovered && hoverMirror == rc.IsMirror ? hoverMode : CutDragMode.None);
+                DrawSelectionHandles(ui, bx0, by0, bx1, by1, activeEdge);
+            }
+        }
+
+        // 5. Floating live drag/hover badge inside the cutaway.
+        var activeMode = _cutDragMode != CutDragMode.None ? _cutDragMode : hoverMode;
+        var activeIdx = _cutDragMode != CutDragMode.None ? _cutDragBoxIdx : hoverBoxIdx;
+        if (activeMode != CutDragMode.None && activeIdx >= 0 && activeIdx < p.Boxes.Count && ptr is { } tp)
+        {
+            var ab = p.Boxes[activeIdx];
+            var verb = activeMode switch
+            {
+                CutDragMode.Move => "Move",
+                CutDragMode.ResizeLeft or CutDragMode.ResizeRight or CutDragMode.ResizeTop or CutDragMode.ResizeBottom => "Resize",
+                _ => "Scale",
+            };
+            var tag = $"{ab.Name} ({verb}) · {ab.WidthMetres:0.#}×{ab.HeightMetres:0.#}m · Y {ab.MinY * 0.5f:+0.#;-0.#;0}..{ab.MaxY * 0.5f:+0.#;-0.#;0}m" +
+                (ab.FillToGround ? "" : " · Floating");
+            DrawFloatingTag(ui, tp.X, tp.Y, tag, _cutDragMode != CutDragMode.None ? Gold : AccentBlue, canvasX0, canvasY0, canvasX1, canvasY1, u);
+        }
+    }
+
+    private static CutDragMode HitTestBox(Vector2 p, float x0, float y0, float x1, float y1, bool edgesAndCornersOnly)
+    {
+        const float cornerR = 8f;
+        const float edgeR = 6f;
+
+        if (MathF.Abs(p.X - x0) <= cornerR && MathF.Abs(p.Y - y0) <= cornerR) return CutDragMode.ScaleTL;
+        if (MathF.Abs(p.X - x1) <= cornerR && MathF.Abs(p.Y - y0) <= cornerR) return CutDragMode.ScaleTR;
+        if (MathF.Abs(p.X - x0) <= cornerR && MathF.Abs(p.Y - y1) <= cornerR) return CutDragMode.ScaleBL;
+        if (MathF.Abs(p.X - x1) <= cornerR && MathF.Abs(p.Y - y1) <= cornerR) return CutDragMode.ScaleBR;
+
+        var inX = p.X >= x0 - edgeR && p.X <= x1 + edgeR;
+        var inY = p.Y >= y0 - edgeR && p.Y <= y1 + edgeR;
+        if (inY && MathF.Abs(p.X - x0) <= edgeR) return CutDragMode.ResizeLeft;
+        if (inY && MathF.Abs(p.X - x1) <= edgeR) return CutDragMode.ResizeRight;
+        if (inX && MathF.Abs(p.Y - y0) <= edgeR) return CutDragMode.ResizeTop;
+        if (inX && MathF.Abs(p.Y - y1) <= edgeR) return CutDragMode.ResizeBottom;
+
+        if (!edgesAndCornersOnly && p.X >= x0 && p.X <= x1 && p.Y >= y0 && p.Y <= y1)
+            return CutDragMode.Move;
+
+        return CutDragMode.None;
+    }
+
+    private static void DrawSelectionHandles(UiDraw ui, float x0, float y0, float x1, float y1, CutDragMode active)
+    {
+        // Highlight hovered/dragged edge line cleanly.
+        if (active == CutDragMode.ResizeLeft) ui.DrawRect(UiLayer.Window, x0 - 2f, y0, x0 + 2f, y1, AccentBlue, 0, 0);
+        if (active == CutDragMode.ResizeRight) ui.DrawRect(UiLayer.Window, x1 - 2f, y0, x1 + 2f, y1, AccentBlue, 0, 0);
+        if (active == CutDragMode.ResizeTop) ui.DrawRect(UiLayer.Window, x0, y0 - 2f, x1, y0 + 2f, AccentBlue, 0, 0);
+        if (active == CutDragMode.ResizeBottom) ui.DrawRect(UiLayer.Window, x0, y1 - 2f, x1, y1 + 2f, AccentBlue, 0, 0);
+
+        // 4 corner scale handles.
+        void Handle(float hx, float hy, bool hi)
+        {
+            var r = hi ? 5.2f : 3.8f;
+            ui.DrawRect(UiLayer.Window, hx - r - 1f, hy - r - 1f, hx + r + 1f, hy + r + 1f, new Color(0, 0, 0, 220), 1f, 0);
+            ui.DrawRect(UiLayer.Window, hx - r, hy - r, hx + r, hy + r, hi ? AccentBlue : Gold, 1f, 0);
+        }
+
+        Handle(x0, y0, active == CutDragMode.ScaleTL);
+        Handle(x1, y0, active == CutDragMode.ScaleTR);
+        Handle(x0, y1, active == CutDragMode.ScaleBL);
+        Handle(x1, y1, active == CutDragMode.ScaleBR);
+
+        // 4 edge midpoint ticks when edge is wide enough.
+        if (x1 - x0 >= 22f)
+        {
+            var mx = (x0 + x1) * 0.5f;
+            ui.DrawRect(UiLayer.Window, mx - 4f, y0 - 2f, mx + 4f, y0 + 2f, active == CutDragMode.ResizeTop ? AccentBlue : White, 1f, 0);
+            ui.DrawRect(UiLayer.Window, mx - 4f, y1 - 2f, mx + 4f, y1 + 2f, active == CutDragMode.ResizeBottom ? AccentBlue : White, 1f, 0);
+        }
+        if (y1 - y0 >= 22f)
+        {
+            var my = (y0 + y1) * 0.5f;
+            ui.DrawRect(UiLayer.Window, x0 - 2f, my - 4f, x0 + 2f, my + 4f, active == CutDragMode.ResizeLeft ? AccentBlue : White, 1f, 0);
+            ui.DrawRect(UiLayer.Window, x1 - 2f, my - 4f, x1 + 2f, my + 4f, active == CutDragMode.ResizeRight ? AccentBlue : White, 1f, 0);
+        }
+    }
+
+    private static CrossSectionBox ApplyCutawayDrag(CrossSectionBox orig, CutDragMode mode, bool mirroredSide, int dx, int dy)
+    {
+        var effDx = mirroredSide ? -dx : dx;
+        var effMode = mirroredSide
+            ? mode switch
+            {
+                CutDragMode.ResizeLeft => CutDragMode.ResizeRight,
+                CutDragMode.ResizeRight => CutDragMode.ResizeLeft,
+                CutDragMode.ScaleTL => CutDragMode.ScaleTR,
+                CutDragMode.ScaleTR => CutDragMode.ScaleTL,
+                CutDragMode.ScaleBL => CutDragMode.ScaleBR,
+                CutDragMode.ScaleBR => CutDragMode.ScaleBL,
+                _ => mode,
+            }
+            : mode;
+
+        int x0 = orig.MinX, x1 = orig.MaxX, y0 = orig.MinY, y1 = orig.MaxY;
+        var centeredSymmetric = orig.Mirror && orig.MinX == -orig.MaxX;
+
+        switch (effMode)
+        {
+            case CutDragMode.Move:
+            {
+                var w = orig.MaxX - orig.MinX;
+                var h = orig.MaxY - orig.MinY;
+                x0 = Math.Clamp(orig.MinX + effDx, CrossSectionBox.MinCoordX, CrossSectionBox.MaxCoordX - w);
+                x1 = x0 + w;
+                y0 = Math.Clamp(orig.MinY + dy, CrossSectionBox.MinCoordY, CrossSectionBox.MaxCoordY - h);
+                y1 = y0 + h;
+                break;
+            }
+            case CutDragMode.ResizeLeft:
+                x0 = Math.Clamp(orig.MinX + effDx, CrossSectionBox.MinCoordX, x1 - 1);
+                if (centeredSymmetric) x1 = Math.Clamp(-x0, 1, CrossSectionBox.MaxCoordX);
+                break;
+            case CutDragMode.ResizeRight:
+                x1 = Math.Clamp(orig.MaxX + effDx, x0 + 1, CrossSectionBox.MaxCoordX);
+                if (centeredSymmetric) x0 = Math.Clamp(-x1, CrossSectionBox.MinCoordX, -1);
+                break;
+            case CutDragMode.ResizeTop:
+                y1 = Math.Clamp(orig.MaxY + dy, y0 + 1, CrossSectionBox.MaxCoordY);
+                break;
+            case CutDragMode.ResizeBottom:
+                y0 = Math.Clamp(orig.MinY + dy, CrossSectionBox.MinCoordY, y1 - 1);
+                break;
+            case CutDragMode.ScaleTL:
+                x0 = Math.Clamp(orig.MinX + effDx, CrossSectionBox.MinCoordX, x1 - 1);
+                if (centeredSymmetric) x1 = Math.Clamp(-x0, 1, CrossSectionBox.MaxCoordX);
+                y1 = Math.Clamp(orig.MaxY + dy, y0 + 1, CrossSectionBox.MaxCoordY);
+                break;
+            case CutDragMode.ScaleTR:
+                x1 = Math.Clamp(orig.MaxX + effDx, x0 + 1, CrossSectionBox.MaxCoordX);
+                if (centeredSymmetric) x0 = Math.Clamp(-x1, CrossSectionBox.MinCoordX, -1);
+                y1 = Math.Clamp(orig.MaxY + dy, y0 + 1, CrossSectionBox.MaxCoordY);
+                break;
+            case CutDragMode.ScaleBL:
+                x0 = Math.Clamp(orig.MinX + effDx, CrossSectionBox.MinCoordX, x1 - 1);
+                if (centeredSymmetric) x1 = Math.Clamp(-x0, 1, CrossSectionBox.MaxCoordX);
+                y0 = Math.Clamp(orig.MinY + dy, CrossSectionBox.MinCoordY, y1 - 1);
+                break;
+            case CutDragMode.ScaleBR:
+                x1 = Math.Clamp(orig.MaxX + effDx, x0 + 1, CrossSectionBox.MaxCoordX);
+                if (centeredSymmetric) x0 = Math.Clamp(-x1, CrossSectionBox.MinCoordX, -1);
+                y0 = Math.Clamp(orig.MinY + dy, CrossSectionBox.MinCoordY, y1 - 1);
+                break;
+        }
+
+        return (orig with { MinX = x0, MaxX = x1, MinY = y0, MaxY = y1 }).Clamped();
+    }
+
+    private void DrawSelectedBoxControlsCard(UiDraw ui, PlannerClientConfig s, RoadProfile p, float x, float y, float w, float h, float u)
+    {
+        var right = x + w;
+        ui.DrawRect(UiLayer.Window, x, y, right, y + h, CardBg, 0.006f * u, 0);
+        ui.DrawRect(UiLayer.Window, x, y, right, y + h, GoldSoft, 0.006f * u, 1f);
+
+        var pad = 0.011f * u;
+        var ix = x + pad;
+        var iw = w - 2 * pad;
+        var curY = y + pad;
+        var gap = 0.005f * u;
+        var btnH = 0.026f * u;
+
+        ui.DrawText(UiLayer.Window, ix, curY, "ADD BOX", Gold, 0.014f * u);
+        var slopeHint = p.HasDetails ? "Detailed roads use Graded Slope" : "Plain road";
+        var shw = ui.MeasureText(slopeHint, 0.013f * u).Width;
+        ui.DrawText(UiLayer.Window, ix + iw - shw, curY, slopeHint, Soft, 0.013f * u);
         curY += 0.020f * u;
 
-        var saveBtnW = 0.072f * u;
+        // Quick-add buttons for common road elements.
+        var canAdd = p.Boxes.Count < RoadProfile.MaxBoxes;
+        (string Label, RoadBoxKind Kind)[] addKinds =
+        [
+            ("+ Road", RoadBoxKind.Roadway),
+            ("+ Curb", RoadBoxKind.Curb),
+            ("+ Walk", RoadBoxKind.Sidewalk),
+            ("+ Median", RoadBoxKind.Median),
+            ("+ Wall", RoadBoxKind.Wall),
+            ("+ Found.", RoadBoxKind.Foundation),
+        ];
+        var addW = (iw - (addKinds.Length - 1) * gap) / addKinds.Length;
+        for (var i = 0; i < addKinds.Length; i++)
+        {
+            var (lbl, kind) = addKinds[i];
+            if (DrawButton(ui, $"add_box_{i}", lbl, ix + i * (addW + gap), curY, addW, btnH, u, false, enabled: canAdd))
+            {
+                var created = CreateDefaultBox(p, kind);
+                p.Boxes.Add(created);
+                _selectedBoxIdx = p.Boxes.Count - 1;
+                ApplyProfileChange(s, p, immediatePreview: true);
+            }
+        }
+        curY += btnH + 0.009f * u;
+
+        // Selected box toggles: Mirror | Fill to Ground | Carve Headroom.
+        var sel = p.Boxes[_selectedBoxIdx];
+        ui.DrawText(UiLayer.Window, ix, curY, $"SELECTED: {sel.Name}", Gold, 0.014f * u);
+        var coordText = $"W {sel.WidthMetres:0.#}m · H {sel.HeightMetres:0.#}m · X {sel.MinX * 0.5f:+0.#;-0.#;0}..{sel.MaxX * 0.5f:+0.#;-0.#;0}m · Y {sel.MinY * 0.5f:+0.#;-0.#;0}..{sel.MaxY * 0.5f:+0.#;-0.#;0}m";
+        var cw = ui.MeasureText(coordText, 0.013f * u).Width;
+        ui.DrawText(UiLayer.Window, ix + iw - cw, curY, coordText, White, 0.013f * u);
+        curY += 0.020f * u;
+
+        var triW = (iw - 2 * gap) / 3f;
+        if (DrawButton(ui, "sel_mirror", sel.Mirror ? "Mirror: ON" : "Mirror: OFF", ix, curY, triW, btnH, u, sel.Mirror))
+        {
+            p.Boxes[_selectedBoxIdx] = sel with { Mirror = !sel.Mirror };
+            ApplyProfileChange(s, p, immediatePreview: true);
+        }
+        if (DrawButton(ui, "sel_fill", sel.FillToGround ? "Fill Ground: ON" : "Floating", ix + triW + gap, curY, triW, btnH, u, sel.FillToGround))
+        {
+            p.Boxes[_selectedBoxIdx] = sel with { FillToGround = !sel.FillToGround };
+            ApplyProfileChange(s, p, immediatePreview: true);
+        }
+        if (DrawButton(ui, "sel_carve", sel.CarveAbove ? "Clear Headroom" : "Keep Above", ix + 2 * (triW + gap), curY, triW, btnH, u, sel.CarveAbove))
+        {
+            p.Boxes[_selectedBoxIdx] = sel with { CarveAbove = !sel.CarveAbove };
+            ApplyProfileChange(s, p, immediatePreview: true);
+        }
+        curY += btnH + 0.006f * u;
+
+        // Utility actions: Center X | Drop to Y=0 | Duplicate | Up | Down | Delete.
+        var actW = (iw - 5 * gap) / 6f;
+        if (DrawButton(ui, "sel_center", "Center", ix, curY, actW, btnH * 0.90f, u, false))
+        {
+            var half = Math.Max(1, sel.WidthCells / 2);
+            var wCells = sel.WidthCells;
+            p.Boxes[_selectedBoxIdx] = (sel with { MinX = -half, MaxX = -half + wCells }).Clamped();
+            ApplyProfileChange(s, p, immediatePreview: true);
+        }
+        if (DrawButton(ui, "sel_ground", "Y = 0", ix + (actW + gap), curY, actW, btnH * 0.90f, u, false))
+        {
+            var hCells = sel.HeightCells;
+            p.Boxes[_selectedBoxIdx] = (sel with { MinY = 0, MaxY = hCells }).Clamped();
+            ApplyProfileChange(s, p, immediatePreview: true);
+        }
+        if (DrawButton(ui, "sel_dup", "Copy", ix + 2 * (actW + gap), curY, actW, btnH * 0.90f, u, false, enabled: canAdd))
+        {
+            var copy = (sel with { Name = sel.Name + " 2", MinY = sel.MaxY, MaxY = sel.MaxY + sel.HeightCells }).Clamped();
+            p.Boxes.Add(copy);
+            _selectedBoxIdx = p.Boxes.Count - 1;
+            ApplyProfileChange(s, p, immediatePreview: true);
+        }
+        if (DrawButton(ui, "sel_up", "Back", ix + 3 * (actW + gap), curY, actW, btnH * 0.90f, u, false, enabled: _selectedBoxIdx > 0))
+        {
+            (p.Boxes[_selectedBoxIdx - 1], p.Boxes[_selectedBoxIdx]) = (p.Boxes[_selectedBoxIdx], p.Boxes[_selectedBoxIdx - 1]);
+            _selectedBoxIdx--;
+            ApplyProfileChange(s, p, immediatePreview: true);
+        }
+        if (DrawButton(ui, "sel_down", "Front", ix + 4 * (actW + gap), curY, actW, btnH * 0.90f, u, false, enabled: _selectedBoxIdx + 1 < p.Boxes.Count))
+        {
+            (p.Boxes[_selectedBoxIdx + 1], p.Boxes[_selectedBoxIdx]) = (p.Boxes[_selectedBoxIdx], p.Boxes[_selectedBoxIdx + 1]);
+            _selectedBoxIdx++;
+            ApplyProfileChange(s, p, immediatePreview: true);
+        }
+        if (DrawButton(ui, "sel_del", "Delete", ix + 5 * (actW + gap), curY, actW, btnH * 0.90f, u, false, enabled: p.Boxes.Count > 1))
+        {
+            p.Boxes.RemoveAt(_selectedBoxIdx);
+            _selectedBoxIdx = Math.Clamp(_selectedBoxIdx, 0, p.Boxes.Count - 1);
+            CancelCutawayDrag();
+            ApplyProfileChange(s, p, immediatePreview: true);
+        }
+        curY += btnH * 0.90f + 0.008f * u;
+
+        // Scrollable list of all boxes in the cross-section.
+        var listH = Math.Max(0.05f * u, y + h - pad - curY);
+        ui.DrawRect(UiLayer.Window, ix, curY, ix + iw, curY + listH, PanelBg, 0.004f * u, 0);
+        Place(ui, ix + 4, curY + 4);
+        if (ui.BeginChild("box_layers_list", iw - 8, listH - 8, UiChildFlags.NavFlattened))
+        {
+            var rowH = 0.028f * u;
+            var iconSz = 0.021f * u;
+            var startX = ui.Cursor.X;
+            float? nextRowY = null;
+
+            for (var i = 0; i < p.Boxes.Count; i++)
+            {
+                if (nextRowY is { } ny)
+                    ui.SetCursor(startX, ny);
+
+                var b = p.Boxes[i];
+                var isSel = i == _selectedBoxIdx;
+                var clicked = ui.Selectable($"##layer_row_{i}", isSel, 0, rowH);
+                var r = ui.LastItem;
+                nextRowY = ui.Cursor.Y;
+
+                var bg = isSel ? SelectedFill : r.Hovered ? new Color(255, 255, 255, 20) : Clear;
+                if (bg.A > 0)
+                    ui.DrawRect(UiLayer.Window, r.MinX, r.MinY, r.MaxX, r.MaxY, bg, 0.003f * u, 0);
+                ui.DrawRect(UiLayer.Window, r.MinX, r.MinY + 2f, r.MinX + 4f, r.MaxY - 2f, BoxKindColor(b.Kind), 1f, 0);
+                if (isSel)
+                    ui.DrawRect(UiLayer.Window, r.MinX, r.MinY, r.MaxX, r.MaxY, Gold, 0.003f * u, 1.3f);
+
+                var effMat = p.EffectiveMaterial(b);
+                var itemId = FindMaterialItemId(effMat);
+                if (itemId != 0 && Ui.ItemImage(new ItemId(itemId)) is { } icon)
+                {
+                    var cur = ui.Cursor;
+                    ui.SetCursor(r.MinX + 8 - cur.WindowX, r.MinY + (rowH - iconSz) / 2f - cur.WindowY + cur.ScrollY);
+                    ui.ImageTrimmed(icon, iconSz, iconSz);
+                }
+
+                var matName = itemId != 0 ? Items.DisplayName(new ItemId(itemId)) ?? $"Mat {effMat}" : "None";
+                var tags = (b.Mirror ? "Mirror · " : "") + (b.FillToGround ? "Ground" : "Float");
+                var rowText = $"{b.Name}  ({b.WidthMetres:0.#}×{b.HeightMetres:0.#}m)  ·  {matName}";
+                ui.DrawText(UiLayer.Window, r.MinX + iconSz + 14, r.MinY + (rowH - 0.0145f * u) / 2f,
+                    rowText, isSel ? White : Soft, 0.0145f * u, r.Width - iconSz - 0.095f * u);
+                var tw = ui.MeasureText(tags, 0.0125f * u).Width;
+                ui.DrawText(UiLayer.Window, r.MaxX - tw - 8, r.MinY + (rowH - 0.0125f * u) / 2f,
+                    tags, b.FillToGround ? Soft : AccentBlue, 0.0125f * u);
+
+                if (clicked)
+                    _selectedBoxIdx = i;
+            }
+        }
+        ui.EndChild();
+    }
+
+    private static CrossSectionBox CreateDefaultBox(RoadProfile p, RoadBoxKind kind)
+    {
+        var outer = (int)MathF.Ceiling(p.RightOuterCells);
+        var mat = p.FallbackMaterial;
+        return kind switch
+        {
+            RoadBoxKind.Roadway => new CrossSectionBox("Roadway", kind, -4, 4, 0, 1, mat, Mirror: false, FillToGround: true, CarveAbove: true),
+            RoadBoxKind.Curb => new CrossSectionBox("Curb", kind, outer, outer + 1, 0, 2, 0, Mirror: true, FillToGround: false, CarveAbove: true).Clamped(),
+            RoadBoxKind.Sidewalk => new CrossSectionBox("Sidewalk", kind, outer, outer + 3, 0, 2, 0, Mirror: true, FillToGround: false, CarveAbove: true).Clamped(),
+            RoadBoxKind.Median => new CrossSectionBox("Median", kind, -1, 1, 0, 2, 0, Mirror: false, FillToGround: false, CarveAbove: true),
+            RoadBoxKind.Wall => new CrossSectionBox("Wall", kind, outer, outer + 1, 0, 4, 0, Mirror: true, FillToGround: false, CarveAbove: false).Clamped(),
+            RoadBoxKind.Foundation => new CrossSectionBox("Foundation", kind, -outer, outer, -2, 0, 0, Mirror: false, FillToGround: true, CarveAbove: false).Clamped(),
+            _ => new CrossSectionBox("Trim", RoadBoxKind.Custom, -2, 2, 1, 2, 0, Mirror: false, FillToGround: false, CarveAbove: false),
+        };
+    }
+
+    private void DrawPresetsCard(UiDraw ui, PlannerClientConfig s, RoadProfile p, float x, float y, float w, float h, float u, bool creative)
+    {
+        var right = x + w;
+        ui.DrawRect(UiLayer.Window, x, y, right, y + h, CardBg, 0.006f * u, 0);
+        ui.DrawRect(UiLayer.Window, x, y, right, y + h, GoldSoft, 0.006f * u, 1f);
+
+        var pad = 0.011f * u;
+        var ix = x + pad;
+        var iw = w - 2 * pad;
+        var curY = y + pad;
+        var gap = 0.006f * u;
+        var btnH = 0.027f * u;
+
+        ui.DrawText(UiLayer.Window, ix, curY, "ROAD PRESETS (WITH MATERIALS)", Gold, 0.0145f * u);
+        curY += 0.022f * u;
+
+        // Built-in presets (2-column grid, 5th preset spans full width).
+        var halfW = (iw - gap) / 2f;
+        var specs = RoadPreset.BuiltInSpecs;
+        for (var i = 0; i < specs.Length; i++)
+        {
+            var spec = specs[i];
+            var isLastOdd = i == specs.Length - 1 && specs.Length % 2 == 1;
+            var col = i % 2;
+            var row = i / 2;
+            var bx = isLastOdd ? ix : ix + col * (halfW + gap);
+            var bw = isLastOdd ? iw : halfW;
+            var by = curY + row * (btnH + gap);
+            if (DrawButton(ui, $"preset_bi_{i}", spec.Name, bx, by, bw, btnH, u, false))
+            {
+                var boxes = RoadPreset.ResolveBuiltIn(
+                    spec,
+                    _materials,
+                    mat => creative || IsMaterialAllowed(mat),
+                    (byte)Math.Clamp(s.SelectedMaterial, 0, 255));
+                var nextProfile = new RoadProfile(boxes[0].MaterialId, boxes);
+                _selectedBoxIdx = 0;
+                CancelCutawayDrag();
+                ApplyProfileChange(s, nextProfile, immediatePreview: true);
+            }
+            ui.Tooltip(spec.Description);
+        }
+        var builtInRows = (specs.Length + 1) / 2;
+        curY += builtInRows * (btnH + gap) + 0.004f * u;
+
+        // Save current profile + materials as a custom preset.
+        ui.DrawText(UiLayer.Window, ix, curY, "SAVED PRESETS", Gold, 0.014f * u);
+        curY += 0.019f * u;
+
+        var saveBtnW = 0.070f * u;
         var nameW = iw - saveBtnW - gap;
-        var inputH = 0.028f * u;
+        var inputH = 0.027f * u;
         ui.DrawRect(UiLayer.Window, ix, curY, ix + nameW, curY + inputH, PanelBg, 0.004f * u, 0);
         ui.DrawRect(UiLayer.Window, ix, curY, ix + nameW, curY + inputH, GoldSoft, 0.004f * u, 1f);
         using (ui.FontSize(0.0155f * u))
@@ -668,7 +853,9 @@ internal sealed partial class PlannerMode
         if (DrawButton(ui, "preset_save", "Save", ix + nameW + gap, curY, saveBtnW, inputH, u, false, enabled: canSave))
         {
             var trimmed = _presetName.Trim();
-            var formatted = new RoadPreset(trimmed, p, BuiltIn: false, ApplyMaterials: true).Format();
+            // Bake effective materials into each saved box so loading the preset always reproduces the exact palette.
+            var bakedBoxes = p.Boxes.Select(b => b with { MaterialId = p.EffectiveMaterial(b) }).ToList();
+            var formatted = new RoadPreset(trimmed, bakedBoxes, BuiltIn: false).Format();
             var existingIdx = s.CustomPresets.FindIndex(raw =>
                 RoadPreset.TryParse(raw, out var ep) && ep is not null && ep.Name.Equals(trimmed, StringComparison.OrdinalIgnoreCase));
             if (existingIdx >= 0) s.CustomPresets[existingIdx] = formatted;
@@ -676,12 +863,12 @@ internal sealed partial class PlannerMode
             _presetName = "";
             SaveConfigLater();
         }
-        curY += inputH + 0.008f * u;
+        curY += inputH + 0.007f * u;
 
         // Bottom "Back to Map" button pinned to bottom of card.
-        var backBtnH = 0.032f * u;
+        var backBtnH = 0.031f * u;
         var backBtnY = y + h - pad - backBtnH;
-        var listH = Math.Max(0.04f * u, backBtnY - curY - 0.008f * u);
+        var listH = Math.Max(0.04f * u, backBtnY - curY - 0.007f * u);
 
         ui.DrawRect(UiLayer.Window, ix, curY, ix + iw, curY + listH, PanelBg, 0.004f * u, 0);
         Place(ui, ix + 4, curY + 4);
@@ -689,12 +876,12 @@ internal sealed partial class PlannerMode
         {
             if (s.CustomPresets.Count == 0)
             {
-                ui.DrawText(UiLayer.Window, ix + 10, curY + 10, "No saved custom presets yet.", Soft, 0.0145f * u);
+                ui.DrawText(UiLayer.Window, ix + 10, curY + 10, "No saved custom presets yet.", Soft, 0.014f * u);
             }
             else
             {
                 var delIdx = -1;
-                var rowH = 0.029f * u;
+                var rowH = 0.028f * u;
                 var listStartX = ui.Cursor.X;
                 float? nextRowY = null;
                 for (var i = 0; i < s.CustomPresets.Count; i++)
@@ -703,7 +890,7 @@ internal sealed partial class PlannerMode
                     if (nextRowY is { } ny)
                         ui.SetCursor(listStartX, ny);
                     var startY = ui.Cursor.Y;
-                    var delW = 0.028f * u;
+                    var delW = 0.026f * u;
                     var applyW = Math.Max(40f, iw - 14 - delW - gap);
 
                     var applyClicked = ui.Selectable($"##cp_apply_{i}", false, applyW, rowH);
@@ -713,25 +900,27 @@ internal sealed partial class PlannerMode
                     ui.DrawRect(UiLayer.Window, ar.MinX, ar.MinY, ar.MaxX, ar.MaxY,
                         ar.Hovered ? new Color(62, 76, 108, 220) : ButtonFill, 0.004f * u, 0);
                     ui.DrawRect(UiLayer.Window, ar.MinX, ar.MinY, ar.MaxX, ar.MaxY, GoldSoft, 0.004f * u, 1f);
-                    ui.DrawText(UiLayer.Window, ar.MinX + 8, ar.MinY + (rowH - 0.015f * u) / 2f,
-                        $"{cp.Name} ({cp.Profile.TotalWidthMetres:0.#}m)", White, 0.015f * u, applyW - 14);
+                    var tmpProf = new RoadProfile((byte)Math.Clamp(s.SelectedMaterial, 0, 255), cp.Boxes);
+                    ui.DrawText(UiLayer.Window, ar.MinX + 8, ar.MinY + (rowH - 0.0145f * u) / 2f,
+                        $"{cp.Name} ({tmpProf.TotalWidthMetres:0.#}m · {cp.Boxes.Count})", White, 0.0145f * u, applyW - 14);
 
                     ui.SetCursor(listStartX + applyW + gap, startY);
                     var delClicked = ui.Selectable($"##cp_del_{i}", false, delW, rowH);
                     var dr = ui.LastItem;
                     ui.DrawRect(UiLayer.Window, dr.MinX, dr.MinY, dr.MaxX, dr.MaxY,
                         dr.Hovered ? new Color(148, 56, 52, 230) : ButtonFill, 0.004f * u, 0);
-                    var (xw, xh) = ui.MeasureText("x", 0.015f * u);
-                    ui.DrawText(UiLayer.Window, dr.MinX + (delW - xw) / 2f, dr.MinY + (rowH - xh) / 2f, "x", White, 0.015f * u);
+                    var (xw, xh) = ui.MeasureText("x", 0.0145f * u);
+                    ui.DrawText(UiLayer.Window, dr.MinX + (delW - xw) / 2f, dr.MinY + (rowH - xh) / 2f, "x", White, 0.0145f * u);
 
                     nextRowY = afterApplyY + 2;
 
                     if (applyClicked)
                     {
-                        cp.Profile.ApplyToConfig(s, applyMaterials: true);
+                        var loaded = new RoadProfile(cp.Boxes[0].MaterialId, cp.Boxes.Select(b => b with { }).ToList());
+                        _selectedBoxIdx = 0;
+                        CancelCutawayDrag();
+                        ApplyProfileChange(s, loaded, immediatePreview: true);
                         EnsureSelectedMaterialAllowed();
-                        SaveConfigLater();
-                        OnPlanEdited(immediatePreview: true);
                     }
                     else if (delClicked)
                     {
@@ -748,50 +937,29 @@ internal sealed partial class PlannerMode
         ui.EndChild();
 
         if (DrawPrimaryButton(ui, "back_to_map", "Back to Map", ix, backBtnY, iw, backBtnH, u, enabled: true))
-            _tab = PlannerTab.Map;
-    }
-
-    private static string SlotTitle(ProfileSlot slot) => slot switch
-    {
-        ProfileSlot.Roadway => "Roadway",
-        ProfileSlot.Curb => "Curb",
-        ProfileSlot.Sidewalk => "Sidewalk",
-        ProfileSlot.Median => "Center Trim / Median",
-        ProfileSlot.Foundation => "Foundation / Wall",
-        _ => "Roadway",
-    };
-
-    private static byte GetSlotRawMaterial(PlannerClientConfig s, ProfileSlot slot) => slot switch
-    {
-        ProfileSlot.Roadway => (byte)Math.Clamp(s.SelectedMaterial, 0, 255),
-        ProfileSlot.Curb => (byte)Math.Clamp(s.CurbMaterial, 0, 255),
-        ProfileSlot.Sidewalk => (byte)Math.Clamp(s.SidewalkMaterial, 0, 255),
-        ProfileSlot.Median => (byte)Math.Clamp(s.MedianMaterial, 0, 255),
-        ProfileSlot.Foundation => (byte)Math.Clamp(s.FoundationMaterial, 0, 255),
-        _ => (byte)Math.Clamp(s.SelectedMaterial, 0, 255),
-    };
-
-    private static byte GetSlotEffectiveMaterial(RoadProfile p, ProfileSlot slot) => slot switch
-    {
-        ProfileSlot.Roadway => p.RoadMaterial,
-        ProfileSlot.Curb => p.MaterialFor(RoadZone.Curb),
-        ProfileSlot.Sidewalk => p.MaterialFor(RoadZone.Sidewalk),
-        ProfileSlot.Median => p.MaterialFor(RoadZone.Median),
-        ProfileSlot.Foundation => p.EffectiveFoundationMaterial,
-        _ => p.RoadMaterial,
-    };
-
-    private static void SetSlotMaterial(PlannerClientConfig s, ProfileSlot slot, byte materialId)
-    {
-        switch (slot)
         {
-            case ProfileSlot.Roadway: s.SelectedMaterial = materialId; break;
-            case ProfileSlot.Curb: s.CurbMaterial = materialId; break;
-            case ProfileSlot.Sidewalk: s.SidewalkMaterial = materialId; break;
-            case ProfileSlot.Median: s.MedianMaterial = materialId; break;
-            case ProfileSlot.Foundation: s.FoundationMaterial = materialId; break;
+            CancelCutawayDrag();
+            _tab = PlannerTab.Map;
         }
     }
+
+    private void ApplyProfileChange(PlannerClientConfig s, RoadProfile profile, bool immediatePreview)
+    {
+        profile.SaveToConfig(s);
+        SaveConfigLater();
+        OnPlanEdited(immediatePreview: immediatePreview);
+    }
+
+    private static Color BoxKindColor(RoadBoxKind kind) => kind switch
+    {
+        RoadBoxKind.Roadway => ZoneRoadFill,
+        RoadBoxKind.Curb => ZoneCurbFill,
+        RoadBoxKind.Sidewalk => ZoneWalkFill,
+        RoadBoxKind.Median => ZoneMedianFill,
+        RoadBoxKind.Foundation => ZoneFoundFill,
+        RoadBoxKind.Wall => ZoneWallFill,
+        _ => ZoneCustomFill,
+    };
 
     private uint FindMaterialItemId(byte materialId)
     {

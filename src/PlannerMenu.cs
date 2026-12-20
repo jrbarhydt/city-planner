@@ -5,7 +5,7 @@ namespace CityPlanner;
 
 internal sealed partial class PlannerMode
 {
-    private enum MaterialFilter : byte { Roads = 0, Blocks = 1, All = 2 }
+    private enum MaterialFilter : byte { Roads = 0, Blocks = 1, Terrain = 2, All = 3 }
 
     // Render-thread view state for the topographic map canvas.
     private float _zoom = 1f;            // 1 = fit whole base; higher = zoomed in
@@ -114,6 +114,7 @@ internal sealed partial class PlannerMode
             _leftButtonWasDown = true; // ignore any click held when opening
             _padAWasDown = true;
             CancelNodeDrag();
+            CancelCutawayDrag();
             log.Info("planner menu opened");
         };
 
@@ -122,6 +123,7 @@ internal sealed partial class PlannerMode
             Interlocked.Exchange(ref _panKeys, 0);
             _panning = false;
             CancelNodeDrag();
+            CancelCutawayDrag();
             if (_configDirty)
             {
                 _configDirty = false;
@@ -241,6 +243,7 @@ internal sealed partial class PlannerMode
                 _tab = _tab == PlannerTab.Map ? PlannerTab.RoadDetails : PlannerTab.Map;
                 Interlocked.Exchange(ref _panKeys, 0);
                 CancelNodeDrag();
+                CancelCutawayDrag();
             }
         }
 
@@ -313,12 +316,14 @@ internal sealed partial class PlannerMode
         {
             _tab = PlannerTab.Map;
             Interlocked.Exchange(ref _panKeys, 0);
+            CancelCutawayDrag();
         }
         if (DrawButton(ui, "nav_tab_details", detailsLabel, tabX + mapTabW + tabGap, tabY, detailsTabW, tabH, u, _tab == PlannerTab.RoadDetails))
         {
             _tab = PlannerTab.RoadDetails;
             Interlocked.Exchange(ref _panKeys, 0);
             CancelNodeDrag();
+            CancelCutawayDrag();
         }
 
         // Right-aligned Creative/Survival badge + Base subtitle.
@@ -440,7 +445,7 @@ internal sealed partial class PlannerMode
             curY += 0.019f * u;
         }
 
-        // Width slider
+        // Width slider (adjusts the primary Roadway box and shifts outer layers smoothly).
         var widthVal = Math.Clamp(s.RoadWidthMetres, 1, 8);
         ui.DrawText(UiLayer.Window, x, curY + 0.004f * u, $"Width: {widthVal} m", White, 0.017f * u);
         using (ui.FontSize(0.017f * u))
@@ -451,6 +456,8 @@ internal sealed partial class PlannerMode
             ui.NextItemWidth(right - (x + 0.105f * u));
             if (ui.Slider("##road_width", ref widthVal, 1, 8))
             {
+                profile.SetPrimaryRoadWidthMetres(widthVal);
+                profile.SaveToConfig(s);
                 s.RoadWidthMetres = widthVal;
                 SaveConfigLater();
                 OnPlanEdited(immediatePreview: false);
@@ -502,14 +509,8 @@ internal sealed partial class PlannerMode
             ui.Tooltip("Detailed roads (curbs, sidewalks, trim) always use Graded Slope.");
         curY += btnH + 0.008f * u;
 
-        // Material filter tabs: Roads | Blocks | All
-        var tabW = (w - 2 * gap) / 3f;
-        if (DrawButton(ui, "tab_roads", "Roads", x, curY, tabW, btnH * 0.88f, u, _filter == MaterialFilter.Roads))
-            _filter = MaterialFilter.Roads;
-        if (DrawButton(ui, "tab_blocks", "Blocks", x + tabW + gap, curY, tabW, btnH * 0.88f, u, _filter == MaterialFilter.Blocks))
-            _filter = MaterialFilter.Blocks;
-        if (DrawButton(ui, "tab_all", "All", x + 2 * (tabW + gap), curY, tabW, btnH * 0.88f, u, _filter == MaterialFilter.All))
-            _filter = MaterialFilter.All;
+        // Material filter tabs: Roads | Blocks | Terrain | All
+        DrawMaterialFilterRow(ui, "tab", x, curY, w, btnH * 0.88f, gap, u);
         curY += btnH * 0.88f + 0.007f * u;
 
         // Search / filter input box below material tabs.
@@ -542,6 +543,13 @@ internal sealed partial class PlannerMode
         DrawMaterialListBox(ui, "mat_list", x, curY, w, listH, u, creative, (byte)Math.Clamp(s.SelectedMaterial, 0, 255), picked =>
         {
             s.SelectedMaterial = picked.MaterialId;
+            var prof = RoadProfile.FromConfig(s);
+            var primaryIdx = prof.PrimaryRoadIndex();
+            if (primaryIdx >= 0)
+            {
+                prof.Boxes[primaryIdx] = prof.Boxes[primaryIdx] with { MaterialId = picked.MaterialId };
+                prof.SaveToConfig(s);
+            }
             SaveConfigLater();
             if (HasAnySegments()) SchedulePreview(immediate: true);
             var label = Items.DisplayName(new ItemId(picked.ItemId)) ?? $"Material {picked.MaterialId}";
@@ -550,6 +558,19 @@ internal sealed partial class PlannerMode
 
         // ---- PLAN SUMMARY & BUILD/UNDO CARD ----
         DrawPlanSummaryCard(ui, s, x, listBottom + 0.010f * u, w, planCardH, u, creative);
+    }
+
+    private void DrawMaterialFilterRow(UiDraw ui, string idPrefix, float x, float y, float w, float h, float gap, float u)
+    {
+        var tabW = (w - 3 * gap) / 4f;
+        if (DrawButton(ui, $"{idPrefix}_roads", "Roads", x, y, tabW, h, u, _filter == MaterialFilter.Roads))
+            _filter = MaterialFilter.Roads;
+        if (DrawButton(ui, $"{idPrefix}_blocks", "Blocks", x + tabW + gap, y, tabW, h, u, _filter == MaterialFilter.Blocks))
+            _filter = MaterialFilter.Blocks;
+        if (DrawButton(ui, $"{idPrefix}_terrain", "Terrain", x + 2 * (tabW + gap), y, tabW, h, u, _filter == MaterialFilter.Terrain))
+            _filter = MaterialFilter.Terrain;
+        if (DrawButton(ui, $"{idPrefix}_all", "All", x + 3 * (tabW + gap), y, tabW, h, u, _filter == MaterialFilter.All))
+            _filter = MaterialFilter.All;
     }
 
     private void DrawMaterialListBox(UiDraw ui, string childId, float x, float y, float w, float h, float u, bool creative, byte selectedMaterial, Action<RoadMaterial> onSelect)
@@ -561,7 +582,7 @@ internal sealed partial class PlannerMode
             var all = _materials;
             if (all is null || all.Count == 0)
             {
-                ui.DrawText(UiLayer.Window, x + 12, y + 12, "Loading road materials...", Soft, 0.017f * u);
+                ui.DrawText(UiLayer.Window, x + 12, y + 12, "Loading materials...", Soft, 0.017f * u);
             }
             else
             {
@@ -575,6 +596,7 @@ internal sealed partial class PlannerMode
                 {
                     if (_filter == MaterialFilter.Roads && !m.IsRoadTerrain) continue;
                     if (_filter == MaterialFilter.Blocks && !m.IsBuilding) continue;
+                    if (_filter == MaterialFilter.Terrain && (m.IsBuilding || m.IsRoadTerrain)) continue;
                     if (!creative && !IsMaterialAllowed(m.MaterialId)) continue;
 
                     var label = Items.DisplayName(new ItemId(m.ItemId)) ?? $"Material {m.MaterialId}";
@@ -878,6 +900,8 @@ internal sealed partial class PlannerMode
             cursorV = v0 + (ptr.Y - drawY) / drawH * (v1 - v0);
         }
 
+        var shiftCardinal = ui.HeldMods.HasFlag(KeyMods.Shift);
+        string? cardinalAxis = null;
         if (cursorU is { } cu && cursorV is { } cv)
         {
             var rawCellX = map.Snapshot.OriginCellX + (int)MathF.Floor(cu * map.Width);
@@ -888,6 +912,24 @@ internal sealed partial class PlannerMode
                 rawCellX = (int)MathF.Round(rawCellX / (float)stepCells) * stepCells;
                 rawCellZ = (int)MathF.Round(rawCellZ / (float)stepCells) * stepCells;
             }
+
+            // Hold Shift to constrain road placement or node dragging to exact cardinal N/S or E/W alignment.
+            if (shiftCardinal && TryGetCardinalOrigin() is { } origin)
+            {
+                var adx = Math.Abs(rawCellX - origin.CellX);
+                var adz = Math.Abs(rawCellZ - origin.CellZ);
+                if (adx >= adz)
+                {
+                    rawCellZ = origin.CellZ;
+                    cardinalAxis = "E/W";
+                }
+                else
+                {
+                    rawCellX = origin.CellX;
+                    cardinalAxis = "N/S";
+                }
+            }
+
             var localX = Math.Clamp(rawCellX - map.Snapshot.OriginCellX, 0, map.Width - 1);
             var localZ = Math.Clamp(rawCellZ - map.Snapshot.OriginCellZ, 0, map.Depth - 1);
             cursorCell = (localX, localZ, map.Snapshot.OriginCellX + localX, map.Snapshot.OriginCellZ + localZ);
@@ -954,9 +996,20 @@ internal sealed partial class PlannerMode
         if (cursorCell is { } cur && WorldCellToScreen(map, cur.WorldX, cur.WorldZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1, out var sx, out var sy))
         {
             var arm = 0.010f * u;
-            ui.DrawRect(UiLayer.Window, sx - arm, sy - 1f, sx + arm, sy + 1f, AccentBlue, 0, 0);
-            ui.DrawRect(UiLayer.Window, sx - 1f, sy - arm, sx + 1f, sy + arm, AccentBlue, 0, 0);
+            var crossColor = cardinalAxis is not null ? Gold : AccentBlue;
+            ui.DrawRect(UiLayer.Window, sx - arm, sy - 1f, sx + arm, sy + 1f, crossColor, 0, 0);
+            ui.DrawRect(UiLayer.Window, sx - 1f, sy - arm, sx + 1f, sy + arm, crossColor, 0, 0);
             ui.DrawRect(UiLayer.Window, sx - 4f, sy - 4f, sx + 4f, sy + 4f, White, 1f, 1.5f);
+            if (cardinalAxis is not null)
+            {
+                var lockLabel = $"Cardinal {cardinalAxis}";
+                var (lw, lh) = ui.MeasureText(lockLabel, 0.013f * u);
+                var lx = Math.Clamp(sx - lw - 12f, drawX + 6f, mapRight - lw - 10f);
+                var ly = Math.Clamp(sy + 10f, drawY + 6f, mapBottom - lh - 10f);
+                ui.DrawRect(UiLayer.Window, lx - 5f, ly - 3f, lx + lw + 5f, ly + lh + 3f, new Color(10, 14, 24, 225), 3f, 0);
+                ui.DrawRect(UiLayer.Window, lx - 5f, ly - 3f, lx + lw + 5f, ly + lh + 3f, Gold, 3f, 1f);
+                ui.DrawText(UiLayer.Window, lx, ly, lockLabel, Gold, 0.013f * u);
+            }
         }
 
         var badgeSize = 0.030f * u;
@@ -986,6 +1039,32 @@ internal sealed partial class PlannerMode
         }
 
         DrawTelemetryBar(ui, x, mapBottom + 0.008f * u, w, telemetryH, u, map, cursorCell is { } c ? (c.LocalX, c.LocalZ) : null);
+    }
+
+    private RoadPoint? TryGetCardinalOrigin()
+    {
+        if (IsDraggingHandle && _dragChainIdx >= 0 && _dragChainIdx < _chains.Count)
+        {
+            var chain = _chains[_dragChainIdx];
+            if (_dragKind == DragKind.Anchor)
+            {
+                if (_dragIndex > 0 && _dragIndex - 1 < chain.Points.Count)
+                    return chain.Points[_dragIndex - 1];
+                if (_dragIndex == 0 && chain.Points.Count > 1)
+                    return chain.Points[1];
+            }
+            else if (_dragKind == DragKind.Bend && _dragIndex >= 0 && _dragIndex < chain.Points.Count)
+            {
+                return chain.Points[_dragIndex];
+            }
+            return null;
+        }
+
+        if (_pendingBend is { } bend)
+            return bend;
+        if (_activeChain is { Points.Count: > 0 } active)
+            return active.Points[^1];
+        return null;
     }
 
     private void DrawPlannedRoadsOverlay(
@@ -1544,7 +1623,8 @@ internal sealed partial class PlannerMode
         {
             (UiImage? MouseIcon, string? KeyCap, string Label)[] hints =
             [
-                (_icons.MouseLeft, null, "Select Cutaway Layer / Pick Material"),
+                (_icons.MouseLeft, null, "Drag Box / Edges / Corners"),
+                (_icons.MouseWheel, null, "Zoom Cutaway"),
                 (null, "E", "Back to Map"),
                 (null, "TAB", "Close"),
             ];
@@ -1575,6 +1655,7 @@ internal sealed partial class PlannerMode
                 (_icons.MouseLeft, null, "Place / Drag"),
                 (_icons.MouseRight, null, "Finish / Pan"),
                 (_icons.MouseWheel, null, "Zoom"),
+                (null, "SHIFT", "Cardinal"),
                 (null, "WASD", "Pan"),
                 (null, "E", "Details"),
                 (null, "V", "Curve"),

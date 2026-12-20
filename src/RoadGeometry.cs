@@ -32,17 +32,18 @@ public sealed class RoadChain
 /// <summary>One rasterized horizontal column belonging to a planned road cross-section.</summary>
 public readonly record struct RoadCell(
     float SurfaceY,
+    float SignedLateralCells,
     RoadZone Zone,
-    sbyte ElevDelta,
-    bool OuterEdge);
+    bool IntersectedByRoadway);
 
 /// <summary>
-/// Deterministic road geometry (straight segments and quadratic Bezier curves with full cross-section profiles) shared
-/// by the client map overlay and the server cost preview / builder. Works in world voxel cell coordinates (1 cell = 0.5 m).
+/// Deterministic road geometry (straight segments and quadratic Bezier curves with freeform cross-section profiles)
+/// shared by the client map overlay and the server cost preview / builder. Works in world voxel cell coordinates
+/// (1 cell = 0.5 m).
 /// </summary>
 internal static class RoadGeometry
 {
-    public const int MaxEmbankmentCells = 12; // up to 6.0 m fill beneath a raised road deck
+    public const int MaxEmbankmentCells = 16; // up to 8.0 m fill beneath a raised road/foundation
     public const int HeadroomCells = 6;       // 3.0 m clear walking/riding height above road surface
     public const int TerrainCellsPerItem = 16;
 
@@ -118,9 +119,9 @@ internal static class RoadGeometry
     }
 
     /// <summary>
-    /// Rasterizes every straight and curved segment of every chain into unique (CellX, CellZ) columns with full
-    /// cross-section zone classification (Roadway, Median, Curb, Sidewalk). Detailed roads always use graded slopes
-    /// so curbs and sidewalks stay crisp and level across hills.
+    /// Rasterizes every straight and curved segment of every chain into unique (CellX, CellZ) columns carrying
+    /// signed lateral distance from the road centerline and preview zone classification. Detailed roads always use
+    /// graded slopes so multi-box cross-sections stay crisp and level across hills.
     /// </summary>
     public static Footprint Rasterize(
         IReadOnlyList<RoadChain> chains,
@@ -128,6 +129,9 @@ internal static class RoadGeometry
         bool hugTerrain,
         Func<int, int, float?> sampleSurfaceCellY)
     {
+        if (profile.Boxes.Count == 0)
+            return new Footprint([], 0, 0f, 0f);
+
         var effectiveHug = hugTerrain && !profile.HasDetails;
         var working = new Dictionary<(int X, int Z), RasterEntry>();
         var maxRadius = profile.MaxOuterCells;
@@ -263,7 +267,7 @@ internal static class RoadGeometry
                 var side = dx * rx + dz * rz;
                 var signedLat = side < 0f ? -dist : dist;
 
-                if (!profile.TryClassify(signedLat, out var zone, out var elevDelta, out var outerEdge))
+                if (!profile.TryClassifyPreview(signedLat, out var zone))
                     continue;
 
                 float targetY;
@@ -277,43 +281,48 @@ internal static class RoadGeometry
                     targetY = yA + (yB - yA) * t;
                 }
 
-                var candidate = new RasterEntry(new RoadCell(targetY, zone, elevDelta, outerEdge), dist, chainIdx);
+                var candidate = new RasterEntry(new RoadCell(targetY, signedLat, zone, IntersectedByRoadway: false), dist, chainIdx);
                 var key = (cx, cz);
-                if (!working.TryGetValue(key, out var existing) || ShouldReplace(existing, candidate))
+                if (!working.TryGetValue(key, out var existing))
+                {
                     working[key] = candidate;
+                }
+                else
+                {
+                    working[key] = MergeEntries(existing, candidate);
+                }
             }
         }
     }
 
-    /// <summary>
-    /// Priority rules for overlapping cells:
-    /// - Roadway always beats Curb and Sidewalk (cleanly carves intersections and tight bends).
-    /// - Across different chains (street crossings), Roadway beats Median so cross-traffic cuts through medians cleanly.
-    /// - Within the same chain, closer centerline distance wins so curved medians/curbs stay smooth at joints.
-    /// - Among equal-priority entries, closer distance (or higher elevation on tie) wins.
-    /// </summary>
-    private static bool ShouldReplace(RasterEntry existing, RasterEntry candidate)
+    private static RasterEntry MergeEntries(RasterEntry existing, RasterEntry candidate)
     {
         var ez = existing.Cell.Zone;
         var cz = candidate.Cell.Zone;
 
+        // Cross-chain intersection: roadway always cuts cleanly through another chain's curbs, sidewalks, medians, and walls.
         if (existing.ChainIdx != candidate.ChainIdx)
         {
+            var crossRoad = ez == RoadZone.Roadway || cz == RoadZone.Roadway;
             if (cz != ez)
-                return (int)cz < (int)ez; // Roadway(0) > Median(1) > Curb(2) > Sidewalk(3)
-            return candidate.Cell.SurfaceY > existing.Cell.SurfaceY;
+            {
+                var pick = (int)cz < (int)ez ? candidate : existing;
+                return crossRoad ? pick with { Cell = pick.Cell with { IntersectedByRoadway = true } } : pick;
+            }
+            var higher = candidate.Cell.SurfaceY > existing.Cell.SurfaceY ? candidate : existing;
+            return crossRoad ? higher with { Cell = higher.Cell with { IntersectedByRoadway = true } } : higher;
         }
 
-        // Same chain: carriageway/median beat curb/sidewalk; within carriageway+median keep closer-to-centerline.
-        var eOuter = ez is RoadZone.Curb or RoadZone.Sidewalk;
-        var cOuter = cz is RoadZone.Curb or RoadZone.Sidewalk;
+        // Same chain: carriageway/median beat outer layers; within same group keep closest to centerline so curves stay smooth.
+        var eOuter = ez is RoadZone.Curb or RoadZone.Sidewalk or RoadZone.Wall or RoadZone.Foundation;
+        var cOuter = cz is RoadZone.Curb or RoadZone.Sidewalk or RoadZone.Wall or RoadZone.Foundation;
         if (eOuter != cOuter)
-            return !cOuter;
+            return cOuter ? existing : candidate;
 
         if (MathF.Abs(candidate.AbsDist - existing.AbsDist) > 0.05f)
-            return candidate.AbsDist < existing.AbsDist;
+            return candidate.AbsDist < existing.AbsDist ? candidate : existing;
 
-        return candidate.Cell.SurfaceY > existing.Cell.SurfaceY;
+        return candidate.Cell.SurfaceY > existing.Cell.SurfaceY ? candidate : existing;
     }
 
     /// <summary>Computes horizontal cell bounds enclosing all anchors and Bezier control hulls expanded by full profile width.</summary>
@@ -336,7 +345,6 @@ internal static class RoadGeometry
                 if (pt.CellZ > maxZ) maxZ = pt.CellZ;
                 any = true;
             }
-            // A quadratic Bezier always lies strictly inside the convex hull of (P0, C, P1).
             foreach (var ctrl in chain.Controls)
             {
                 if (ctrl is not { } c) continue;

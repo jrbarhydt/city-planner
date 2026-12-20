@@ -3,8 +3,8 @@ using Kiln;
 namespace CityPlanner;
 
 /// <summary>
-/// Server-side catalog of road materials: the game's terrain road blocks (material 1..127 whose item name marks it as a
-/// road) and building blocks (material 128..255 with a block item). Tick thread.
+/// Server-side catalog of placeable voxel materials: terrain road blocks, all other terrain materials (dirt, stone,
+/// sand, farm/flower soil, snow, etc.), and building blocks (material 128..255). Tick thread.
 /// </summary>
 internal sealed class MaterialCatalog(Logger log)
 {
@@ -43,27 +43,32 @@ internal sealed class MaterialCatalog(Logger log)
         var list = new List<RoadMaterial>();
         var roadTerrains = new HashSet<byte>();
         var itemByMat = new Dictionary<byte, uint>();
+        var terrainCount = 0;
+        var buildingCount = 0;
         foreach (var (mat, item) in byMaterial.OrderBy(e => e.Key))
         {
             itemByMat[mat] = item.Id.Value;
             var isBuilding = mat >= 128;
             var isRoadTerrain = !isBuilding && IsRoadName(item.Name, item.DisplayName);
             if (isRoadTerrain) roadTerrains.Add(mat);
-            if (isRoadTerrain || isBuilding)
-                list.Add(new RoadMaterial(mat, item.Id.Value, isBuilding, isRoadTerrain));
+            else if (isBuilding) buildingCount++;
+            else terrainCount++;
+
+            list.Add(new RoadMaterial(mat, item.Id.Value, isBuilding, isRoadTerrain));
         }
 
-        // Terrain road blocks first, then building blocks in material order.
+        // Order: terrain roads first, then building blocks, then other terrain materials.
         list.Sort((a, b) =>
         {
-            var group = a.IsBuilding.CompareTo(b.IsBuilding);
-            return group != 0 ? group : a.MaterialId.CompareTo(b.MaterialId);
+            static int Group(RoadMaterial m) => m.IsRoadTerrain ? 0 : m.IsBuilding ? 1 : 2;
+            var g = Group(a).CompareTo(Group(b));
+            return g != 0 ? g : a.MaterialId.CompareTo(b.MaterialId);
         });
 
         _roadTerrains = roadTerrains;
         _itemByMaterial = itemByMat;
         _materials = list;
-        log.Info($"road catalog: {roadTerrains.Count} terrain road materials, {list.Count - roadTerrains.Count} building block materials");
+        log.Info($"material catalog: {roadTerrains.Count} terrain roads, {buildingCount} building blocks, {terrainCount} terrain materials");
         return list;
     }
 

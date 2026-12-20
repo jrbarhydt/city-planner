@@ -1,284 +1,485 @@
 using System.Globalization;
+using Kiln;
 
 namespace CityPlanner;
 
-public enum CurbStyle : byte { None = 0, Flush = 1, Raised = 2 }
-public enum MedianStyle : byte { None = 0, Flush = 1, Raised = 2 }
-public enum RoadSides : byte { Both = 0, Left = 1, Right = 2 }
-public enum RoadZone : byte { Roadway = 0, Median = 1, Curb = 2, Sidewalk = 3 }
-public enum ProfileSlot : byte { Roadway = 0, Curb = 1, Sidewalk = 2, Median = 3, Foundation = 4 }
+public enum RoadBoxKind : byte
+{
+    Roadway = 0,
+    Median = 1,
+    Curb = 2,
+    Sidewalk = 3,
+    Foundation = 4,
+    Wall = 5,
+    Custom = 6,
+}
+
+public enum RoadZone : byte
+{
+    Roadway = 0,
+    Median = 1,
+    Curb = 2,
+    Sidewalk = 3,
+    Wall = 4,
+    Foundation = 5,
+}
 
 /// <summary>
-/// Full cross-section profile of a planned road: roadway carriageway, optional curbs (flush or raised +0.5 m),
-/// optional sidewalks (both/left/right), optional center trim/median, optional foundation/retaining wall material,
-/// and optional drop-off safety parapet. Shared by client cutaway/overlay and server preview/builder.
+/// One editable rectangular block in a road's 2D cross-section, measured in 0.5 m voxel cells relative to the road's
+/// centerline (X = 0; negative = left, positive = right) and ground reference elevation (Y = 0).
 /// </summary>
-public readonly record struct RoadProfile(
-    int RoadWidthMetres,
-    byte RoadMaterial,
-    CurbStyle CurbStyle,
-    int CurbWidthCells,
-    RoadSides CurbSides,
-    byte CurbMaterial,
-    bool SidewalkEnabled,
-    int SidewalkWidthCells,
-    RoadSides SidewalkSides,
-    byte SidewalkMaterial,
-    MedianStyle MedianStyle,
-    int MedianWidthCells,
-    byte MedianMaterial,
-    byte FoundationMaterial,
-    bool DropoffParapet)
+public sealed record CrossSectionBox(
+    string Name,
+    RoadBoxKind Kind,
+    int MinX,
+    int MaxX,
+    int MinY,
+    int MaxY,
+    byte MaterialId,
+    bool Mirror,
+    bool FillToGround,
+    bool CarveAbove)
 {
-    public int ClampedRoadWidth => Math.Clamp(RoadWidthMetres, 1, 8);
-    public int ClampedCurbCells => Math.Clamp(CurbWidthCells, 1, 2);
-    public int ClampedSidewalkCells => Math.Clamp(SidewalkWidthCells, 1, 8);
-    public int ClampedMedianCells => Math.Clamp(MedianWidthCells, 1, 2);
+    public const int MinCoordX = -24;
+    public const int MaxCoordX = 24;
+    public const int MinCoordY = -12;
+    public const int MaxCoordY = 18;
 
-    /// <summary>True when any road detail beyond a plain single-material road is configured.</summary>
-    public bool HasDetails =>
-        CurbStyle != CurbStyle.None ||
-        SidewalkEnabled ||
-        MedianStyle != MedianStyle.None ||
-        FoundationMaterial != 0 ||
-        DropoffParapet;
+    public int WidthCells => Math.Max(1, MaxX - MinX);
+    public int HeightCells => Math.Max(1, MaxY - MinY);
+    public float WidthMetres => WidthCells * 0.5f;
+    public float HeightMetres => HeightCells * 0.5f;
 
-    public bool LeftCurb => CurbStyle != CurbStyle.None && CurbSides is RoadSides.Both or RoadSides.Left;
-    public bool RightCurb => CurbStyle != CurbStyle.None && CurbSides is RoadSides.Both or RoadSides.Right;
-    public bool LeftSidewalk => SidewalkEnabled && SidewalkSides is RoadSides.Both or RoadSides.Left;
-    public bool RightSidewalk => SidewalkEnabled && SidewalkSides is RoadSides.Both or RoadSides.Right;
+    public bool HasDistinctMirror => Mirror && (MinX != -MaxX);
 
-    public int LeftCurbCells => LeftCurb ? ClampedCurbCells : 0;
-    public int RightCurbCells => RightCurb ? ClampedCurbCells : 0;
-    public int LeftSidewalkCells => LeftSidewalk ? ClampedSidewalkCells : 0;
-    public int RightSidewalkCells => RightSidewalk ? ClampedSidewalkCells : 0;
-
-    /// <summary>Width of center trim/median in 0.5 m cells (0 if off or road is too narrow).</summary>
-    public int EffectiveMedianCells =>
-        MedianStyle == MedianStyle.None || ClampedRoadWidth < 2
-            ? 0
-            : Math.Min(ClampedMedianCells, ClampedRoadWidth == 2 ? 1 : 2);
-
-    /// <summary>Half-width of the main roadway in 0.5 m cells (1 m = 2 cells, so half-width in cells == RoadWidthMetres).</summary>
-    public float RoadHalfCells => ClampedRoadWidth;
-
-    public float LeftOuterCells => RoadHalfCells + LeftCurbCells + LeftSidewalkCells;
-    public float RightOuterCells => RoadHalfCells + RightCurbCells + RightSidewalkCells;
-    public float MaxOuterCells => MathF.Max(LeftOuterCells, RightOuterCells);
-    public float TotalWidthMetres => (LeftOuterCells + RightOuterCells) * 0.5f;
-
-    public sbyte CurbElevationDelta => CurbStyle == CurbStyle.Raised ? (sbyte)1 : (sbyte)0;
-    public sbyte SidewalkElevationDelta => CurbStyle == CurbStyle.Raised ? (sbyte)1 : (sbyte)0;
-    public sbyte MedianElevationDelta => MedianStyle == MedianStyle.Raised ? (sbyte)1 : (sbyte)0;
-
-    public byte MaterialFor(RoadZone zone) => zone switch
+    public CrossSectionBox Clamped()
     {
-        RoadZone.Roadway => RoadMaterial,
-        RoadZone.Curb => CurbMaterial != 0 ? CurbMaterial : RoadMaterial,
-        RoadZone.Sidewalk => SidewalkMaterial != 0 ? SidewalkMaterial : CurbMaterial != 0 ? CurbMaterial : RoadMaterial,
-        RoadZone.Median => MedianMaterial != 0 ? MedianMaterial : CurbMaterial != 0 ? CurbMaterial : RoadMaterial,
-        _ => RoadMaterial,
+        var x0 = Math.Clamp(Math.Min(MinX, MaxX), MinCoordX, MaxCoordX - 1);
+        var x1 = Math.Clamp(Math.Max(MinX, MaxX), x0 + 1, MaxCoordX);
+        var y0 = Math.Clamp(Math.Min(MinY, MaxY), MinCoordY, MaxCoordY - 1);
+        var y1 = Math.Clamp(Math.Max(MinY, MaxY), y0 + 1, MaxCoordY);
+        var safeName = string.IsNullOrWhiteSpace(Name) ? DefaultName(Kind) : Name.Trim();
+        return this with { Name = safeName, MinX = x0, MaxX = x1, MinY = y0, MaxY = y1 };
+    }
+
+    public bool CoversLateral(float signedLateralCells)
+    {
+        if (signedLateralCells >= MinX && signedLateralCells <= MaxX)
+            return true;
+        if (HasDistinctMirror && signedLateralCells >= -MaxX && signedLateralCells <= -MinX)
+            return true;
+        return false;
+    }
+
+    public RoadZone ToPreviewZone() => Kind switch
+    {
+        RoadBoxKind.Roadway => RoadZone.Roadway,
+        RoadBoxKind.Median => RoadZone.Median,
+        RoadBoxKind.Curb => RoadZone.Curb,
+        RoadBoxKind.Sidewalk => RoadZone.Sidewalk,
+        RoadBoxKind.Wall => RoadZone.Wall,
+        RoadBoxKind.Foundation => RoadZone.Foundation,
+        _ => RoadZone.Sidewalk,
     };
 
-    public byte EffectiveFoundationMaterial => FoundationMaterial != 0 ? FoundationMaterial : RoadMaterial;
-
-    public byte EffectiveParapetMaterial =>
-        CurbMaterial != 0 ? CurbMaterial : EffectiveFoundationMaterial;
-
-    /// <summary>
-    /// Classifies a signed lateral distance from the road centerline (in 0.5 m cells; negative = left, positive = right)
-    /// into its cross-section zone, vertical offset in cells, and whether it lies on the outermost retaining edge.
-    /// </summary>
-    public bool TryClassify(float signedLateralCells, out RoadZone zone, out sbyte elevDelta, out bool isOuterEdge)
+    public static string DefaultName(RoadBoxKind kind) => kind switch
     {
-        if (signedLateralCells < -LeftOuterCells || signedLateralCells > RightOuterCells)
-        {
-            zone = RoadZone.Roadway;
-            elevDelta = 0;
-            isOuterEdge = false;
-            return false;
-        }
+        RoadBoxKind.Roadway => "Roadway",
+        RoadBoxKind.Median => "Median",
+        RoadBoxKind.Curb => "Curb",
+        RoadBoxKind.Sidewalk => "Sidewalk",
+        RoadBoxKind.Foundation => "Foundation",
+        RoadBoxKind.Wall => "Wall",
+        _ => "Trim",
+    };
 
-        var roadHalf = RoadHalfCells;
-        var absD = MathF.Abs(signedLateralCells);
-        isOuterEdge = signedLateralCells < 0f
-            ? -signedLateralCells >= LeftOuterCells - 1.0f
-            : signedLateralCells >= RightOuterCells - 1.0f;
+    public string Format()
+    {
+        var safe = Name.Replace('|', '/').Replace(';', ',').Trim();
+        if (safe.Length == 0) safe = DefaultName(Kind);
+        return string.Join("|",
+            safe,
+            ((int)Kind).ToString(CultureInfo.InvariantCulture),
+            MinX.ToString(CultureInfo.InvariantCulture),
+            MaxX.ToString(CultureInfo.InvariantCulture),
+            MinY.ToString(CultureInfo.InvariantCulture),
+            MaxY.ToString(CultureInfo.InvariantCulture),
+            MaterialId.ToString(CultureInfo.InvariantCulture),
+            Mirror ? "1" : "0",
+            FillToGround ? "1" : "0",
+            CarveAbove ? "1" : "0");
+    }
 
-        if (absD <= roadHalf)
-        {
-            var med = EffectiveMedianCells;
-            if (med > 0 && absD <= med * 0.5f)
-            {
-                zone = RoadZone.Median;
-                elevDelta = MedianElevationDelta;
-            }
-            else
-            {
-                zone = RoadZone.Roadway;
-                elevDelta = 0;
-            }
-            return true;
-        }
+    public static bool TryParse(string raw, out CrossSectionBox? box)
+    {
+        box = null;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        var p = raw.Split('|');
+        if (p.Length < 10) return false;
+        if (!int.TryParse(p[1], CultureInfo.InvariantCulture, out var kind)) return false;
+        if (!int.TryParse(p[2], CultureInfo.InvariantCulture, out var x0)) return false;
+        if (!int.TryParse(p[3], CultureInfo.InvariantCulture, out var x1)) return false;
+        if (!int.TryParse(p[4], CultureInfo.InvariantCulture, out var y0)) return false;
+        if (!int.TryParse(p[5], CultureInfo.InvariantCulture, out var y1)) return false;
+        if (!byte.TryParse(p[6], CultureInfo.InvariantCulture, out var mat)) return false;
 
-        if (signedLateralCells < 0f)
+        box = new CrossSectionBox(
+            p[0],
+            (RoadBoxKind)Math.Clamp(kind, 0, (int)RoadBoxKind.Custom),
+            x0, x1, y0, y1, mat,
+            p[7] == "1",
+            p[8] == "1",
+            p[9] == "1").Clamped();
+        return true;
+    }
+}
+
+/// <summary>
+/// Freeform road cross-section composed of 1..16 editable <see cref="CrossSectionBox"/> rectangles.
+/// Shared by client cutaway editor, map preview, and server multi-material builder.
+/// </summary>
+public sealed class RoadProfile
+{
+    public const int MaxBoxes = 16;
+
+    public byte FallbackMaterial { get; }
+    public List<CrossSectionBox> Boxes { get; }
+
+    public RoadProfile(byte fallbackMaterial, List<CrossSectionBox> boxes)
+    {
+        FallbackMaterial = fallbackMaterial;
+        Boxes = boxes;
+    }
+
+    public bool HasDetails
+    {
+        get
         {
-            var outD = -signedLateralCells - roadHalf;
-            if (LeftCurbCells > 0 && outD <= LeftCurbCells)
-            {
-                zone = RoadZone.Curb;
-                elevDelta = CurbElevationDelta;
-            }
-            else
-            {
-                zone = RoadZone.Sidewalk;
-                elevDelta = SidewalkElevationDelta;
-            }
-            return true;
-        }
-        else
-        {
-            var outD = signedLateralCells - roadHalf;
-            if (RightCurbCells > 0 && outD <= RightCurbCells)
-            {
-                zone = RoadZone.Curb;
-                elevDelta = CurbElevationDelta;
-            }
-            else
-            {
-                zone = RoadZone.Sidewalk;
-                elevDelta = SidewalkElevationDelta;
-            }
-            return true;
+            if (Boxes.Count == 0) return false;
+            if (Boxes.Count > 1) return true;
+            var b = Boxes[0];
+            return b.Kind != RoadBoxKind.Roadway || b.MinY != 0 || b.MaxY != 1 || !b.FillToGround || b.MinX != -b.MaxX;
         }
     }
 
-    public static RoadProfile FromConfig(PlannerClientConfig s) => new(
-        Math.Clamp(s.RoadWidthMetres, 1, 8),
-        (byte)Math.Clamp(s.SelectedMaterial, 0, 255),
-        (CurbStyle)Math.Clamp(s.CurbStyle, 0, 2),
-        Math.Clamp(s.CurbWidthCells, 1, 2),
-        (RoadSides)Math.Clamp(s.CurbSides, 0, 2),
-        (byte)Math.Clamp(s.CurbMaterial, 0, 255),
-        s.SidewalkEnabled,
-        Math.Clamp(s.SidewalkWidthCells, 1, 8),
-        (RoadSides)Math.Clamp(s.SidewalkSides, 0, 2),
-        (byte)Math.Clamp(s.SidewalkMaterial, 0, 255),
-        (MedianStyle)Math.Clamp(s.MedianStyle, 0, 2),
-        Math.Clamp(s.MedianWidthCells, 1, 2),
-        (byte)Math.Clamp(s.MedianMaterial, 0, 255),
-        (byte)Math.Clamp(s.FoundationMaterial, 0, 255),
-        s.DropoffParapet);
-
-    public void ApplyToConfig(PlannerClientConfig s, bool applyMaterials)
+    public float LeftOuterCells
     {
-        s.RoadWidthMetres = ClampedRoadWidth;
-        s.CurbStyle = (int)CurbStyle;
-        s.CurbWidthCells = ClampedCurbCells;
-        s.CurbSides = (int)CurbSides;
-        s.SidewalkEnabled = SidewalkEnabled;
-        s.SidewalkWidthCells = ClampedSidewalkCells;
-        s.SidewalkSides = (int)SidewalkSides;
-        s.MedianStyle = (int)MedianStyle;
-        s.MedianWidthCells = ClampedMedianCells;
-        s.DropoffParapet = DropoffParapet;
-        if (applyMaterials)
+        get
         {
-            if (RoadMaterial != 0) s.SelectedMaterial = RoadMaterial;
-            s.CurbMaterial = CurbMaterial;
-            s.SidewalkMaterial = SidewalkMaterial;
-            s.MedianMaterial = MedianMaterial;
-            s.FoundationMaterial = FoundationMaterial;
+            var minX = 0f;
+            foreach (var b in Boxes)
+            {
+                if (b.MinX < minX) minX = b.MinX;
+                if (b.HasDistinctMirror && -b.MaxX < minX) minX = -b.MaxX;
+            }
+            return MathF.Max(1f, -minX);
         }
+    }
+
+    public float RightOuterCells
+    {
+        get
+        {
+            var maxX = 0f;
+            foreach (var b in Boxes)
+            {
+                if (b.MaxX > maxX) maxX = b.MaxX;
+                if (b.HasDistinctMirror && -b.MinX > maxX) maxX = -b.MinX;
+            }
+            return MathF.Max(1f, maxX);
+        }
+    }
+
+    public float MaxOuterCells => MathF.Max(LeftOuterCells, RightOuterCells);
+
+    public float TotalWidthMetres
+    {
+        get
+        {
+            if (Boxes.Count == 0) return 0f;
+            var lo = int.MaxValue;
+            var hi = int.MinValue;
+            foreach (var b in Boxes)
+            {
+                if (b.MinX < lo) lo = b.MinX;
+                if (b.MaxX > hi) hi = b.MaxX;
+                if (b.HasDistinctMirror)
+                {
+                    if (-b.MaxX < lo) lo = -b.MaxX;
+                    if (-b.MinX > hi) hi = -b.MinX;
+                }
+            }
+            return lo < hi ? (hi - lo) * 0.5f : 0f;
+        }
+    }
+
+    public byte EffectiveMaterial(CrossSectionBox box) => box.MaterialId != 0 ? box.MaterialId : FallbackMaterial;
+
+    /// <summary>Primary roadway box index (or 0 if none explicitly marked Roadway).</summary>
+    public int PrimaryRoadIndex()
+    {
+        for (var i = 0; i < Boxes.Count; i++)
+            if (Boxes[i].Kind == RoadBoxKind.Roadway) return i;
+        return Boxes.Count > 0 ? 0 : -1;
+    }
+
+    /// <summary>Classifies a column's signed lateral distance for map preview coloring and intersection priority.</summary>
+    public bool TryClassifyPreview(float signedLateralCells, out RoadZone zone)
+    {
+        var found = false;
+        var bestZone = RoadZone.Foundation;
+        var bestTop = int.MinValue;
+
+        for (var i = 0; i < Boxes.Count; i++)
+        {
+            var b = Boxes[i];
+            if (!b.CoversLateral(signedLateralCells)) continue;
+            var z = b.ToPreviewZone();
+            if (!found)
+            {
+                found = true;
+                bestZone = z;
+                bestTop = b.MaxY;
+            }
+            else if (z == RoadZone.Roadway && bestZone != RoadZone.Roadway && b.MaxY >= bestTop - 1)
+            {
+                bestZone = z;
+                bestTop = b.MaxY;
+            }
+            else if (b.MaxY > bestTop && bestZone != RoadZone.Roadway)
+            {
+                bestZone = z;
+                bestTop = b.MaxY;
+            }
+            else if (b.MaxY == bestTop && (int)z < (int)bestZone)
+            {
+                bestZone = z;
+            }
+        }
+
+        zone = bestZone;
+        return found;
     }
 
     public string ShortSummary()
     {
-        if (!HasDetails) return $"Plain · {ClampedRoadWidth} m";
-        var parts = new List<string>(4) { $"{TotalWidthMetres:0.#} m" };
-        if (CurbStyle != CurbStyle.None)
-            parts.Add(CurbStyle == CurbStyle.Raised ? "Raised curb" : "Flush curb");
-        if (SidewalkEnabled)
-            parts.Add($"Walk {ClampedSidewalkCells * 0.5f:0.#}m");
-        if (MedianStyle != MedianStyle.None)
-            parts.Add(MedianStyle == MedianStyle.Raised ? "Median" : "Trim");
-        return string.Join(" · ", parts);
+        if (!HasDetails)
+            return $"Plain · {TotalWidthMetres:0.#} m";
+        var floating = true;
+        foreach (var b in Boxes)
+            if (b.FillToGround) { floating = false; break; }
+        return floating
+            ? $"Floating · {TotalWidthMetres:0.#} m · {Boxes.Count} box{(Boxes.Count == 1 ? "" : "es")}"
+            : $"{TotalWidthMetres:0.#} m · {Boxes.Count} box{(Boxes.Count == 1 ? "" : "es")}";
+    }
+
+    public RoadProfile Clone() => new(FallbackMaterial, Boxes.Select(b => b with { }).ToList());
+
+    public static RoadProfile FromConfig(PlannerClientConfig s)
+    {
+        var fallback = (byte)Math.Clamp(s.SelectedMaterial, 0, 255);
+        var boxes = new List<CrossSectionBox>();
+        if (s.CurrentBoxes is { Count: > 0 })
+        {
+            foreach (var raw in s.CurrentBoxes)
+                if (CrossSectionBox.TryParse(raw, out var b) && b is not null && boxes.Count < MaxBoxes)
+                    boxes.Add(b);
+        }
+
+        if (boxes.Count == 0)
+        {
+            var half = Math.Clamp(s.RoadWidthMetres, 1, 8);
+            boxes.Add(new CrossSectionBox("Roadway", RoadBoxKind.Roadway, -half, half, 0, 1, fallback,
+                Mirror: false, FillToGround: true, CarveAbove: true));
+        }
+
+        return new RoadProfile(fallback, boxes);
+    }
+
+    public void SaveToConfig(PlannerClientConfig s)
+    {
+        s.CurrentBoxes.Clear();
+        for (var i = 0; i < Math.Min(Boxes.Count, MaxBoxes); i++)
+            s.CurrentBoxes.Add(Boxes[i].Clamped().Format());
+
+        var primaryIdx = PrimaryRoadIndex();
+        if (primaryIdx >= 0)
+        {
+            var primary = Boxes[primaryIdx];
+            s.RoadWidthMetres = Math.Clamp((int)MathF.Round(primary.WidthMetres), 1, 8);
+            if (primary.MaterialId != 0)
+                s.SelectedMaterial = primary.MaterialId;
+        }
+    }
+
+    /// <summary>Adjusts the primary Roadway width from the Map tab slider, shifting outer mirrored layers smoothly.</summary>
+    public void SetPrimaryRoadWidthMetres(int newWidthMetres)
+    {
+        var idx = PrimaryRoadIndex();
+        if (idx < 0) return;
+        var road = Boxes[idx];
+        var oldHalf = Math.Max(1, (road.MaxX - road.MinX) / 2);
+        var newHalf = Math.Clamp(newWidthMetres, 1, 8);
+        var delta = newHalf - oldHalf;
+        if (delta == 0) return;
+
+        Boxes[idx] = (road with { MinX = -newHalf, MaxX = newHalf }).Clamped();
+
+        // Shift outer boxes (curbs, sidewalks, walls) outward/inward and stretch centered foundations to match.
+        for (var i = 0; i < Boxes.Count; i++)
+        {
+            if (i == idx) continue;
+            var b = Boxes[i];
+            if (b.Kind == RoadBoxKind.Foundation && b.MinX < 0 && b.MaxX > 0)
+            {
+                Boxes[i] = (b with { MinX = b.MinX - delta, MaxX = b.MaxX + delta }).Clamped();
+            }
+            else if (b.MinX >= oldHalf)
+            {
+                Boxes[i] = (b with { MinX = b.MinX + delta, MaxX = b.MaxX + delta }).Clamped();
+            }
+            else if (b.MaxX <= -oldHalf)
+            {
+                Boxes[i] = (b with { MinX = b.MinX - delta, MaxX = b.MaxX - delta }).Clamped();
+            }
+        }
     }
 }
 
-/// <summary>Named road cross-section preset (built-in or saved by the player).</summary>
-internal sealed record RoadPreset(string Name, RoadProfile Profile, bool BuiltIn, bool ApplyMaterials)
+/// <summary>Named road cross-section preset (built-in with curated materials or player-saved custom preset).</summary>
+internal sealed record RoadPreset(string Name, List<CrossSectionBox> Boxes, bool BuiltIn)
 {
-    public static readonly RoadPreset[] BuiltIns =
+    public readonly record struct BuiltInSpec(string Name, string Description, Func<Func<string[], bool, byte>, List<CrossSectionBox>> Build);
+
+    public static readonly BuiltInSpec[] BuiltInSpecs =
     [
-        new("Plain Road",
-            new RoadProfile(3, 0, CurbStyle.None, 1, RoadSides.Both, 0, false, 3, RoadSides.Both, 0, MedianStyle.None, 1, 0, 0, false),
-            BuiltIn: true, ApplyMaterials: false),
-        new("Cobble Street",
-            new RoadProfile(3, 0, CurbStyle.Flush, 1, RoadSides.Both, 0, true, 3, RoadSides.Both, 0, MedianStyle.None, 1, 0, 0, false),
-            BuiltIn: true, ApplyMaterials: false),
-        new("City Avenue",
-            new RoadProfile(4, 0, CurbStyle.Raised, 1, RoadSides.Both, 0, true, 4, RoadSides.Both, 0, MedianStyle.None, 1, 0, 0, true),
-            BuiltIn: true, ApplyMaterials: false),
-        new("Grand Boulevard",
-            new RoadProfile(6, 0, CurbStyle.Raised, 1, RoadSides.Both, 0, true, 4, RoadSides.Both, 0, MedianStyle.Raised, 2, 0, 0, true),
-            BuiltIn: true, ApplyMaterials: false),
+        new("Plain Road", "3 m dirt road", pick =>
+        [
+            new("Roadway", RoadBoxKind.Roadway, -3, 3, 0, 1,
+                pick(["Dirt Road", "Smooth Stone Road", "Rocky Stone Road"], true),
+                Mirror: false, FillToGround: true, CarveAbove: true),
+        ]),
+        new("Cobble Street", "3 m stone road + flush curbs + sidewalks", pick =>
+        {
+            var roadMat = pick(["Rocky Stone Road", "Smooth Stone Road", "Dirt Road"], true);
+            var curbMat = pick(["Refined Stone Block", "Rough Stone Block", "Stone"], false);
+            var walkMat = pick(["Weathered Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
+            var wallMat = pick(["Rough Stone Block", "Stone", "Refined Stone Block"], false);
+            return
+            [
+                new("Foundation", RoadBoxKind.Foundation, -7, 7, -2, 0, wallMat, Mirror: false, FillToGround: true, CarveAbove: false),
+                new("Roadway", RoadBoxKind.Roadway, -3, 3, 0, 1, roadMat, Mirror: false, FillToGround: false, CarveAbove: true),
+                new("Curb", RoadBoxKind.Curb, 3, 4, 0, 1, curbMat, Mirror: true, FillToGround: false, CarveAbove: true),
+                new("Sidewalk", RoadBoxKind.Sidewalk, 4, 7, 0, 1, walkMat, Mirror: true, FillToGround: false, CarveAbove: true),
+            ];
+        }),
+        new("City Avenue", "4 m avenue + raised curbs + sidewalks + wall", pick =>
+        {
+            var roadMat = pick(["Smooth Stone Road", "Rocky Stone Road", "Dirt Road"], true);
+            var curbMat = pick(["Fancy Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
+            var walkMat = pick(["Refined Stone Block", "Weathered Stone Block", "Rough Stone Block"], false);
+            var wallMat = pick(["Rough Stone Block", "Castle Wall Block", "Stone"], false);
+            return
+            [
+                new("Foundation", RoadBoxKind.Foundation, -9, 9, -2, 0, wallMat, Mirror: false, FillToGround: true, CarveAbove: false),
+                new("Roadway", RoadBoxKind.Roadway, -4, 4, 0, 1, roadMat, Mirror: false, FillToGround: false, CarveAbove: true),
+                new("Curb", RoadBoxKind.Curb, 4, 5, 0, 2, curbMat, Mirror: true, FillToGround: false, CarveAbove: true),
+                new("Sidewalk", RoadBoxKind.Sidewalk, 5, 9, 0, 2, walkMat, Mirror: true, FillToGround: false, CarveAbove: true),
+            ];
+        }),
+        new("Grand Boulevard", "6 m boulevard + flower median + sidewalks", pick =>
+        {
+            var roadMat = pick(["Smooth Stone Road", "Limestone Road", "Rocky Stone Road"], true);
+            var medMat = pick(["Flower Soil", "Farm Soil", "Fertile Springlands Dirt", "Springlands Dirt"], false);
+            var curbMat = pick(["Fancy Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
+            var walkMat = pick(["Refined Stone Block", "Weathered Stone Block", "Rough Stone Block"], false);
+            var wallMat = pick(["Rough Stone Block", "Castle Wall Block", "Stone"], false);
+            return
+            [
+                new("Foundation", RoadBoxKind.Foundation, -11, 11, -2, 0, wallMat, Mirror: false, FillToGround: true, CarveAbove: false),
+                new("Roadway", RoadBoxKind.Roadway, -6, 6, 0, 1, roadMat, Mirror: false, FillToGround: false, CarveAbove: true),
+                new("Planter Median", RoadBoxKind.Median, -1, 1, 0, 2, medMat, Mirror: false, FillToGround: false, CarveAbove: true),
+                new("Curb", RoadBoxKind.Curb, 6, 7, 0, 2, curbMat, Mirror: true, FillToGround: false, CarveAbove: true),
+                new("Sidewalk", RoadBoxKind.Sidewalk, 7, 11, 0, 2, walkMat, Mirror: true, FillToGround: false, CarveAbove: true),
+            ];
+        }),
+        new("Elevated Bridge", "4 m floating stone bridge + side parapets", pick =>
+        {
+            var deckMat = pick(["Refined Stone Block", "Rough Stone Block", "Smooth Stone Road"], false);
+            var wallMat = pick(["Fancy Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
+            return
+            [
+                new("Bridge Deck", RoadBoxKind.Roadway, -4, 4, 4, 5, deckMat, Mirror: false, FillToGround: false, CarveAbove: true),
+                new("Parapet", RoadBoxKind.Wall, 4, 5, 4, 7, wallMat, Mirror: true, FillToGround: false, CarveAbove: false),
+            ];
+        }),
     ];
+
+    /// <summary>Builds a built-in preset by resolving preferred materials from the loaded catalog (respecting survival unlocks).</summary>
+    public static List<CrossSectionBox> ResolveBuiltIn(
+        BuiltInSpec spec,
+        IReadOnlyList<RoadMaterial>? catalog,
+        Func<byte, bool> isAllowed,
+        byte fallbackMaterial)
+    {
+        byte Pick(string[] preferredNames, bool preferRoad)
+        {
+            if (catalog is null || catalog.Count == 0)
+                return fallbackMaterial;
+
+            foreach (var wanted in preferredNames)
+            {
+                foreach (var m in catalog)
+                {
+                    if (!isAllowed(m.MaterialId)) continue;
+                    var disp = Items.DisplayName(new ItemId(m.ItemId));
+                    if (disp is not null && disp.Contains(wanted, StringComparison.OrdinalIgnoreCase))
+                        return m.MaterialId;
+                }
+            }
+
+            // Fallback: pick first allowed road or building block so Survival presets always use unlocked materials.
+            foreach (var m in catalog)
+            {
+                if (!isAllowed(m.MaterialId)) continue;
+                if (preferRoad ? m.IsRoadTerrain : m.IsBuilding)
+                    return m.MaterialId;
+            }
+            foreach (var m in catalog)
+                if (isAllowed(m.MaterialId)) return m.MaterialId;
+
+            return fallbackMaterial;
+        }
+
+        return spec.Build(Pick);
+    }
 
     public string Format()
     {
-        var safeName = Name.Replace('|', '/').Trim();
-        var p = Profile;
-        return string.Join("|",
-            safeName,
-            p.ClampedRoadWidth.ToString(CultureInfo.InvariantCulture),
-            p.RoadMaterial.ToString(CultureInfo.InvariantCulture),
-            ((int)p.CurbStyle).ToString(CultureInfo.InvariantCulture),
-            p.ClampedCurbCells.ToString(CultureInfo.InvariantCulture),
-            ((int)p.CurbSides).ToString(CultureInfo.InvariantCulture),
-            p.CurbMaterial.ToString(CultureInfo.InvariantCulture),
-            p.SidewalkEnabled ? "1" : "0",
-            p.ClampedSidewalkCells.ToString(CultureInfo.InvariantCulture),
-            ((int)p.SidewalkSides).ToString(CultureInfo.InvariantCulture),
-            p.SidewalkMaterial.ToString(CultureInfo.InvariantCulture),
-            ((int)p.MedianStyle).ToString(CultureInfo.InvariantCulture),
-            p.ClampedMedianCells.ToString(CultureInfo.InvariantCulture),
-            p.MedianMaterial.ToString(CultureInfo.InvariantCulture),
-            p.FoundationMaterial.ToString(CultureInfo.InvariantCulture),
-            p.DropoffParapet ? "1" : "0");
+        var safeName = Name.Replace("::", ":").Replace('\n', ' ').Trim();
+        var serializedBoxes = string.Join(";", Boxes.Take(RoadProfile.MaxBoxes).Select(b => b.Clamped().Format()));
+        return $"{safeName}::{serializedBoxes}";
     }
 
     public static bool TryParse(string raw, out RoadPreset? preset)
     {
         preset = null;
         if (string.IsNullOrWhiteSpace(raw)) return false;
-        var parts = raw.Split('|');
-        if (parts.Length < 16) return false;
-        var name = parts[0].Trim();
+        var sep = raw.IndexOf("::", StringComparison.Ordinal);
+        if (sep <= 0) return false;
+        var name = raw[..sep].Trim();
         if (name.Length == 0) return false;
-        if (!int.TryParse(parts[1], CultureInfo.InvariantCulture, out var rw)) return false;
-        if (!byte.TryParse(parts[2], CultureInfo.InvariantCulture, out var rm)) return false;
-        if (!int.TryParse(parts[3], CultureInfo.InvariantCulture, out var cs)) return false;
-        if (!int.TryParse(parts[4], CultureInfo.InvariantCulture, out var cw)) return false;
-        if (!int.TryParse(parts[5], CultureInfo.InvariantCulture, out var cside)) return false;
-        if (!byte.TryParse(parts[6], CultureInfo.InvariantCulture, out var cm)) return false;
-        var swOn = parts[7] == "1";
-        if (!int.TryParse(parts[8], CultureInfo.InvariantCulture, out var sw)) return false;
-        if (!int.TryParse(parts[9], CultureInfo.InvariantCulture, out var swside)) return false;
-        if (!byte.TryParse(parts[10], CultureInfo.InvariantCulture, out var swm)) return false;
-        if (!int.TryParse(parts[11], CultureInfo.InvariantCulture, out var ms)) return false;
-        if (!int.TryParse(parts[12], CultureInfo.InvariantCulture, out var mw)) return false;
-        if (!byte.TryParse(parts[13], CultureInfo.InvariantCulture, out var mm)) return false;
-        if (!byte.TryParse(parts[14], CultureInfo.InvariantCulture, out var fm)) return false;
-        var parapet = parts[15] == "1";
 
-        var profile = new RoadProfile(
-            Math.Clamp(rw, 1, 8), rm,
-            (CurbStyle)Math.Clamp(cs, 0, 2), Math.Clamp(cw, 1, 2), (RoadSides)Math.Clamp(cside, 0, 2), cm,
-            swOn, Math.Clamp(sw, 1, 8), (RoadSides)Math.Clamp(swside, 0, 2), swm,
-            (MedianStyle)Math.Clamp(ms, 0, 2), Math.Clamp(mw, 1, 2), mm,
-            fm, parapet);
-        preset = new RoadPreset(name, profile, BuiltIn: false, ApplyMaterials: true);
+        var boxTokens = raw[(sep + 2)..].Split(';', StringSplitOptions.RemoveEmptyEntries);
+        var boxes = new List<CrossSectionBox>(boxTokens.Length);
+        foreach (var tok in boxTokens)
+        {
+            if (CrossSectionBox.TryParse(tok, out var b) && b is not null && boxes.Count < RoadProfile.MaxBoxes)
+                boxes.Add(b);
+        }
+        if (boxes.Count == 0) return false;
+
+        preset = new RoadPreset(name, boxes, BuiltIn: false);
         return true;
     }
 }

@@ -195,40 +195,49 @@ internal static class RoadWire
         return chains;
     }
 
-    public static void WriteProfile(NetWriter w, RoadProfile p) =>
-        w.Int32(p.ClampedRoadWidth)
-         .Byte(p.RoadMaterial)
-         .Byte((byte)p.CurbStyle)
-         .Byte((byte)p.ClampedCurbCells)
-         .Byte((byte)p.CurbSides)
-         .Byte(p.CurbMaterial)
-         .Bool(p.SidewalkEnabled)
-         .Byte((byte)p.ClampedSidewalkCells)
-         .Byte((byte)p.SidewalkSides)
-         .Byte(p.SidewalkMaterial)
-         .Byte((byte)p.MedianStyle)
-         .Byte((byte)p.ClampedMedianCells)
-         .Byte(p.MedianMaterial)
-         .Byte(p.FoundationMaterial)
-         .Bool(p.DropoffParapet);
+    public static void WriteProfile(NetWriter w, RoadProfile p)
+    {
+        w.Byte(p.FallbackMaterial);
+        var count = Math.Min(p.Boxes.Count, RoadProfile.MaxBoxes);
+        w.Byte((byte)count);
+        for (var i = 0; i < count; i++)
+        {
+            var b = p.Boxes[i].Clamped();
+            byte flags = (byte)((b.Mirror ? 1 : 0) | (b.FillToGround ? 2 : 0) | (b.CarveAbove ? 4 : 0));
+            w.String(b.Name)
+             .Byte((byte)b.Kind)
+             .Int32(b.MinX)
+             .Int32(b.MaxX)
+             .Int32(b.MinY)
+             .Int32(b.MaxY)
+             .Byte(b.MaterialId)
+             .Byte(flags);
+        }
+    }
 
-    public static RoadProfile ReadProfile(ref NetReader r) =>
-        new(
-            Math.Clamp(r.Int32(), 1, 8),
-            r.Byte(),
-            (CurbStyle)Math.Clamp((int)r.Byte(), 0, 2),
-            Math.Clamp((int)r.Byte(), 1, 2),
-            (RoadSides)Math.Clamp((int)r.Byte(), 0, 2),
-            r.Byte(),
-            r.Bool(),
-            Math.Clamp((int)r.Byte(), 1, 8),
-            (RoadSides)Math.Clamp((int)r.Byte(), 0, 2),
-            r.Byte(),
-            (MedianStyle)Math.Clamp((int)r.Byte(), 0, 2),
-            Math.Clamp((int)r.Byte(), 1, 2),
-            r.Byte(),
-            r.Byte(),
-            r.Bool());
+    public static RoadProfile ReadProfile(ref NetReader r)
+    {
+        var fallback = r.Byte();
+        var count = Math.Min((int)r.Byte(), RoadProfile.MaxBoxes);
+        var boxes = new List<CrossSectionBox>(count);
+        for (var i = 0; i < count; i++)
+        {
+            var name = r.String(48);
+            var kind = (RoadBoxKind)Math.Clamp((int)r.Byte(), 0, (int)RoadBoxKind.Custom);
+            var minX = r.Int32();
+            var maxX = r.Int32();
+            var minY = r.Int32();
+            var maxY = r.Int32();
+            var mat = r.Byte();
+            var flags = r.Byte();
+            boxes.Add(new CrossSectionBox(
+                name, kind, minX, maxX, minY, maxY, mat,
+                (flags & 1) != 0,
+                (flags & 2) != 0,
+                (flags & 4) != 0).Clamped());
+        }
+        return new RoadProfile(fallback, boxes);
+    }
 }
 
 /// <summary>Per-material stock & crafting breakdown for a multi-material road preview.</summary>
