@@ -268,6 +268,10 @@ internal static class TopoRenderer
                         RoadZone.Wall => ((byte)216, (byte)184, (byte)236, isEdge ? 0.92f : 0.80f),
                         RoadZone.Foundation => ((byte)156, (byte)164, (byte)180, 0.62f),
                         RoadZone.Carve => ((byte)120, (byte)130, (byte)146, 0.55f),
+                        RoadZone.PlotPad => isEdge
+                            ? ((byte)168, (byte)236, (byte)176, 0.86f)
+                            : ((byte)112, (byte)204, (byte)142, 0.56f),
+                        RoadZone.PlotGate => ((byte)118, (byte)236, (byte)255, 0.94f),
                         _ => isEdge
                             ? ((byte)255, (byte)242, (byte)188, 0.88f)
                             : ((byte)232, (byte)196, (byte)104, 0.62f),

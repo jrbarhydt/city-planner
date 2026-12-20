@@ -26,6 +26,8 @@ public enum RoadZone : byte
     Wall = 5,
     Foundation = 6,
     Carve = 7,
+    PlotPad = 8,
+    PlotGate = 9,
 }
 
 /// <summary>

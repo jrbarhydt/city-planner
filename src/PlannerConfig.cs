@@ -47,6 +47,18 @@ public sealed class PlannerClientConfig
     [Comment("Seal open canal ends with waterproof quay walls so water stays inside (turn off to join a lake or river).")]
     public bool SealCanalEnds { get; set; } = true;
 
+    [Comment("Draw freeform multi-corner polygon plots instead of axis-aligned rectangles.")]
+    public bool PolygonPlots { get; set; }
+
+    [Comment("Name of the last selected building plot preset (empty if customized).")]
+    public string ActivePlotPreset { get; set; } = "Walled Estate";
+
+    [Comment("Active building plot pad & perimeter configuration edited in Plot Details.")]
+    public string CurrentPlotProfile { get; set; } = "";
+
+    [Comment("Saved custom building plot presets (including pad, terrace offset, gate width, and perimeter boxes).")]
+    public List<string> CustomPlotPresets { get; set; } = [];
+
     [Comment("Return reclaimed and undone materials to the base's Magic chests before your bag.")]
     public bool GiveBackToChests { get; set; }
 }

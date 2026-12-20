@@ -5,7 +5,7 @@ namespace CityPlanner;
 
 internal sealed partial class PlannerMode
 {
-    private enum PlannerTab : byte { Map = 0, RoadDetails = 1, CanalDetails = 2 }
+    private enum PlannerTab : byte { Map = 0, RoadDetails = 1, CanalDetails = 2, PlotDetails = 3 }
 
     private enum CutDragMode : byte
     {

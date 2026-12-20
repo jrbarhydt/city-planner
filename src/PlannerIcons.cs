@@ -15,6 +15,8 @@ internal sealed class PlannerIcons : IDisposable
     private UiImage? _curved;
     private UiImage? _gradedSlope;
     private UiImage? _hugTerrain;
+    private UiImage? _rectangle;
+    private UiImage? _polygon;
     private UiImage? _mouseLeft;
     private UiImage? _mouseRight;
     private UiImage? _mouseWheel;
@@ -23,6 +25,8 @@ internal sealed class PlannerIcons : IDisposable
     public UiImage? Curved { get { EnsureLoaded(); return _curved; } }
     public UiImage? GradedSlope { get { EnsureLoaded(); return _gradedSlope; } }
     public UiImage? HugTerrain { get { EnsureLoaded(); return _hugTerrain; } }
+    public UiImage? Rectangle { get { EnsureLoaded(); return _rectangle; } }
+    public UiImage? Polygon { get { EnsureLoaded(); return _polygon; } }
     public UiImage? MouseLeft { get { EnsureLoaded(); return _mouseLeft; } }
     public UiImage? MouseRight { get { EnsureLoaded(); return _mouseRight; } }
     public UiImage? MouseWheel { get { EnsureLoaded(); return _mouseWheel; } }
@@ -40,6 +44,8 @@ internal sealed class PlannerIcons : IDisposable
         _curved = Ui.LoadImage(RenderCurved(40));
         _gradedSlope = Ui.LoadImage(RenderGradedSlope(40));
         _hugTerrain = Ui.LoadImage(RenderHugTerrain(40));
+        _rectangle = Ui.LoadImage(RenderRectangle(40));
+        _polygon = Ui.LoadImage(RenderPolygon(40));
         _mouseLeft = Ui.LoadImage(RenderMouse(32, 40, MousePart.Left));
         _mouseRight = Ui.LoadImage(RenderMouse(32, 40, MousePart.Right));
         _mouseWheel = Ui.LoadImage(RenderMouse(32, 40, MousePart.Wheel));
@@ -63,10 +69,12 @@ internal sealed class PlannerIcons : IDisposable
         _curved?.Dispose();
         _gradedSlope?.Dispose();
         _hugTerrain?.Dispose();
+        _rectangle?.Dispose();
+        _polygon?.Dispose();
         _mouseLeft?.Dispose();
         _mouseRight?.Dispose();
         _mouseWheel?.Dispose();
-        _straight = _curved = _gradedSlope = _hugTerrain = _mouseLeft = _mouseRight = _mouseWheel = null;
+        _straight = _curved = _gradedSlope = _hugTerrain = _rectangle = _polygon = _mouseLeft = _mouseRight = _mouseWheel = null;
         _loaded = false;
     }
 
@@ -186,6 +194,65 @@ internal sealed class PlannerIcons : IDisposable
                 var below = SmoothCover(hy - v, aa) * SmoothCover(v - baseY, aa);
                 fill = below * 0.26f;
             }
+            return MathF.Max(stroke, fill);
+        });
+    }
+
+    private static byte[] RenderRectangle(int size)
+    {
+        const float x0 = 0.18f, y0 = 0.24f, x1 = 0.82f, y1 = 0.76f;
+        const float lineHalf = 0.052f;
+        const float dotR = 0.098f;
+        var aa = 1.25f / size;
+
+        return Rasterize(size, size, (u, v) =>
+        {
+            var dEdge = MathF.Min(
+                MathF.Min(DistToSegment(u, v, x0, y0, x1, y0), DistToSegment(u, v, x1, y0, x1, y1)),
+                MathF.Min(DistToSegment(u, v, x1, y1, x0, y1), DistToSegment(u, v, x0, y1, x0, y0))) - lineHalf;
+            var dCorners = MathF.Min(
+                MathF.Min(float.Hypot(u - x0, v - y0), float.Hypot(u - x1, v - y0)),
+                MathF.Min(float.Hypot(u - x1, v - y1), float.Hypot(u - x0, v - y1))) - dotR;
+            var stroke = SmoothCover(MathF.Min(dEdge, dCorners), aa);
+            var fill = u >= x0 && u <= x1 && v >= y0 && v <= y1 ? 0.22f : 0f;
+            return MathF.Max(stroke, fill);
+        });
+    }
+
+    private static byte[] RenderPolygon(int size)
+    {
+        (float X, float Y)[] pts =
+        [
+            (0.50f, 0.14f),
+            (0.84f, 0.38f),
+            (0.72f, 0.82f),
+            (0.24f, 0.80f),
+            (0.16f, 0.42f),
+        ];
+        const float lineHalf = 0.050f;
+        const float dotR = 0.090f;
+        var aa = 1.25f / size;
+
+        return Rasterize(size, size, (u, v) =>
+        {
+            var dEdge = float.MaxValue;
+            var dVert = float.MaxValue;
+            var inside = false;
+            for (int i = 0, j = pts.Length - 1; i < pts.Length; j = i++)
+            {
+                var a = pts[i];
+                var b = pts[(i + 1) % pts.Length];
+                var d = DistToSegment(u, v, a.X, a.Y, b.X, b.Y);
+                if (d < dEdge) dEdge = d;
+                var dv = float.Hypot(u - a.X, v - a.Y);
+                if (dv < dVert) dVert = dv;
+
+                if (((pts[i].Y > v) != (pts[j].Y > v)) &&
+                    (u < (pts[j].X - pts[i].X) * (v - pts[i].Y) / (pts[j].Y - pts[i].Y + 1e-6f) + pts[i].X))
+                    inside = !inside;
+            }
+            var stroke = SmoothCover(MathF.Min(dEdge - lineHalf, dVert - dotR), aa);
+            var fill = inside ? 0.22f : 0f;
             return MathF.Max(stroke, fill);
         });
     }

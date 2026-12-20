@@ -413,18 +413,150 @@ public sealed record RoadBuildResult(
         new(r.UInt32(), r.Bool(), r.String(300), r.Int32(), r.Int32(), r.Int32(), r.Int32());
 }
 
-/// <summary>Player to server: undo the player's most recent road build and refund paid materials.</summary>
+/// <summary>Player to server: undo the player's most recent build and refund paid materials.</summary>
 public sealed record RoadUndoRequest(uint Seq, bool GiveBackToChests) : INetMessage<RoadUndoRequest>
 {
     public void Encode(NetWriter w) => w.UInt32(Seq).Bool(GiveBackToChests);
     public static RoadUndoRequest Decode(ref NetReader r) => new(r.UInt32(), r.Bool());
 }
 
-/// <summary>Server to player: outcome of a road undo.</summary>
+/// <summary>Server to player: outcome of a road/canal/plot undo.</summary>
 public sealed record RoadUndoResult(uint Seq, bool Ok, string Message, int UndoCount) : INetMessage<RoadUndoResult>
 {
     public void Encode(NetWriter w) => w.UInt32(Seq).Bool(Ok).String(Message).Int32(UndoCount);
     public static RoadUndoResult Decode(ref NetReader r) => new(r.UInt32(), r.Bool(), r.String(300), r.Int32());
+}
+
+internal static class PlotWire
+{
+    public const int MaxPlots = 24;
+    public const int MaxPointsPerPlot = 32;
+
+    public static void WritePlots(NetWriter w, List<PlotShape> plots)
+    {
+        var count = Math.Min(plots.Count, MaxPlots);
+        w.UInt16((ushort)count);
+        for (var i = 0; i < count; i++)
+        {
+            var plot = plots[i];
+            w.Bool(plot.IsRectangle).Int32(plot.GateEdgeIndex);
+            var ptCount = Math.Min(plot.Points.Count, MaxPointsPerPlot);
+            w.UInt16((ushort)ptCount);
+            for (var j = 0; j < ptCount; j++)
+                w.Int32(plot.Points[j].CellX).Int32(plot.Points[j].CellZ);
+        }
+    }
+
+    public static List<PlotShape> ReadPlots(ref NetReader r)
+    {
+        var count = Math.Min((int)r.UInt16(), MaxPlots);
+        var list = new List<PlotShape>(count);
+        for (var i = 0; i < count; i++)
+        {
+            var isRect = r.Bool();
+            var gateEdge = r.Int32();
+            var ptCount = Math.Min((int)r.UInt16(), MaxPointsPerPlot);
+            var pts = new List<RoadPoint>(ptCount);
+            for (var j = 0; j < ptCount; j++)
+                pts.Add(new RoadPoint(r.Int32(), r.Int32()));
+            list.Add(new PlotShape(isRect, pts, gateEdge));
+        }
+        return list;
+    }
+
+    public static void WriteProfile(NetWriter w, PlotProfile p)
+    {
+        byte flags = (byte)((p.FillPadToGround ? 1 : 0) | (p.CarvePadAbove ? 2 : 0));
+        w.Byte(p.FallbackMaterial)
+         .Byte(p.PadMaterial)
+         .Byte(p.PadFoundationMaterial)
+         .Byte((byte)Math.Clamp(p.PadThicknessCells, 1, 4))
+         .Byte(flags)
+         .Int32(Math.Clamp(p.ElevationOffsetCells, PlotProfile.MinOffsetCells, PlotProfile.MaxOffsetCells))
+         .Int32(Math.Clamp(p.GateWidthCells, 0, PlotProfile.MaxGateCells));
+
+        var count = Math.Min(p.PerimeterBoxes.Count, PlotProfile.MaxPerimeterBoxes);
+        w.Byte((byte)count);
+        for (var i = 0; i < count; i++)
+        {
+            var b = p.PerimeterBoxes[i].Clamped();
+            byte bf = (byte)((b.FillToGround ? 2 : 0) | (b.CarveAbove ? 4 : 0));
+            w.String(b.Name)
+             .Byte((byte)b.Kind)
+             .Int32(b.MinX)
+             .Int32(b.MaxX)
+             .Int32(b.MinY)
+             .Int32(b.MaxY)
+             .Byte(b.MaterialId)
+             .Byte(bf);
+        }
+    }
+
+    public static PlotProfile ReadProfile(ref NetReader r)
+    {
+        var fallback = r.Byte();
+        var padMat = r.Byte();
+        var foundMat = r.Byte();
+        var padThick = Math.Clamp((int)r.Byte(), 1, 4);
+        var flags = r.Byte();
+        var elevOff = Math.Clamp(r.Int32(), PlotProfile.MinOffsetCells, PlotProfile.MaxOffsetCells);
+        var gateW = Math.Clamp(r.Int32(), 0, PlotProfile.MaxGateCells);
+        var count = Math.Min((int)r.Byte(), PlotProfile.MaxPerimeterBoxes);
+        var boxes = new List<CrossSectionBox>(count);
+        for (var i = 0; i < count; i++)
+        {
+            var name = r.String(48);
+            var kind = (RoadBoxKind)Math.Clamp((int)r.Byte(), 0, (int)RoadBoxKind.Carve);
+            var minX = r.Int32();
+            var maxX = r.Int32();
+            var minY = r.Int32();
+            var maxY = r.Int32();
+            var mat = r.Byte();
+            var bf = r.Byte();
+            boxes.Add(new CrossSectionBox(
+                name, kind, minX, maxX, minY, maxY, mat,
+                Mirror: false,
+                FillToGround: (bf & 2) != 0,
+                CarveAbove: (bf & 4) != 0).Clamped());
+        }
+        return new PlotProfile(fallback, padMat, foundMat, padThick, (flags & 1) != 0, (flags & 2) != 0, elevOff, gateW, boxes);
+    }
+}
+
+/// <summary>Player to server: preview exact voxel changes, conflicts, and material costs for planned building plots.</summary>
+public sealed record PlotPreviewRequest(
+    uint Seq,
+    PlotProfile Profile,
+    List<PlotShape> Plots) : INetMessage<PlotPreviewRequest>
+{
+    public void Encode(NetWriter w)
+    {
+        w.UInt32(Seq);
+        PlotWire.WriteProfile(w, Profile);
+        PlotWire.WritePlots(w, Plots);
+    }
+
+    public static PlotPreviewRequest Decode(ref NetReader r) =>
+        new(r.UInt32(), PlotWire.ReadProfile(ref r), PlotWire.ReadPlots(ref r));
+}
+
+/// <summary>Player to server: build planned building plots inside the current Flame Altar base.</summary>
+public sealed record PlotBuildRequest(
+    uint Seq,
+    PlotProfile Profile,
+    bool GiveBackToChests,
+    List<PlotShape> Plots) : INetMessage<PlotBuildRequest>
+{
+    public void Encode(NetWriter w)
+    {
+        w.UInt32(Seq);
+        PlotWire.WriteProfile(w, Profile);
+        w.Bool(GiveBackToChests);
+        PlotWire.WritePlots(w, Plots);
+    }
+
+    public static PlotBuildRequest Decode(ref NetReader r) =>
+        new(r.UInt32(), PlotWire.ReadProfile(ref r), r.Bool(), PlotWire.ReadPlots(ref r));
 }
 
 /// <summary>Server to player: a short message for the menu or toast.</summary>
