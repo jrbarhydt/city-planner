@@ -1421,7 +1421,7 @@ internal sealed partial class PlannerMode
             s.GridEnabled = !s.GridEnabled;
             SaveConfigLater();
         }
-        if (DrawButton(ui, "opt_contours", s.ShowContours ? "Contours" : "No Contours", ix + halfW + gap, curY, halfW, btnH, u, s.ShowContours))
+        if (DrawButton(ui, "opt_contours", s.ShowContours ? "Contours: ON" : "Contours: OFF", ix + halfW + gap, curY, halfW, btnH, u, s.ShowContours))
         {
             s.ShowContours = !s.ShowContours;
             SaveConfigLater();
