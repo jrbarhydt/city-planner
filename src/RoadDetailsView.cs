@@ -25,8 +25,12 @@ internal sealed partial class PlannerMode
     private int _selectedBoxIdx;
     private string _presetName = "";
 
-    // Cutaway canvas view & drag state.
+    // Cutaway canvas view, pan & drag state.
     private float _cutZoom = 1f;
+    private float _cutPanX;
+    private float _cutPanY;
+    private bool _cutPanning;
+    private Vector2 _cutPanLastPointer;
     private CutDragMode _cutDragMode;
     private int _cutDragBoxIdx = -1;
     private bool _cutDragMirroredSide;
@@ -53,6 +57,7 @@ internal sealed partial class PlannerMode
         _cutDragBoxIdx = -1;
         _cutDragOriginBox = null;
         _cutDragMirroredSide = false;
+        _cutPanning = false;
     }
 
     private void DrawRoadDetailsTab(UiDraw ui, PlannerClientConfig s, float sideX, float sideW, float rightX, float rightW, float bodyTop, float bodyH, float u, bool creative)
@@ -78,8 +83,10 @@ internal sealed partial class PlannerMode
         DrawSelectedBoxControlsCard(ui, s, profile, rightX, bottomY, ctrlW, bottomH, u);
         DrawPresetsCard(ui, s, profile, rightX + ctrlW + gap, bottomY, presetW, bottomH, u, creative);
 
-        // Keep left-click edge tracking fresh while on the Road Details tab (HandleMapInput does this on the Map tab).
+        // Keep mouse button edge tracking fresh while on the Road Details tab (HandleMapInput does this on the Map tab).
         _leftButtonWasDown = ui.ButtonHeld(UiMouseButton.Left);
+        _rightButtonWasDown = ui.ButtonHeld(UiMouseButton.Right);
+        _middleButtonWasDown = ui.ButtonHeld(UiMouseButton.Middle);
     }
 
     private void DrawBoxMaterialPicker(UiDraw ui, PlannerClientConfig s, RoadProfile profile, float x, float y, float w, float h, float u, bool creative)
@@ -176,14 +183,18 @@ internal sealed partial class PlannerMode
         ui.DrawText(UiLayer.Window, x + pad + hdrW + 0.012f * u, headerY + 0.003f * u,
             "Drag box to move · Edges to resize · Corners to scale (0.5 m grid)", Soft, 0.0138f * u);
 
-        // Zoom buttons on top-right of cutaway card.
+        // Zoom & Fit buttons on top-right of cutaway card.
         var zBtnH = 0.023f * u;
         var zBtnW = 0.026f * u;
         var zGap = 0.004f * u;
         var fitW = 0.038f * u;
         var zRight = right - pad;
         if (DrawButton(ui, "cut_fit", "Fit", zRight - fitW, headerY - 1f, fitW, zBtnH, u, false))
+        {
             _cutZoom = 1f;
+            _cutPanX = 0f;
+            _cutPanY = 0f;
+        }
         if (DrawButton(ui, "cut_zin", "+", zRight - fitW - zGap - zBtnW, headerY - 1f, zBtnW, zBtnH, u, false))
             _cutZoom = Math.Clamp(_cutZoom * 1.25f, 0.55f, 2.4f);
         if (DrawButton(ui, "cut_zout", "-", zRight - fitW - 2 * (zGap + zBtnW), headerY - 1f, zBtnW, zBtnH, u, false))
@@ -214,15 +225,38 @@ internal sealed partial class PlannerMode
         var baseCellPx = MathF.Min(canvasW / (2f * maxHalfX), canvasH / spanYCells);
         var cellPx = Math.Clamp(baseCellPx * _cutZoom, 10f, 0.056f * u);
 
-        // Mouse wheel zooms cutaway when hovering it.
+        // Mouse wheel zooms cutaway and right/middle-drag pans around the cutaway canvas.
+        var ptr = ui.Pointer;
+        var overCanvas = ptr is { } cp && cp.X >= canvasX0 && cp.X <= canvasX1 && cp.Y >= canvasY0 && cp.Y <= canvasY1;
         var wheel = Interlocked.Exchange(ref _wheelNotches, 0);
-        if (wheel != 0 && ui.Pointer is { } wp && wp.X >= canvasX0 && wp.X <= canvasX1 && wp.Y >= canvasY0 && wp.Y <= canvasY1)
+        if (wheel != 0 && overCanvas)
             _cutZoom = Math.Clamp(_cutZoom * MathF.Pow(1.16f, wheel), 0.55f, 2.4f);
 
-        var centerX = canvasX0 + canvasW * 0.5f;
+        var rightDown = ui.ButtonHeld(UiMouseButton.Right);
+        var middleDown = ui.ButtonHeld(UiMouseButton.Middle);
+        var panDown = rightDown || middleDown;
+        var panJustPressed = (rightDown && !_rightButtonWasDown) || (middleDown && !_middleButtonWasDown);
+        if (!_cutPanning && _cutDragMode == CutDragMode.None && panJustPressed && overCanvas && ptr is { } panStart)
+        {
+            _cutPanning = true;
+            _cutPanLastPointer = panStart;
+        }
+        if (_cutPanning && panDown && ptr is { } panNow)
+        {
+            var pdx = panNow.X - _cutPanLastPointer.X;
+            var pdy = panNow.Y - _cutPanLastPointer.Y;
+            _cutPanLastPointer = panNow;
+            _cutPanX = Math.Clamp(_cutPanX + pdx / cellPx, -30f, 30f);
+            _cutPanY = Math.Clamp(_cutPanY - pdy / cellPx, -20f, 24f);
+        }
+        if (!panDown)
+            _cutPanning = false;
+
+        var centerX = canvasX0 + canvasW * 0.5f + _cutPanX * cellPx;
         var midCellY = (maxYCell + minYCell) * 0.5f;
-        var groundY = canvasY0 + canvasH * 0.5f + midCellY * cellPx;
-        groundY = Math.Clamp(groundY, canvasY0 + 3f * cellPx, canvasY1 - 1.5f * cellPx);
+        var baseGroundY = canvasY0 + canvasH * 0.5f + midCellY * cellPx;
+        baseGroundY = Math.Clamp(baseGroundY, canvasY0 + 3f * cellPx, canvasY1 - 1.5f * cellPx);
+        var groundY = baseGroundY - _cutPanY * cellPx;
 
         float CellToX(float cx) => centerX + cx * cellPx;
         float CellToY(float cy) => groundY - cy * cellPx;
@@ -230,11 +264,11 @@ internal sealed partial class PlannerMode
         int ScreenToCellY(float sy) => (int)MathF.Round((groundY - sy) / cellPx);
 
         // 1. Draw translucent ground reference zone below Y = 0 and crisp 0.5 m blueprint grid.
-        if (groundY < canvasY1)
-        {
-            ui.DrawRect(UiLayer.Window, canvasX0, groundY, canvasX1, canvasY1, GroundFill, 0, 0);
+        var clampedGroundY = Math.Clamp(groundY, canvasY0, canvasY1);
+        if (clampedGroundY < canvasY1)
+            ui.DrawRect(UiLayer.Window, canvasX0, clampedGroundY, canvasX1, canvasY1, GroundFill, 0, 0);
+        if (groundY >= canvasY0 && groundY <= canvasY1)
             ui.DrawRect(UiLayer.Window, canvasX0, groundY - 1f, canvasX1, groundY + 1.5f, GroundGrass, 0, 0);
-        }
 
         // Horizontal grid lines + left elevation ruler.
         var firstGy = (int)MathF.Floor((groundY - canvasY1) / cellPx);
@@ -275,7 +309,6 @@ internal sealed partial class PlannerMode
         }
 
         // 2. Build rendered box list (primary + mirrored twins) and run hover/drag hit-testing.
-        var ptr = ui.Pointer;
         var leftDown = ui.ButtonHeld(UiMouseButton.Left);
         var leftJustPressed = leftDown && !_leftButtonWasDown;
         var leftJustReleased = !leftDown && _leftButtonWasDown;
@@ -317,7 +350,7 @@ internal sealed partial class PlannerMode
         var hoverBoxIdx = -1;
         var hoverMirror = false;
         var hoverMode = CutDragMode.None;
-        if (_cutDragMode == CutDragMode.None && ptr is { } hp && hp.X >= canvasX0 && hp.X <= canvasX1 && hp.Y >= canvasY0 && hp.Y <= canvasY1)
+        if (_cutDragMode == CutDragMode.None && !_cutPanning && ptr is { } hp && overCanvas)
         {
             // Check selected box edges/corners first so overlapping boxes never steal resize handles.
             for (var ri = rects.Count - 1; ri >= 0; ri--)
@@ -619,6 +652,31 @@ internal sealed partial class PlannerMode
         ui.DrawText(UiLayer.Window, ix + iw - shw, curY, slopeHint, Soft, 0.013f * u);
         curY += 0.020f * u;
 
+        // Grade mode lives here in Road Details (kept off the Map tab to avoid clutter).
+        var effectiveHug = s.HugTerrain && !p.HasDetails;
+        var gradeW = (iw - gap) / 2f;
+        if (DrawIconButton(ui, "det_grade_smooth", _icons.GradedSlope, "Graded Slope", ix, curY, gradeW, btnH, u, !effectiveHug))
+        {
+            if (s.HugTerrain)
+            {
+                s.HugTerrain = false;
+                SaveConfigLater();
+                OnPlanEdited(immediatePreview: true);
+            }
+        }
+        if (DrawIconButton(ui, "det_grade_hug", _icons.HugTerrain, "Hug Terrain", ix + gradeW + gap, curY, gradeW, btnH, u, effectiveHug, enabled: !p.HasDetails))
+        {
+            if (!s.HugTerrain)
+            {
+                s.HugTerrain = true;
+                SaveConfigLater();
+                OnPlanEdited(immediatePreview: true);
+            }
+        }
+        if (p.HasDetails)
+            ui.Tooltip("Detailed roads (multi-box or floating) always use Graded Slope.");
+        curY += btnH + 0.008f * u;
+
         // Quick-add buttons for common road elements.
         var canAdd = p.Boxes.Count < RoadProfile.MaxBoxes;
         (string Label, RoadBoxKind Kind)[] addKinds =
@@ -811,18 +869,8 @@ internal sealed partial class PlannerMode
             var bx = isLastOdd ? ix : ix + col * (halfW + gap);
             var bw = isLastOdd ? iw : halfW;
             var by = curY + row * (btnH + gap);
-            if (DrawButton(ui, $"preset_bi_{i}", spec.Name, bx, by, bw, btnH, u, false))
-            {
-                var boxes = RoadPreset.ResolveBuiltIn(
-                    spec,
-                    _materials,
-                    mat => creative || IsMaterialAllowed(mat),
-                    (byte)Math.Clamp(s.SelectedMaterial, 0, 255));
-                var nextProfile = new RoadProfile(boxes[0].MaterialId, boxes);
-                _selectedBoxIdx = 0;
-                CancelCutawayDrag();
-                ApplyProfileChange(s, nextProfile, immediatePreview: true);
-            }
+            if (DrawButton(ui, $"preset_bi_{i}", spec.Name, bx, by, bw, btnH, u, s.ActivePreset.Equals(spec.Name, StringComparison.OrdinalIgnoreCase)))
+                ApplyBuiltInPreset(s, spec, creative);
             ui.Tooltip(spec.Description);
         }
         var builtInRows = (specs.Length + 1) / 2;
@@ -860,6 +908,7 @@ internal sealed partial class PlannerMode
                 RoadPreset.TryParse(raw, out var ep) && ep is not null && ep.Name.Equals(trimmed, StringComparison.OrdinalIgnoreCase));
             if (existingIdx >= 0) s.CustomPresets[existingIdx] = formatted;
             else s.CustomPresets.Add(formatted);
+            s.ActivePreset = trimmed;
             _presetName = "";
             SaveConfigLater();
         }
@@ -915,13 +964,7 @@ internal sealed partial class PlannerMode
                     nextRowY = afterApplyY + 2;
 
                     if (applyClicked)
-                    {
-                        var loaded = new RoadProfile(cp.Boxes[0].MaterialId, cp.Boxes.Select(b => b with { }).ToList());
-                        _selectedBoxIdx = 0;
-                        CancelCutawayDrag();
-                        ApplyProfileChange(s, loaded, immediatePreview: true);
-                        EnsureSelectedMaterialAllowed();
-                    }
+                        ApplyCustomPreset(s, cp);
                     else if (delClicked)
                     {
                         delIdx = i;
@@ -943,8 +986,32 @@ internal sealed partial class PlannerMode
         }
     }
 
-    private void ApplyProfileChange(PlannerClientConfig s, RoadProfile profile, bool immediatePreview)
+    private void ApplyBuiltInPreset(PlannerClientConfig s, RoadPreset.BuiltInSpec spec, bool creative)
     {
+        var boxes = RoadPreset.ResolveBuiltIn(
+            spec,
+            _materials,
+            mat => creative || IsMaterialAllowed(mat),
+            (byte)Math.Clamp(s.SelectedMaterial, 0, 255));
+        var nextProfile = new RoadProfile(boxes[0].MaterialId, boxes);
+        _selectedBoxIdx = 0;
+        CancelCutawayDrag();
+        ApplyProfileChange(s, nextProfile, immediatePreview: true, presetName: spec.Name);
+    }
+
+    private void ApplyCustomPreset(PlannerClientConfig s, RoadPreset cp)
+    {
+        var loaded = new RoadProfile(cp.Boxes[0].MaterialId, cp.Boxes.Select(b => b with { }).ToList());
+        _selectedBoxIdx = 0;
+        CancelCutawayDrag();
+        ApplyProfileChange(s, loaded, immediatePreview: true, presetName: cp.Name);
+        EnsureSelectedMaterialAllowed();
+    }
+
+    private void ApplyProfileChange(PlannerClientConfig s, RoadProfile profile, bool immediatePreview, string? presetName = "")
+    {
+        if (presetName is not null)
+            s.ActivePreset = presetName;
         profile.SaveToConfig(s);
         SaveConfigLater();
         OnPlanEdited(immediatePreview: immediatePreview);

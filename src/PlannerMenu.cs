@@ -431,39 +431,19 @@ internal sealed partial class PlannerMode
         // ---- ROAD SETTINGS ----
         ui.DrawText(UiLayer.Window, x, curY, "ROAD SETTINGS", Gold, 0.015f * u);
         var detBtnW = 0.115f * u;
-        if (DrawButton(ui, "open_road_details", profile.HasDetails ? "Details (ON)" : "Road Details", right - detBtnW, curY - 0.004f * u, detBtnW, 0.024f * u, u, profile.HasDetails))
+        if (DrawButton(ui, "open_road_details", "Edit Details", right - detBtnW, curY - 0.004f * u, detBtnW, 0.024f * u, u, false))
         {
             _tab = PlannerTab.RoadDetails;
             Interlocked.Exchange(ref _panKeys, 0);
             CancelNodeDrag();
+            CancelCutawayDrag();
         }
         curY += 0.024f * u;
 
-        if (profile.HasDetails)
-        {
-            ui.DrawText(UiLayer.Window, x, curY, profile.ShortSummary(), AccentBlue, 0.0145f * u, w);
-            curY += 0.019f * u;
-        }
-
-        // Width slider (adjusts the primary Roadway box and shifts outer layers smoothly).
-        var widthVal = Math.Clamp(s.RoadWidthMetres, 1, 8);
-        ui.DrawText(UiLayer.Window, x, curY + 0.004f * u, $"Width: {widthVal} m", White, 0.017f * u);
-        using (ui.FontSize(0.017f * u))
-        using (ui.PushColor(UiColorSlot.FrameBg, CardBg))
-        using (ui.PushColor(UiColorSlot.SliderGrab, Gold))
-        {
-            Place(ui, x + 0.105f * u, curY);
-            ui.NextItemWidth(right - (x + 0.105f * u));
-            if (ui.Slider("##road_width", ref widthVal, 1, 8))
-            {
-                profile.SetPrimaryRoadWidthMetres(widthVal);
-                profile.SaveToConfig(s);
-                s.RoadWidthMetres = widthVal;
-                SaveConfigLater();
-                OnPlanEdited(immediatePreview: false);
-            }
-        }
-        curY += 0.032f * u;
+        // Active road preset/profile summary line.
+        var activeTitle = string.IsNullOrWhiteSpace(s.ActivePreset) ? "Custom Road" : s.ActivePreset;
+        ui.DrawText(UiLayer.Window, x, curY, $"{activeTitle} · {profile.ShortSummary()}", AccentBlue, 0.0145f * u, w);
+        curY += 0.021f * u;
 
         // Road shape: Straight vs. Curved (Cities: Skylines style Bezier)
         if (DrawIconButton(ui, "shape_straight", _icons.Straight, "Straight", x, curY, halfW, btnH, u, !s.CurvedRoads))
@@ -483,81 +463,102 @@ internal sealed partial class PlannerMode
                 SaveConfigLater();
             }
         }
-        curY += btnH + 0.007f * u;
+        curY += btnH + 0.010f * u;
 
-        // Grade mode: Graded Slope vs. Hug Terrain (detailed roads always use Graded Slope).
-        var effectiveHug = s.HugTerrain && !profile.HasDetails;
-        if (DrawIconButton(ui, "grade_smooth", _icons.GradedSlope, "Graded Slope", x, curY, halfW, btnH, u, !effectiveHug))
-        {
-            if (s.HugTerrain)
-            {
-                s.HugTerrain = false;
-                SaveConfigLater();
-                OnPlanEdited(immediatePreview: true);
-            }
-        }
-        if (DrawIconButton(ui, "grade_hug", _icons.HugTerrain, "Hug Terrain", x + halfW + gap, curY, halfW, btnH, u, effectiveHug, enabled: !profile.HasDetails))
-        {
-            if (!s.HugTerrain)
-            {
-                s.HugTerrain = true;
-                SaveConfigLater();
-                OnPlanEdited(immediatePreview: true);
-            }
-        }
-        if (profile.HasDetails)
-            ui.Tooltip("Detailed roads (curbs, sidewalks, trim) always use Graded Slope.");
-        curY += btnH + 0.008f * u;
-
-        // Material filter tabs: Roads | Blocks | Terrain | All
-        DrawMaterialFilterRow(ui, "tab", x, curY, w, btnH * 0.88f, gap, u);
-        curY += btnH * 0.88f + 0.007f * u;
-
-        // Search / filter input box below material tabs.
-        var searchH = 0.028f * u;
-        var hasSearch = _search.Length > 0;
-        var clearBtnW = hasSearch ? 0.028f * u : 0f;
-        var searchW = w - (hasSearch ? clearBtnW + gap : 0f);
-        ui.DrawRect(UiLayer.Window, x, curY, x + searchW, curY + searchH, CardBg, 0.004f * u, 0);
-        ui.DrawRect(UiLayer.Window, x, curY, x + searchW, curY + searchH, GoldSoft, 0.004f * u, 1f);
-        using (ui.FontSize(0.0165f * u))
-        using (ui.PushColor(UiColorSlot.FrameBg, Clear))
-        using (ui.PushColor(UiColorSlot.Text, White))
-        {
-            Place(ui, x + 2, curY + 1);
-            ui.NextItemWidth(searchW - 4);
-            ui.InputText("##mat_search", ref _search, 64);
-        }
-        var searchItem = ui.LastItem;
-        if (!hasSearch && !searchItem.Active)
-            ui.DrawText(UiLayer.Window, x + 10, curY + (searchH - 0.0165f * u) / 2f, "Search materials...", Soft, 0.0165f * u);
-        if (hasSearch && DrawButton(ui, "search_clear", "x", x + searchW + gap, curY, clearBtnW, searchH, u, false))
-            _search = "";
-        curY += searchH + 0.007f * u;
+        ui.DrawText(UiLayer.Window, x, curY, "ROAD PRESET", Gold, 0.014f * u);
+        curY += 0.020f * u;
 
         // Reserve bottom space for the Plan Summary & Build/Undo card.
         var planCardH = 0.236f * u;
         var listBottom = y + h - planCardH - 0.010f * u;
         var listH = Math.Max(0.10f * u, listBottom - curY);
 
-        DrawMaterialListBox(ui, "mat_list", x, curY, w, listH, u, creative, (byte)Math.Clamp(s.SelectedMaterial, 0, 255), picked =>
-        {
-            s.SelectedMaterial = picked.MaterialId;
-            var prof = RoadProfile.FromConfig(s);
-            var primaryIdx = prof.PrimaryRoadIndex();
-            if (primaryIdx >= 0)
-            {
-                prof.Boxes[primaryIdx] = prof.Boxes[primaryIdx] with { MaterialId = picked.MaterialId };
-                prof.SaveToConfig(s);
-            }
-            SaveConfigLater();
-            if (HasAnySegments()) SchedulePreview(immediate: true);
-            var label = Items.DisplayName(new ItemId(picked.ItemId)) ?? $"Material {picked.MaterialId}";
-            log.Info($"selected road material: {picked.MaterialId} ({label})");
-        });
+        DrawMapPresetSelector(ui, s, x, curY, w, listH, u, creative);
 
         // ---- PLAN SUMMARY & BUILD/UNDO CARD ----
         DrawPlanSummaryCard(ui, s, x, listBottom + 0.010f * u, w, planCardH, u, creative);
+    }
+
+    private void DrawMapPresetSelector(UiDraw ui, PlannerClientConfig s, float x, float y, float w, float h, float u, bool creative)
+    {
+        ui.DrawRect(UiLayer.Window, x, y, x + w, y + h, CardBg, 0.005f * u, 0);
+        Place(ui, x + 4, y + 4);
+        if (ui.BeginChild("map_preset_list", w - 8, h - 8, UiChildFlags.NavFlattened))
+        {
+            var rowH = 0.040f * u;
+            var iconSize = 0.026f * u;
+            var startX = ui.Cursor.X;
+            float? nextRowY = null;
+
+            // 1. Saved custom presets first (most recently used city styles right at the top).
+            for (var i = 0; i < s.CustomPresets.Count; i++)
+            {
+                if (!RoadPreset.TryParse(s.CustomPresets[i], out var cp) || cp is null) continue;
+                if (nextRowY is { } ny)
+                    ui.SetCursor(startX, ny);
+
+                var selected = s.ActivePreset.Equals(cp.Name, StringComparison.OrdinalIgnoreCase);
+                var clicked = ui.Selectable($"##map_cp_{i}", selected, 0, rowH);
+                var r = ui.LastItem;
+                nextRowY = ui.Cursor.Y;
+
+                DrawPresetRowVisuals(ui, r, rowH, iconSize, u, selected, cp.Name,
+                    $"{new RoadProfile((byte)Math.Clamp(s.SelectedMaterial, 0, 255), cp.Boxes).ShortSummary()} · Custom",
+                    FindMaterialItemId(cp.Boxes[0].MaterialId));
+
+                if (clicked)
+                    ApplyCustomPreset(s, cp);
+            }
+
+            // 2. Built-in presets (with curated materials).
+            var specs = RoadPreset.BuiltInSpecs;
+            for (var i = 0; i < specs.Length; i++)
+            {
+                if (nextRowY is { } ny)
+                    ui.SetCursor(startX, ny);
+
+                var spec = specs[i];
+                var selected = s.ActivePreset.Equals(spec.Name, StringComparison.OrdinalIgnoreCase);
+                var clicked = ui.Selectable($"##map_bi_{i}", selected, 0, rowH);
+                var r = ui.LastItem;
+                nextRowY = ui.Cursor.Y;
+
+                var previewBoxes = RoadPreset.ResolveBuiltIn(
+                    spec, _materials, mat => creative || IsMaterialAllowed(mat), (byte)Math.Clamp(s.SelectedMaterial, 0, 255));
+                var iconItem = previewBoxes.Count > 0 ? FindMaterialItemId(previewBoxes[0].MaterialId) : 0u;
+                DrawPresetRowVisuals(ui, r, rowH, iconSize, u, selected, spec.Name, spec.Description, iconItem);
+
+                if (clicked)
+                    ApplyBuiltInPreset(s, spec, creative);
+            }
+        }
+        ui.EndChild();
+    }
+
+    private static void DrawPresetRowVisuals(UiDraw ui, UiItem r, float rowH, float iconSize, float u,
+        bool selected, string title, string subtitle, uint iconItemId)
+    {
+        if (selected)
+        {
+            ui.DrawRect(UiLayer.Window, r.MinX, r.MinY, r.MaxX, r.MaxY, SelectedFill, 0.004f * u, 0);
+            ui.DrawRect(UiLayer.Window, r.MinX, r.MinY, r.MaxX, r.MaxY, Gold, 0.004f * u, 1.5f);
+        }
+        else if (r.Hovered || r.Focused)
+        {
+            ui.DrawRect(UiLayer.Window, r.MinX, r.MinY, r.MaxX, r.MaxY, new Color(255, 255, 255, 24), 0.004f * u, 0);
+        }
+
+        if (iconItemId != 0 && Ui.ItemImage(new ItemId(iconItemId)) is { } icon)
+        {
+            var cur = ui.Cursor;
+            ui.SetCursor(r.MinX + 5 - cur.WindowX, r.MinY + (rowH - iconSize) / 2f - cur.WindowY + cur.ScrollY);
+            ui.ImageTrimmed(icon, iconSize, iconSize);
+        }
+
+        var tx = r.MinX + iconSize + 12;
+        var tw = r.Width - iconSize - 16;
+        ui.DrawText(UiLayer.Window, tx, r.MinY + 0.004f * u, title, selected ? Gold : White, 0.0155f * u, tw);
+        ui.DrawText(UiLayer.Window, tx, r.MinY + 0.021f * u, subtitle, Soft, 0.013f * u, tw);
     }
 
     private void DrawMaterialFilterRow(UiDraw ui, string idPrefix, float x, float y, float w, float h, float gap, float u)
@@ -1624,6 +1625,7 @@ internal sealed partial class PlannerMode
             (UiImage? MouseIcon, string? KeyCap, string Label)[] hints =
             [
                 (_icons.MouseLeft, null, "Drag Box / Edges / Corners"),
+                (_icons.MouseRight, null, "Pan Cutaway"),
                 (_icons.MouseWheel, null, "Zoom Cutaway"),
                 (null, "E", "Back to Map"),
                 (null, "TAB", "Close"),

@@ -26,6 +26,9 @@ public sealed class PlannerClientConfig
     [Comment("Last selected primary road voxel material id (0 = pick the first road material).")]
     public int SelectedMaterial { get; set; }
 
+    [Comment("Name of the last selected road preset (empty if customized).")]
+    public string ActivePreset { get; set; } = "";
+
     [Comment("Active freeform road cross-section boxes edited in the Road Details cutaway.")]
     public List<string> CurrentBoxes { get; set; } = [];
 
