@@ -12,6 +12,7 @@ namespace CityPlanner;
 internal sealed class RoadPlanner(
     MaterialCatalog catalog,
     RoadRecipes recipes,
+    PlannerRegistry registry,
     Func<PlannerServerConfig> serverConfig,
     Scheduler scheduler,
     Logger log)
@@ -60,6 +61,7 @@ internal sealed class RoadPlanner(
         public List<MaterialDemand> Demands { get; init; } = [];
         public BuildPatchSet? Patches { get; init; }
         public List<CellBox> WaterRuns { get; init; } = [];
+        public Dictionary<(int X, int Z), (int YLo, int YHi)> BuiltColumns { get; init; } = [];
     }
 
     private async Task<EvaluatedPlan> EvaluateAsync(
@@ -536,6 +538,13 @@ internal sealed class RoadPlanner(
         return PreviewEvaluated(player, req.Seq, eval, "plot", sw);
     }
 
+    public async Task<RoadPreviewResult> PreviewBlueprintAsync(Player player, BlueprintPreviewRequest req)
+    {
+        var sw = Stopwatch.StartNew();
+        var eval = await EvaluateBlueprintAsync(player, req.Chains, req.Plots, buildPatches: false);
+        return PreviewEvaluated(player, req.Seq, eval, "blueprint", sw);
+    }
+
     private RoadPreviewResult PreviewEvaluated(Player player, uint seq, EvaluatedPlan eval, string kindLabel, Stopwatch sw)
     {
         if (eval.Error is not null)
@@ -630,6 +639,23 @@ internal sealed class RoadPlanner(
         var eval = await EvaluatePlotsAsync(player, req.Profile, req.Plots, buildPatches: true);
         var metric = $"{eval.TotalLengthMetres:0.#} m² plot";
         return await BuildEvaluatedAsync(player, req.Seq, req.GiveBackToChests, eval, "plot", metric, sw);
+    }
+
+    public async Task<RoadBuildResult> BuildBlueprintAsync(Player player, BlueprintBuildRequest req)
+    {
+        var sw = Stopwatch.StartNew();
+        var eval = await EvaluateBlueprintAsync(player, req.Chains, req.Plots, buildPatches: true);
+        var hasRoads = req.Chains.Any(c => !c.Profile.HasWater && !c.Profile.LevelElevation && c.Chain.Points.Count >= 2);
+        var hasCanals = req.Chains.Any(c => (c.Profile.HasWater || c.Profile.LevelElevation) && c.Chain.Points.Count >= 2);
+        var hasPlots = req.Plots.Any(p => p.Shape.Points.Count >= 3);
+        var kinds = (hasRoads ? 1 : 0) + (hasCanals ? 1 : 0) + (hasPlots ? 1 : 0);
+        var kind = kinds > 1 ? "blueprint" : hasCanals ? "canal" : hasPlots ? "plot" : "road";
+        var metric = kinds > 1
+            ? "city plan"
+            : hasPlots
+                ? $"{eval.TotalLengthMetres:0.#} m² plot"
+                : $"{eval.TotalLengthMetres:0.#} m {kind}";
+        return await BuildEvaluatedAsync(player, req.Seq, req.GiveBackToChests, eval, kind, metric, sw);
     }
 
     private async Task<RoadBuildResult> BuildEvaluatedAsync(
@@ -859,6 +885,8 @@ internal sealed class RoadPlanner(
             }
 
             RememberBuild(player.Entity, new BuiltRoad(journalId, paidItems, eval.At));
+            if (eval.BuiltColumns.Count > 0)
+                registry.RecordBuild(journalId, buildKindLabel, eval.BuiltColumns);
             sw.Stop();
 
             var label = eval.Demands.Count == 1 && eval.Demands[0].ItemId != 0
@@ -1337,6 +1365,611 @@ internal sealed class RoadPlanner(
         };
     }
 
+    // ---- Unified Multi-Style Blueprint evaluation (mixed roads, canals, floating bridges, and plots in one pass) ----
+
+    private async Task<EvaluatedPlan> EvaluateBlueprintAsync(
+        Player player,
+        List<PlannedChain> chains,
+        List<PlannedPlot> plots,
+        bool buildPatches)
+    {
+        if (!Build.Available || Build.Grid is not { } grid)
+            return Error("World building data is unavailable.");
+
+        if (player.Position is not { } pos)
+            return Error("Could not read your position.");
+
+        var baseZone = FindBase(pos);
+        if (baseZone is null)
+            return Error("Stand inside a Flame Altar base to plan or build.");
+
+        var creative = Creative.IsOn(player.Entity);
+        if (Refusal(player.Entity, pos) is { } refusal)
+            return Error(refusal, creative);
+
+        var drainingMats = new List<string>();
+        var anyWater = false;
+
+        // Validate every planned chain's profile materials.
+        for (var ci = 0; ci < chains.Count; ci++)
+        {
+            var pc = chains[ci];
+            if (pc.Chain.Points.Count < 2) continue;
+            if (pc.Profile.Boxes.Count == 0)
+                return Error("One of your planned road/canal styles has no cross-section boxes.", creative);
+            var chWater = pc.Profile.HasWater;
+            if (chWater) anyWater = true;
+
+            foreach (var b in pc.Profile.Boxes)
+            {
+                if (b.IsFluidOrAir) continue;
+                var m = pc.Profile.EffectiveMaterial(b);
+                if (m == 0)
+                    return Error($"Pick a material for \"{b.Name}\" first.", creative);
+                if (!creative && catalog.ItemIdFor(m) == 0)
+                    return Error($"Material {m} ({b.Name}) cannot be placed in survival mode.", creative);
+
+                if (chWater && b.Kind is RoadBoxKind.Foundation or RoadBoxKind.Wall or RoadBoxKind.Curb)
+                {
+                    var behav = Water.BehaviourOf(m);
+                    if (behav is WaterBehaviour.SlowDrain or WaterBehaviour.FastDrain or WaterBehaviour.Boil)
+                    {
+                        var itemId = catalog.ItemIdFor(m);
+                        var matName = itemId != 0 ? Items.DisplayName(new ItemId(itemId)) ?? $"Mat {m}" : $"Mat {m}";
+                        if (!drainingMats.Contains(matName))
+                            drainingMats.Add(matName);
+                    }
+                }
+            }
+        }
+
+        // Validate every planned plot's profile materials.
+        for (var pi = 0; pi < plots.Count; pi++)
+        {
+            var pp = plots[pi];
+            if (pp.Shape.Points.Count < 3) continue;
+            var prof = pp.Profile;
+            var padMat = prof.EffectivePadMaterial;
+            var foundMat = prof.EffectiveFoundationMaterial;
+            if (padMat == 0)
+                return Error("Pick a surface material for a planned plot's Interior Pad first.", creative);
+            if (!creative && catalog.ItemIdFor(padMat) == 0)
+                return Error($"Material {padMat} (Interior Pad) cannot be placed in survival mode.", creative);
+            if (prof.FillPadToGround && foundMat != 0 && !creative && catalog.ItemIdFor(foundMat) == 0)
+                return Error($"Material {foundMat} (Pad Foundation) cannot be placed in survival mode.", creative);
+
+            var pWater = prof.HasWater;
+            if (pWater) anyWater = true;
+            foreach (var b in prof.PerimeterBoxes)
+            {
+                if (b.IsFluidOrAir) continue;
+                var m = prof.EffectivePerimeterMaterial(b);
+                if (m == 0)
+                    return Error($"Pick a material for plot \"{b.Name}\" first.", creative);
+                if (!creative && catalog.ItemIdFor(m) == 0)
+                    return Error($"Material {m} ({b.Name}) cannot be placed in survival mode.", creative);
+                if (pWater && b.Kind is RoadBoxKind.Foundation or RoadBoxKind.Wall or RoadBoxKind.Curb)
+                {
+                    var behav = Water.BehaviourOf(m);
+                    if (behav is WaterBehaviour.SlowDrain or WaterBehaviour.FastDrain or WaterBehaviour.Boil)
+                    {
+                        var itemId = catalog.ItemIdFor(m);
+                        var matName = itemId != 0 ? Items.DisplayName(new ItemId(itemId)) ?? $"Mat {m}" : $"Mat {m}";
+                        if (!drainingMats.Contains(matName))
+                            drainingMats.Add(matName);
+                    }
+                }
+            }
+        }
+
+        var waterWarning = "";
+        if (anyWater && !Water.Available)
+            waterWarning = "Water filling is unavailable on this server (channels will be carved dry).";
+        else if (drainingMats.Count > 0)
+            waterWarning = $"Note: {string.Join(", ", drainingMats)} drains water — use stone blocks for waterproof walls/bed.";
+
+        var hasChainBounds = RoadGeometry.TryBoundsMulti(chains, out var cMinX, out var cMaxX, out var cMinZ, out var cMaxZ);
+        var hasPlotBounds = PlotGeometry.TryBoundsMulti(plots, out var pMinX, out var pMaxX, out var pMinZ, out var pMaxZ);
+        if (!hasChainBounds && !hasPlotBounds)
+            return new EvaluatedPlan { Creative = creative, At = pos, Grid = grid };
+
+        var minX = Math.Clamp(hasChainBounds && hasPlotBounds ? Math.Min(cMinX, pMinX) : hasChainBounds ? cMinX : pMinX, 0, grid.CellsX - 1);
+        var maxX = Math.Clamp(hasChainBounds && hasPlotBounds ? Math.Max(cMaxX, pMaxX) : hasChainBounds ? cMaxX : pMaxX, minX, grid.CellsX - 1);
+        var minZ = Math.Clamp(hasChainBounds && hasPlotBounds ? Math.Min(cMinZ, pMinZ) : hasChainBounds ? cMinZ : pMinZ, 0, grid.CellsZ - 1);
+        var maxZ = Math.Clamp(hasChainBounds && hasPlotBounds ? Math.Max(cMaxZ, pMaxZ) : hasChainBounds ? cMaxZ : pMaxZ, minZ, grid.CellsZ - 1);
+
+        var spanX = maxX - minX + 1;
+        var spanZ = maxZ - minZ + 1;
+        if (spanX > 360 || spanZ > 360)
+            return Error("Planned blueprint spans too large an area for a single build.", creative);
+
+        var playerCell = Build.CellOf(pos);
+        var baseMin = Build.CellOf(new WorldPosition(
+            baseZone.Center.X - baseZone.Half.X,
+            baseZone.Center.Y - baseZone.Half.Y,
+            baseZone.Center.Z - baseZone.Half.Z));
+        var baseMax = Build.CellOf(new WorldPosition(
+            baseZone.Center.X + baseZone.Half.X - 0.01,
+            baseZone.Center.Y + baseZone.Half.Y - 0.01,
+            baseZone.Center.Z + baseZone.Half.Z - 0.01));
+
+        var minY = Math.Max(0, Math.Max(baseMin.Y, playerCell.Y - 80));
+        var maxY = Math.Min(8191, Math.Min(baseMax.Y, minY + MaxHeightCells - 1));
+        if (maxY < playerCell.Y + 48)
+        {
+            maxY = Math.Min(8191, Math.Min(baseMax.Y, playerCell.Y + 64));
+            minY = Math.Max(0, Math.Max(baseMin.Y, maxY - MaxHeightCells + 1));
+        }
+        var sizeY = Math.Max(1, maxY - minY + 1);
+
+        var voxels = new Voxel[spanX * sizeY * spanZ];
+        var surfaceY = new float[spanX * spanZ];
+        Array.Fill(surfaceY, float.NaN);
+
+        var slice = Stopwatch.StartNew();
+        for (var tz = 0; tz < spanZ; tz += TileCells)
+        {
+            var tileD = Math.Min(TileCells, spanZ - tz);
+            for (var tx = 0; tx < spanX; tx += TileCells)
+            {
+                var tileW = Math.Min(TileCells, spanX - tx);
+                if (slice.Elapsed.TotalMilliseconds >= SliceMs)
+                {
+                    await scheduler.NextTick();
+                    if (Players.Find(player.Entity) is null)
+                        return Error("Player left.", creative);
+                    slice.Restart();
+                }
+
+                var tileBox = new CellBox(minX + tx, minY, minZ + tz, tileW, sizeY, tileD);
+                if (!Build.IsLoaded(tileBox))
+                {
+                    var loaded = await Build.Load(tileBox, TimeSpan.FromSeconds(5));
+                    if (Players.Find(player.Entity) is null)
+                        return Error("Player left.", creative);
+                    slice.Restart();
+                    if (!loaded)
+                        return Error("Base terrain is still loading. Try again in a moment.", creative);
+                }
+
+                if (!Build.TryRead(tileBox, out var cells))
+                    continue;
+
+                for (var lz = 0; lz < tileD; lz++)
+                {
+                    var wz = tz + lz;
+                    var srcZ = lz * sizeY * tileW;
+                    var dstZ = wz * sizeY * spanX;
+                    for (var lx = 0; lx < tileW; lx++)
+                    {
+                        var wx = tx + lx;
+                        float topTerrain = float.NaN;
+                        float topAny = float.NaN;
+                        for (var ly = sizeY - 1; ly >= 0; ly--)
+                        {
+                            var v = cells[srcZ + ly * tileW + lx];
+                            voxels[dstZ + ly * spanX + wx] = v;
+                            if (!IsSolid(v)) continue;
+                            var sub = v.IsBuilding ? 1.0f : Math.Clamp(v.Fill / 255f, 0.25f, 1.0f);
+                            var h = minY + ly + sub;
+                            if (float.IsNaN(topAny)) topAny = h;
+                            if (!v.IsBuilding && float.IsNaN(topTerrain)) topTerrain = h;
+                        }
+                        surfaceY[wz * spanX + wx] = !float.IsNaN(topTerrain) ? topTerrain : topAny;
+                    }
+                }
+            }
+        }
+
+        float? SampleSurface(int cx, int cz)
+        {
+            var lx = cx - minX;
+            var lz = cz - minZ;
+            if (lx < 0 || lz < 0 || lx >= spanX || lz >= spanZ) return null;
+            var h = surfaceY[lz * spanX + lx];
+            return float.IsNaN(h) ? null : h;
+        }
+
+        var roadFp = hasChainBounds ? RoadGeometry.RasterizeMulti(chains, SampleSurface) : default;
+        var plotFp = hasPlotBounds ? PlotGeometry.RasterizeMulti(plots, SampleSurface) : default;
+
+        // Collect all unique (cx, cz) touched by plots and/or chains.
+        var allKeys = new HashSet<(int X, int Z)>();
+        if (plotFp.Columns is not null)
+            foreach (var k in plotFp.Columns.Keys) allKeys.Add(k);
+        if (roadFp.Columns is not null)
+            foreach (var k in roadFp.Columns.Keys) allKeys.Add(k);
+
+        if (allKeys.Count == 0)
+            return new EvaluatedPlan { Creative = creative, At = pos, Grid = grid };
+        if (allKeys.Count > MaxFootprintColumns)
+            return Error("Planned blueprint is too large for a single build.", creative);
+
+        var cellsToPlace = 0;
+        var cellsToCarve = 0;
+        var waterCellsToFill = 0;
+        var buildingConflicts = 0;
+        var outsideBase = 0;
+        var matOrder = new List<byte>(12);
+        var matBlockCells = new Dictionary<byte, int>();
+        var matTerrainFill = new Dictionary<byte, long>();
+        var patches = buildPatches ? new BuildPatchSet(grid) : null;
+        var colWrites = new Dictionary<int, Voxel>(32);
+        var waterCols = buildPatches ? new List<(int X, int Z, int YMin, int YMax)>() : null;
+        var builtCols = buildPatches ? new Dictionary<(int X, int Z), (int YLo, int YHi)>(allKeys.Count) : null;
+
+        void Tally(byte matId, byte fill)
+        {
+            cellsToPlace++;
+            if (!matBlockCells.ContainsKey(matId))
+            {
+                matOrder.Add(matId);
+                matBlockCells[matId] = 0;
+                matTerrainFill[matId] = 0;
+            }
+            if (matId >= 128) matBlockCells[matId]++;
+            else matTerrainFill[matId] += fill;
+        }
+
+        foreach (var (cx, cz) in allKeys)
+        {
+            if (cx < baseMin.X || cx > baseMax.X || cz < baseMin.Z || cz > baseMax.Z)
+            {
+                outsideBase++;
+                continue;
+            }
+            var lx = cx - minX;
+            var lz = cz - minZ;
+            if (lx < 0 || lz < 0 || lx >= spanX || lz >= spanZ)
+            {
+                outsideBase++;
+                continue;
+            }
+
+            var colOffset = lz * sizeY * spanX + lx;
+            colWrites.Clear();
+            var anyWork = false;
+            var anyCarve = false;
+            var carveLo = int.MaxValue;
+            var carveHi = int.MinValue;
+            var checkLo = int.MaxValue;
+            var checkHi = int.MinValue;
+            var waterLo = int.MaxValue;
+            var waterHi = int.MinValue;
+
+            // Helper to apply one RoadCell layer using its own PlannedChain's RoadProfile.
+            void ApplyRoadLayer(RoadCell rCell)
+            {
+                var profile = chains[rCell.ChainIndex].Profile;
+                var baseCellY = (int)MathF.Floor(rCell.SurfaceY - 0.001f);
+                var frac = rCell.SurfaceY - baseCellY;
+
+                for (var bi = 0; bi < profile.Boxes.Count; bi++)
+                {
+                    var box = profile.Boxes[bi];
+                    if (!box.CoversLateral(rCell.SignedLateralCells)) continue;
+                    if (rCell.IntersectedByRoadway && box.Kind is not (RoadBoxKind.Roadway or RoadBoxKind.Water or RoadBoxKind.Carve or RoadBoxKind.Foundation))
+                        continue;
+
+                    var yLo = baseCellY + box.MinY;
+                    var yHi = baseCellY + box.MaxY - 1;
+                    anyWork = true;
+                    if (yLo < checkLo) checkLo = yLo;
+                    if (yHi > checkHi) checkHi = yHi;
+
+                    if (box.IsFluidOrAir)
+                    {
+                        for (var wy = yLo; wy <= yHi; wy++)
+                        {
+                            if (wy < minY || wy > maxY) continue;
+                            colWrites[wy] = Voxel.Air;
+                        }
+                        if (box.Kind == RoadBoxKind.Water)
+                        {
+                            var wyLo = Math.Max(minY, yLo);
+                            var wyHiEx = Math.Min(maxY + 1, yHi + 1);
+                            if (wyHiEx > wyLo)
+                            {
+                                if (wyLo < waterLo) waterLo = wyLo;
+                                if (wyHiEx > waterHi) waterHi = wyHiEx;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        var mat = profile.EffectiveMaterial(box);
+                        if (mat == 0) continue;
+                        var isBlock = mat >= 128;
+                        var smoothTerrainTop = !isBlock && box.Kind == RoadBoxKind.Roadway && box.MinY == 0 && box.MaxY == 1;
+                        var topFill = smoothTerrainTop ? (byte)Math.Clamp((int)MathF.Round(frac * 255f), 64, 255) : (isBlock ? (byte)0 : (byte)255);
+
+                        for (var wy = yLo; wy <= yHi; wy++)
+                        {
+                            if (wy < minY || wy > maxY) continue;
+                            var fill = wy == yHi ? topFill : (isBlock ? (byte)0 : (byte)255);
+                            colWrites[wy] = Voxel.Of(mat, fill);
+                        }
+
+                        if (smoothTerrainTop && box.FillToGround)
+                        {
+                            var supY = yLo - 1;
+                            if (supY >= minY && supY <= maxY && !colWrites.ContainsKey(supY))
+                            {
+                                var oldSup = voxels[colOffset + (supY - minY) * spanX];
+                                if (!oldSup.IsBuilding || registry.IsPlannerOwned(cx, supY, cz))
+                                    colWrites[supY] = Voxel.Of(mat, 255);
+                            }
+                        }
+
+                        if (box.FillToGround)
+                        {
+                            var embBottom = Math.Max(minY, yLo - RoadGeometry.MaxEmbankmentCells);
+                            for (var wy = yLo - 1; wy >= embBottom; wy--)
+                            {
+                                if (wy > maxY || colWrites.ContainsKey(wy)) continue;
+                                var old = voxels[colOffset + (wy - minY) * spanX];
+                                if (IsSolid(old) || old.IsBuilding) break;
+                                colWrites[wy] = Voxel.Of(mat, isBlock ? (byte)0 : (byte)255);
+                            }
+                        }
+                    }
+
+                    if (box.CarveAbove)
+                    {
+                        anyCarve = true;
+                        var cLo = yHi + 1;
+                        var cHi = yHi + RoadGeometry.HeadroomCells;
+                        if (cLo < carveLo) carveLo = cLo;
+                        if (cHi > carveHi) carveHi = cHi;
+                        if (cHi > checkHi) checkHi = cHi;
+                    }
+                }
+            }
+
+            // 1. Apply plot column first (if any), so intersecting roads/canals take clean precedence over outer plot aprons.
+            if (plotFp.Columns is not null && plotFp.Columns.TryGetValue((cx, cz), out var pCol))
+            {
+                var pProf = plots[pCol.PlotIndex].Profile;
+                var baseCellY = (int)MathF.Floor(pCol.SurfaceY);
+                var padMat = pProf.EffectivePadMaterial;
+                var foundMat = pProf.EffectiveFoundationMaterial;
+                var padIsBlock = padMat >= 128;
+                var foundIsBlock = foundMat >= 128;
+                var padThick = Math.Clamp(pProf.PadThicknessCells, 1, 4);
+
+                if (pCol.InsidePlot)
+                {
+                    anyWork = true;
+                    var padLo = baseCellY - padThick + 1;
+                    var padHi = baseCellY;
+                    if (padLo < checkLo) checkLo = padLo;
+                    if (padHi > checkHi) checkHi = padHi;
+
+                    for (var wy = padLo; wy <= padHi; wy++)
+                        if (wy >= minY && wy <= maxY)
+                            colWrites[wy] = Voxel.Of(padMat, padIsBlock ? (byte)0 : (byte)255);
+
+                    if (pProf.FillPadToGround)
+                    {
+                        var embBottom = Math.Max(minY, padLo - RoadGeometry.MaxEmbankmentCells);
+                        for (var wy = padLo - 1; wy >= embBottom; wy--)
+                        {
+                            if (wy > maxY) continue;
+                            var old = voxels[colOffset + (wy - minY) * spanX];
+                            if (IsSolid(old) || old.IsBuilding) break;
+                            colWrites[wy] = Voxel.Of(foundMat, foundIsBlock ? (byte)0 : (byte)255);
+                            if (wy < checkLo) checkLo = wy;
+                        }
+                    }
+
+                    if (pProf.CarvePadAbove)
+                    {
+                        anyCarve = true;
+                        var cLo = padHi + 1;
+                        var cHi = padHi + PlotGeometry.PlotHeadroomCells;
+                        if (cLo < carveLo) carveLo = cLo;
+                        if (cHi > carveHi) carveHi = cHi;
+                        if (cHi > checkHi) checkHi = cHi;
+                    }
+                }
+
+                for (var bi = 0; bi < pProf.PerimeterBoxes.Count; bi++)
+                {
+                    var box = pProf.PerimeterBoxes[bi];
+                    if (pCol.SignedEdgeDistCells < box.MinX || pCol.SignedEdgeDistCells > box.MaxX) continue;
+                    if (pCol.InGate && !box.IsFluidOrAir && box.MaxY > 1) continue;
+
+                    var yLo = baseCellY + box.MinY;
+                    var yHi = baseCellY + box.MaxY - 1;
+                    anyWork = true;
+                    if (yLo < checkLo) checkLo = yLo;
+                    if (yHi > checkHi) checkHi = yHi;
+
+                    if (box.IsFluidOrAir)
+                    {
+                        for (var wy = yLo; wy <= yHi; wy++)
+                            if (wy >= minY && wy <= maxY) colWrites[wy] = Voxel.Air;
+                        if (box.Kind == RoadBoxKind.Water)
+                        {
+                            var wyLo = Math.Max(minY, yLo);
+                            var wyHiEx = Math.Min(maxY + 1, yHi + 1);
+                            if (wyHiEx > wyLo)
+                            {
+                                if (wyLo < waterLo) waterLo = wyLo;
+                                if (wyHiEx > waterHi) waterHi = wyHiEx;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        var mat = pProf.EffectivePerimeterMaterial(box);
+                        if (mat == 0) continue;
+                        var isBlock = mat >= 128;
+                        for (var wy = yLo; wy <= yHi; wy++)
+                            if (wy >= minY && wy <= maxY)
+                                colWrites[wy] = Voxel.Of(mat, isBlock ? (byte)0 : (byte)255);
+
+                        if (box.FillToGround)
+                        {
+                            var embBottom = Math.Max(minY, yLo - RoadGeometry.MaxEmbankmentCells);
+                            for (var wy = yLo - 1; wy >= embBottom; wy--)
+                            {
+                                if (wy > maxY || colWrites.ContainsKey(wy)) continue;
+                                var old = voxels[colOffset + (wy - minY) * spanX];
+                                if (IsSolid(old) || old.IsBuilding) break;
+                                colWrites[wy] = Voxel.Of(mat, isBlock ? (byte)0 : (byte)255);
+                            }
+                        }
+                    }
+
+                    if (box.CarveAbove)
+                    {
+                        anyCarve = true;
+                        var cLo = yHi + 1;
+                        var cHi = yHi + RoadGeometry.HeadroomCells;
+                        if (cLo < carveLo) carveLo = cLo;
+                        if (cHi > carveHi) carveHi = cHi;
+                        if (cHi > checkHi) checkHi = cHi;
+                    }
+                }
+            }
+
+            // 2. Apply underpass channel (e.g. canal beneath floating bridge), then primary road/canal layer.
+            if (roadFp.Columns is not null && roadFp.Columns.TryGetValue((cx, cz), out var mCol))
+            {
+                if (mCol.Underpass is { } under)
+                    ApplyRoadLayer(under);
+                ApplyRoadLayer(mCol.Primary);
+            }
+
+            if (!anyWork) continue;
+
+            // Preserve hand-built player buildings, while allowing new roads/canals to cut cleanly through
+            // previously City Planner-built sidewalks, curbs, and quay walls (recorded in WorldData).
+            var hasBuildingConflict = false;
+            var bLo = Math.Max(minY, checkLo);
+            var bHi = Math.Min(maxY, checkHi);
+            for (var wy = bLo; wy <= bHi; wy++)
+            {
+                if (voxels[colOffset + (wy - minY) * spanX].IsBuilding && !registry.IsPlannerOwned(cx, wy, cz))
+                {
+                    hasBuildingConflict = true;
+                    break;
+                }
+            }
+            if (hasBuildingConflict)
+            {
+                buildingConflicts++;
+                continue;
+            }
+
+            var wroteLo = int.MaxValue;
+            var wroteHi = int.MinValue;
+            foreach (var (wy, target) in colWrites)
+            {
+                var old = voxels[colOffset + (wy - minY) * spanX];
+                if (old.IsBuilding && !registry.IsPlannerOwned(cx, wy, cz)) continue;
+
+                if (wy < wroteLo) wroteLo = wy;
+                if (wy > wroteHi) wroteHi = wy;
+
+                if (target.Material == 0)
+                {
+                    if (!IsSolid(old)) continue;
+                    cellsToCarve++;
+                    patches?.Add(new CellPos(cx, wy, cz), Voxel.Air, old);
+                    continue;
+                }
+
+                var isBlock = target.Material >= 128;
+                if (old.Material == target.Material && (isBlock || old.Fill >= target.Fill))
+                    continue;
+
+                Tally(target.Material, target.Fill);
+                patches?.Add(new CellPos(cx, wy, cz), target, old);
+            }
+
+            if (builtCols is not null && wroteLo <= wroteHi)
+                builtCols[(cx, cz)] = (wroteLo, wroteHi);
+
+            if (waterHi > waterLo && cx > baseMin.X && cx < baseMax.X && cz > baseMin.Z && cz < baseMax.Z)
+            {
+                var wStart = -1;
+                for (var wy = waterLo; wy <= waterHi; wy++)
+                {
+                    var isWaterCell = wy < waterHi && (!colWrites.TryGetValue(wy, out var written) || written.Material == 0);
+                    if (isWaterCell)
+                    {
+                        if (wStart < 0) wStart = wy;
+                    }
+                    else if (wStart >= 0)
+                    {
+                        waterCellsToFill += wy - wStart;
+                        waterCols?.Add((cx, cz, wStart, wy));
+                        wStart = -1;
+                    }
+                }
+            }
+
+            if (anyCarve)
+            {
+                var cLo = Math.Max(minY, carveLo);
+                var cHi = Math.Min(maxY, carveHi);
+                for (var wy = cLo; wy <= cHi; wy++)
+                {
+                    if (colWrites.ContainsKey(wy)) continue;
+                    var old = voxels[colOffset + (wy - minY) * spanX];
+                    if ((old.IsBuilding && !registry.IsPlannerOwned(cx, wy, cz)) || !IsSolid(old)) continue;
+                    cellsToCarve++;
+                    patches?.Add(new CellPos(cx, wy, cz), Voxel.Air, old);
+                }
+            }
+        }
+
+        var waterRuns = waterCols is { Count: > 0 } ? CoalesceWaterRuns(waterCols) : [];
+        var demands = new List<MaterialDemand>(matOrder.Count);
+        foreach (var matId in matOrder)
+        {
+            var itemId = catalog.ItemIdFor(matId);
+            if (!creative && itemId == 0)
+                return Error($"Material {matId} cannot be placed in survival mode.", creative);
+
+            var needed = 0;
+            if (!creative)
+            {
+                if (matId >= 128)
+                    needed = matBlockCells[matId];
+                else if (matTerrainFill[matId] > 0)
+                    needed = (int)Math.Max(1, (matTerrainFill[matId] + 255L * RoadGeometry.TerrainCellsPerItem - 1) / (255L * RoadGeometry.TerrainCellsPerItem));
+            }
+            if (needed > 0 || (creative && (matBlockCells[matId] > 0 || matTerrainFill[matId] > 0)))
+                demands.Add(new MaterialDemand(matId, itemId, needed));
+        }
+
+        var metricPrimary = roadFp.TotalLengthMetres > 0f ? roadFp.TotalLengthMetres : plotFp.TotalAreaSqMetres;
+        var metricSecondary = roadFp.TotalLengthMetres > 0f ? roadFp.MaxSlopePercent : plotFp.TotalPerimeterMetres;
+
+        return new EvaluatedPlan
+        {
+            Creative = creative,
+            At = pos,
+            Grid = grid,
+            FootprintColumns = allKeys.Count,
+            CellsToPlace = cellsToPlace,
+            CellsToCarve = cellsToCarve,
+            WaterCellsToFill = waterCellsToFill,
+            BuildingConflicts = buildingConflicts,
+            OutsideBaseColumns = outsideBase,
+            TotalLengthMetres = metricPrimary,
+            MaxSlopePercent = metricSecondary,
+            WaterWarning = waterWarning,
+            Demands = demands,
+            Patches = patches,
+            WaterRuns = waterRuns,
+            BuiltColumns = builtCols ?? [],
+        };
+    }
+
     // ---- Undo ----
 
     public async Task<RoadUndoResult> UndoAsync(Player player, RoadUndoRequest req)
@@ -1350,10 +1983,12 @@ internal sealed class RoadPlanner(
         if (undone is null)
         {
             list.RemoveAt(list.Count - 1);
+        registry.RemoveJournal(last.JournalId);
             return new RoadUndoResult(req.Seq, false, "That build is no longer in the session undo journal.", list.Count);
         }
 
         list.RemoveAt(list.Count - 1);
+        registry.RemoveJournal(last.JournalId);
 
         var totalReturned = 0;
         var totalPaid = 0;

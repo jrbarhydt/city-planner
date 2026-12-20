@@ -35,6 +35,16 @@ public sealed class PlotShape
     public PlotShape Clone() => new(IsRectangle, [.. Points], GateEdgeIndex);
 }
 
+/// <summary>One planned building plot paired with its own profile snapshot so mixed plot styles can coexist in one blueprint.</summary>
+public sealed class PlannedPlot(PlotProfile profile, PlotShape shape, string styleName = "")
+{
+    public PlotProfile Profile { get; set; } = profile;
+    public PlotShape Shape { get; } = shape;
+    public string StyleName { get; set; } = styleName;
+
+    public PlannedPlot Clone() => new(Profile.Clone(), Shape.Clone(), StyleName);
+}
+
 /// <summary>
 /// Full specification of a building plot: interior leveled pad, optional retaining foundation underneath,
 /// terrace elevation offset, perimeter cross-section boxes (walls, hedges, curbs, walkways, moats), and entrance gate width.

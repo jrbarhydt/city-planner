@@ -605,6 +605,125 @@ public sealed record PlotBuildRequest(
         new(r.UInt32(), PlotWire.ReadProfile(ref r), r.Bool(), PlotWire.ReadPlots(ref r));
 }
 
+internal static class BlueprintWire
+{
+    public static void WritePlannedChains(NetWriter w, List<PlannedChain> list)
+    {
+        var count = Math.Min(list.Count, RoadWire.MaxChains);
+        w.UInt16((ushort)count);
+        for (var i = 0; i < count; i++)
+        {
+            var pc = list[i];
+            RoadWire.WriteProfile(w, pc.Profile);
+            w.Bool(pc.HugTerrain).String(pc.StyleName);
+            var ptCount = Math.Min(pc.Chain.Points.Count, RoadWire.MaxPointsPerChain);
+            w.UInt16((ushort)ptCount);
+            for (var j = 0; j < ptCount; j++)
+                w.Int32(pc.Chain.Points[j].CellX).Int32(pc.Chain.Points[j].CellZ);
+            var segCount = Math.Max(0, ptCount - 1);
+            for (var j = 0; j < segCount; j++)
+            {
+                var ctrl = pc.Chain.ControlAt(j);
+                w.Bool(ctrl.HasValue);
+                if (ctrl is { } c)
+                    w.Int32(c.CellX).Int32(c.CellZ);
+            }
+        }
+    }
+
+    public static List<PlannedChain> ReadPlannedChains(ref NetReader r)
+    {
+        var count = Math.Min((int)r.UInt16(), RoadWire.MaxChains);
+        var list = new List<PlannedChain>(count);
+        for (var i = 0; i < count; i++)
+        {
+            var prof = RoadWire.ReadProfile(ref r);
+            var hug = r.Bool();
+            var style = r.String(64);
+            var ptCount = Math.Min((int)r.UInt16(), RoadWire.MaxPointsPerChain);
+            var pts = new List<RoadPoint>(ptCount);
+            for (var j = 0; j < ptCount; j++)
+                pts.Add(new RoadPoint(r.Int32(), r.Int32()));
+            var segCount = Math.Max(0, ptCount - 1);
+            var ctrls = new List<RoadPoint?>(segCount);
+            for (var j = 0; j < segCount; j++)
+                ctrls.Add(r.Bool() ? new RoadPoint(r.Int32(), r.Int32()) : null);
+            list.Add(new PlannedChain(prof, hug, new RoadChain(pts, ctrls), style));
+        }
+        return list;
+    }
+
+    public static void WritePlannedPlots(NetWriter w, List<PlannedPlot> list)
+    {
+        var count = Math.Min(list.Count, PlotWire.MaxPlots);
+        w.UInt16((ushort)count);
+        for (var i = 0; i < count; i++)
+        {
+            var pp = list[i];
+            PlotWire.WriteProfile(w, pp.Profile);
+            w.String(pp.StyleName).Bool(pp.Shape.IsRectangle).Int32(pp.Shape.GateEdgeIndex);
+            var ptCount = Math.Min(pp.Shape.Points.Count, PlotWire.MaxPointsPerPlot);
+            w.UInt16((ushort)ptCount);
+            for (var j = 0; j < ptCount; j++)
+                w.Int32(pp.Shape.Points[j].CellX).Int32(pp.Shape.Points[j].CellZ);
+        }
+    }
+
+    public static List<PlannedPlot> ReadPlannedPlots(ref NetReader r)
+    {
+        var count = Math.Min((int)r.UInt16(), PlotWire.MaxPlots);
+        var list = new List<PlannedPlot>(count);
+        for (var i = 0; i < count; i++)
+        {
+            var prof = PlotWire.ReadProfile(ref r);
+            var style = r.String(64);
+            var isRect = r.Bool();
+            var gateEdge = r.Int32();
+            var ptCount = Math.Min((int)r.UInt16(), PlotWire.MaxPointsPerPlot);
+            var pts = new List<RoadPoint>(ptCount);
+            for (var j = 0; j < ptCount; j++)
+                pts.Add(new RoadPoint(r.Int32(), r.Int32()));
+            list.Add(new PlannedPlot(prof, new PlotShape(isRect, pts, gateEdge), style));
+        }
+        return list;
+    }
+}
+
+/// <summary>Player to server: preview a mixed-style blueprint containing any combination of roads, canals, and plots.</summary>
+public sealed record BlueprintPreviewRequest(
+    uint Seq,
+    List<PlannedChain> Chains,
+    List<PlannedPlot> Plots) : INetMessage<BlueprintPreviewRequest>
+{
+    public void Encode(NetWriter w)
+    {
+        w.UInt32(Seq);
+        BlueprintWire.WritePlannedChains(w, Chains);
+        BlueprintWire.WritePlannedPlots(w, Plots);
+    }
+
+    public static BlueprintPreviewRequest Decode(ref NetReader r) =>
+        new(r.UInt32(), BlueprintWire.ReadPlannedChains(ref r), BlueprintWire.ReadPlannedPlots(ref r));
+}
+
+/// <summary>Player to server: build a mixed-style blueprint (roads, canals, plots) in one atomic transaction.</summary>
+public sealed record BlueprintBuildRequest(
+    uint Seq,
+    bool GiveBackToChests,
+    List<PlannedChain> Chains,
+    List<PlannedPlot> Plots) : INetMessage<BlueprintBuildRequest>
+{
+    public void Encode(NetWriter w)
+    {
+        w.UInt32(Seq).Bool(GiveBackToChests);
+        BlueprintWire.WritePlannedChains(w, Chains);
+        BlueprintWire.WritePlannedPlots(w, Plots);
+    }
+
+    public static BlueprintBuildRequest Decode(ref NetReader r) =>
+        new(r.UInt32(), r.Bool(), BlueprintWire.ReadPlannedChains(ref r), BlueprintWire.ReadPlannedPlots(ref r));
+}
+
 /// <summary>Server to player: a short message for the menu or toast.</summary>
 public sealed record Notice(string Text, byte Kind) : INetMessage<Notice>
 {

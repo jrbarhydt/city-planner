@@ -11,10 +11,8 @@ internal sealed partial class PlannerMode(
     Logger log,
     ModConfig<PlannerClientConfig> config,
     Action<MapRequest> requestMap,
-    Action<RoadPreviewRequest> requestPreview,
-    Action<PlotPreviewRequest> requestPlotPreview,
-    Action<RoadBuildRequest> requestBuild,
-    Action<PlotBuildRequest> requestPlotBuild,
+    Action<BlueprintPreviewRequest> requestPreview,
+    Action<BlueprintBuildRequest> requestBuild,
     Action<RoadUndoRequest> requestUndo,
     Action<Action> onTick) : IDisposable
 {
@@ -40,16 +38,20 @@ internal sealed partial class PlannerMode(
     private bool _renderedContours;
 
     private enum PlannerTool : byte { Roads = 0, Canals = 1, Plots = 2 }
+    private enum SelectedPlanKind : byte { None = 0, Chain = 1, Plot = 2 }
 
-    // Road / canal / plot plan state (mutated on the render thread inside DrawMenu).
+    // Unified multi-style blueprint plan state (mutated on the render thread inside DrawMenu).
     private PlannerTool _tool = PlannerTool.Roads;
-    private readonly List<RoadChain> _chains = [];
-    private RoadChain? _activeChain;
+    private readonly List<PlannedChain> _chains = [];
+    private PlannedChain? _activeChain;
     private RoadPoint? _pendingBend;
-    private RoadGeometry.Footprint _footprint;
-    private readonly List<PlotShape> _plots = [];
+    private RoadGeometry.MultiFootprint _footprint;
+    private readonly List<PlannedPlot> _plots = [];
     private readonly List<RoadPoint> _activePlotPoints = [];
     private PlotGeometry.PlotFootprint _plotFootprint;
+    private Dictionary<(int X, int Z), RoadCell>? _combinedOverlay;
+    private SelectedPlanKind _selPlanKind;
+    private int _selPlanIdx = -1;
     private volatile RoadPreviewResult? _preview;
     private volatile bool _previewLoading;
     private int _previewSeq;
@@ -502,43 +504,107 @@ internal sealed partial class PlannerMode(
 
     private bool HasAnySegments()
     {
-        foreach (var c in _chains)
-            if (c.Points.Count >= 2) return true;
+        foreach (var pc in _chains)
+            if (pc.Chain.Points.Count >= 2) return true;
         return false;
     }
 
-    private bool HasAnyActivePlan() =>
-        _tool == PlannerTool.Plots ? _plots.Count > 0 : HasAnySegments();
+    private bool HasAnyPlots()
+    {
+        foreach (var pp in _plots)
+            if (pp.Shape.Points.Count >= 3) return true;
+        return false;
+    }
+
+    private bool HasAnyActivePlan() => HasAnySegments() || HasAnyPlots();
 
     private int TotalWaypointCount()
     {
-        if (_tool == PlannerTool.Plots)
-        {
-            var pn = _activePlotPoints.Count;
-            foreach (var p in _plots) pn += p.Points.Count;
-            return pn;
-        }
-        var n = _pendingBend.HasValue ? 1 : 0;
-        foreach (var c in _chains) n += c.Points.Count;
+        var n = (_pendingBend.HasValue ? 1 : 0) + _activePlotPoints.Count;
+        foreach (var pc in _chains) n += pc.Chain.Points.Count;
+        foreach (var pp in _plots) n += pp.Shape.Points.Count;
         return n;
     }
 
     private IReadOnlyDictionary<(int X, int Z), RoadCell>? CurrentOverlayColumns() =>
-        _tool == PlannerTool.Plots
-            ? (_plotFootprint.Columns is { Count: > 0 } ? PlotGeometry.ToOverlayColumns(_plotFootprint) : null)
-            : _footprint.Columns;
+        _combinedOverlay is { Count: > 0 } ? _combinedOverlay : null;
 
     private RoadProfile ActiveProfile(PlannerClientConfig s) =>
         _tool == PlannerTool.Canals ? RoadProfile.CanalFromConfig(s) : RoadProfile.FromConfig(s);
 
+    private string ActiveStyleLabel(PlannerClientConfig s) => _tool switch
+    {
+        PlannerTool.Canals => string.IsNullOrWhiteSpace(s.ActiveCanalPreset) ? "Custom Canal" : s.ActiveCanalPreset,
+        PlannerTool.Plots => string.IsNullOrWhiteSpace(s.ActivePlotPreset) ? "Custom Plot" : s.ActivePlotPreset,
+        _ => string.IsNullOrWhiteSpace(s.ActivePreset) ? "Custom Road" : s.ActivePreset,
+    };
+
     private void SetActiveTool(PlannerTool next)
     {
         if (_tool == next) return;
+        // Finish any open chain or polygon smoothly when switching tools so mixed blueprints flow effortlessly.
+        FinishActiveChain();
+        FinishActivePlot();
         _tool = next;
         _roadDropdownOpen = false;
         CancelNodeDrag();
         CancelCutawayDrag();
-        OnPlanEdited(immediatePreview: true);
+    }
+
+    private void SelectPlanItem(SelectedPlanKind kind, int idx)
+    {
+        _selPlanKind = kind;
+        _selPlanIdx = idx;
+    }
+
+    private void ClearPlanSelection()
+    {
+        _selPlanKind = SelectedPlanKind.None;
+        _selPlanIdx = -1;
+    }
+
+    private void RestyleSelectedPlanItem(PlannerClientConfig s)
+    {
+        if (_selPlanKind == SelectedPlanKind.Chain && _selPlanIdx >= 0 && _selPlanIdx < _chains.Count)
+        {
+            var pc = _chains[_selPlanIdx];
+            var isCanal = _tool == PlannerTool.Canals || (_tool == PlannerTool.Plots && (pc.Profile.LevelElevation || pc.Profile.HasWater));
+            pc.Profile = (isCanal ? RoadProfile.CanalFromConfig(s) : RoadProfile.FromConfig(s)).Clone();
+            pc.HugTerrain = !isCanal && s.HugTerrain;
+            pc.StyleName = isCanal
+                ? (string.IsNullOrWhiteSpace(s.ActiveCanalPreset) ? "Custom Canal" : s.ActiveCanalPreset)
+                : (string.IsNullOrWhiteSpace(s.ActivePreset) ? "Custom Road" : s.ActivePreset);
+            OnPlanEdited(immediatePreview: true);
+        }
+        else if (_selPlanKind == SelectedPlanKind.Plot && _selPlanIdx >= 0 && _selPlanIdx < _plots.Count)
+        {
+            var pp = _plots[_selPlanIdx];
+            pp.Profile = PlotProfile.FromConfig(s).Clone();
+            pp.StyleName = string.IsNullOrWhiteSpace(s.ActivePlotPreset) ? "Custom Plot" : s.ActivePlotPreset;
+            OnPlanEdited(immediatePreview: true);
+        }
+    }
+
+    private void DeleteSelectedPlanItem()
+    {
+        CancelNodeDrag();
+        if (_selPlanKind == SelectedPlanKind.Chain && _selPlanIdx >= 0 && _selPlanIdx < _chains.Count)
+        {
+            if (ReferenceEquals(_chains[_selPlanIdx], _activeChain))
+            {
+                _activeChain = null;
+                _pendingBend = null;
+            }
+            _chains.RemoveAt(_selPlanIdx);
+            ClearPlanSelection();
+            OnPlanEdited(immediatePreview: true);
+        }
+        else if (_selPlanKind == SelectedPlanKind.Plot && _selPlanIdx >= 0 && _selPlanIdx < _plots.Count)
+        {
+            _plots.RemoveAt(_selPlanIdx);
+            ClearPlanSelection();
+            OnPlanEdited(immediatePreview: true);
+        }
     }
 
     private bool CanBuildNow()
@@ -562,36 +628,25 @@ internal sealed partial class PlannerMode(
         if (!CanBuildNow()) return;
         var s = config.Value;
 
-        if (_tool == PlannerTool.Plots)
-        {
-            var plotCopy = new List<PlotShape>(_plots.Count);
-            foreach (var p in _plots)
-                if (p.Points.Count >= 3) plotCopy.Add(p.Clone());
-            if (plotCopy.Count == 0) return;
+        var chainCopy = new List<PlannedChain>(_chains.Count);
+        foreach (var pc in _chains)
+            if (pc.Chain.Points.Count >= 2) chainCopy.Add(pc.Clone());
 
-            var seq = (uint)Interlocked.Increment(ref _buildSeq);
-            _building = true;
-            SetFeedback("Building plot...", isError: false);
-            var plotReq = new PlotBuildRequest(seq, PlotProfile.FromConfig(s), s.GiveBackToChests, plotCopy);
-            Client.Post(() => requestPlotBuild(plotReq));
-            return;
-        }
+        var plotCopy = new List<PlannedPlot>(_plots.Count);
+        foreach (var pp in _plots)
+            if (pp.Shape.Points.Count >= 3) plotCopy.Add(pp.Clone());
 
-        var copy = new List<RoadChain>(_chains.Count);
-        foreach (var c in _chains)
-            if (c.Points.Count >= 2) copy.Add(c.Clone());
-        if (copy.Count == 0) return;
+        if (chainCopy.Count == 0 && plotCopy.Count == 0) return;
 
-        var rseq = (uint)Interlocked.Increment(ref _buildSeq);
+        var seq = (uint)Interlocked.Increment(ref _buildSeq);
         _building = true;
-        SetFeedback(_tool == PlannerTool.Canals ? "Building canal..." : "Building road...", isError: false);
-        var profile = ActiveProfile(s);
-        var req = new RoadBuildRequest(
-            rseq,
-            profile,
-            s.HugTerrain && !profile.HasDetails,
-            s.GiveBackToChests,
-            copy);
+        var hasRoads = chainCopy.Any(c => !c.Profile.HasWater && !c.Profile.LevelElevation);
+        var hasCanals = chainCopy.Any(c => c.Profile.HasWater || c.Profile.LevelElevation);
+        var hasPlots = plotCopy.Count > 0;
+        var kinds = (hasRoads ? 1 : 0) + (hasCanals ? 1 : 0) + (hasPlots ? 1 : 0);
+        SetFeedback(kinds > 1 ? "Building city plan..." : hasCanals ? "Building canal..." : hasPlots ? "Building plot..." : "Building road...", isError: false);
+
+        var req = new BlueprintBuildRequest(seq, s.GiveBackToChests, chainCopy, plotCopy);
         Client.Post(() => requestBuild(req));
     }
 
@@ -615,38 +670,44 @@ internal sealed partial class PlannerMode(
     private void AddWaypoint(RoadPoint pt)
     {
         if (_building) return;
+        var s = config.Value;
         if (_activeChain is null)
         {
             if (_chains.Count >= RoadPreviewRequest.MaxChains) return;
-            _activeChain = new RoadChain();
-            _activeChain.Points.Add(pt);
+            var chain = new RoadChain();
+            chain.Points.Add(pt);
+            var prof = ActiveProfile(s).Clone();
+            var hug = _tool == PlannerTool.Roads && s.HugTerrain && !prof.HasDetails;
+            _activeChain = new PlannedChain(prof, hug, chain, ActiveStyleLabel(s));
             _chains.Add(_activeChain);
+            SelectPlanItem(SelectedPlanKind.Chain, _chains.Count - 1);
             _pendingBend = null;
             OnPlanEdited(immediatePreview: false, recompositePng: false);
             return;
         }
 
-        if (_activeChain.Points[^1] == pt) return;
+        var active = _activeChain.Chain;
+        if (active.Points[^1] == pt) return;
 
-        if (config.Value.CurvedRoads)
+        if (s.CurvedRoads)
         {
             if (_pendingBend is null)
             {
                 _pendingBend = pt;
                 return;
             }
-            if (_activeChain.Points.Count >= RoadPreviewRequest.MaxPointsPerChain) return;
-            _activeChain.Points.Add(pt);
-            _activeChain.Controls.Add(_pendingBend.Value);
+            if (active.Points.Count >= RoadPreviewRequest.MaxPointsPerChain) return;
+            active.Points.Add(pt);
+            active.Controls.Add(_pendingBend.Value);
             _pendingBend = null;
             OnPlanEdited(immediatePreview: true);
         }
         else
         {
             _pendingBend = null;
-            if (_activeChain.Points.Count >= RoadPreviewRequest.MaxPointsPerChain) return;
-            _activeChain.Points.Add(pt);
-            _activeChain.Controls.Add(null);
+            if (active.Points.Count >= RoadPreviewRequest.MaxPointsPerChain) return;
+            active.Points.Add(pt);
+            active.Controls.Add(null);
             OnPlanEdited(immediatePreview: true);
         }
     }
@@ -659,8 +720,12 @@ internal sealed partial class PlannerMode(
             return true;
         }
         if (_activeChain is null) return false;
-        if (_activeChain.Points.Count < 2)
+        if (_activeChain.Chain.Points.Count < 2)
+        {
             _chains.Remove(_activeChain);
+            if (_selPlanKind == SelectedPlanKind.Chain && _selPlanIdx >= _chains.Count)
+                ClearPlanSelection();
+        }
         _activeChain = null;
         OnPlanEdited(immediatePreview: false);
         return true;
@@ -683,7 +748,9 @@ internal sealed partial class PlannerMode(
             if (Math.Abs(pt.CellX - a.CellX) < 1 || Math.Abs(pt.CellZ - a.CellZ) < 1)
                 return;
 
-            _plots.Add(PlotShape.FromRectangle(a, pt));
+            var styleName = string.IsNullOrWhiteSpace(s.ActivePlotPreset) ? "Custom Plot" : s.ActivePlotPreset;
+            _plots.Add(new PlannedPlot(PlotProfile.FromConfig(s).Clone(), PlotShape.FromRectangle(a, pt), styleName));
+            SelectPlanItem(SelectedPlanKind.Plot, _plots.Count - 1);
             _activePlotPoints.Clear();
             OnPlanEdited(immediatePreview: true);
             return;
@@ -713,7 +780,10 @@ internal sealed partial class PlannerMode(
             _activePlotPoints.Clear();
             if (PlotGeometry.PolygonAreaCells(poly.Points) >= 1f)
             {
-                _plots.Add(poly);
+                var s = config.Value;
+                var styleName = string.IsNullOrWhiteSpace(s.ActivePlotPreset) ? "Custom Plot" : s.ActivePlotPreset;
+                _plots.Add(new PlannedPlot(PlotProfile.FromConfig(s).Clone(), poly, styleName));
+                SelectPlanItem(SelectedPlanKind.Plot, _plots.Count - 1);
                 OnPlanEdited(immediatePreview: true);
             }
             return true;
@@ -731,43 +801,44 @@ internal sealed partial class PlannerMode(
         if (_building) return;
         CancelNodeDrag();
 
-        if (_tool == PlannerTool.Plots)
+        if (_activePlotPoints.Count > 0)
         {
-            if (_activePlotPoints.Count > 0)
-            {
-                _activePlotPoints.RemoveAt(_activePlotPoints.Count - 1);
-                return;
-            }
-            if (_plots.Count > 0)
-            {
-                _plots.RemoveAt(_plots.Count - 1);
-                OnPlanEdited(immediatePreview: true);
-            }
+            _activePlotPoints.RemoveAt(_activePlotPoints.Count - 1);
             return;
         }
-
         if (_pendingBend is not null)
         {
             _pendingBend = null;
             return;
         }
-        if (_activeChain is { Points.Count: > 0 })
+        if (_activeChain is { Chain.Points.Count: > 0 })
         {
-            _activeChain.Points.RemoveAt(_activeChain.Points.Count - 1);
-            if (_activeChain.Controls.Count > 0)
-                _activeChain.Controls.RemoveAt(_activeChain.Controls.Count - 1);
-            if (_activeChain.Points.Count == 0)
+            var ch = _activeChain.Chain;
+            ch.Points.RemoveAt(ch.Points.Count - 1);
+            if (ch.Controls.Count > 0)
+                ch.Controls.RemoveAt(ch.Controls.Count - 1);
+            if (ch.Points.Count == 0)
             {
                 _chains.Remove(_activeChain);
                 _activeChain = null;
+                ClearPlanSelection();
             }
+            OnPlanEdited(immediatePreview: true);
+            return;
+        }
+
+        if (_tool == PlannerTool.Plots && _plots.Count > 0)
+        {
+            _plots.RemoveAt(_plots.Count - 1);
+            if (_selPlanKind == SelectedPlanKind.Plot && _selPlanIdx >= _plots.Count)
+                ClearPlanSelection();
             OnPlanEdited(immediatePreview: true);
             return;
         }
 
         while (_chains.Count > 0)
         {
-            var last = _chains[^1];
+            var last = _chains[^1].Chain;
             if (last.Points.Count > 0)
             {
                 last.Points.RemoveAt(last.Points.Count - 1);
@@ -775,18 +846,29 @@ internal sealed partial class PlannerMode(
                     last.Controls.RemoveAt(last.Controls.Count - 1);
                 if (last.Points.Count < 2)
                     _chains.RemoveAt(_chains.Count - 1);
+                if (_selPlanKind == SelectedPlanKind.Chain && _selPlanIdx >= _chains.Count)
+                    ClearPlanSelection();
                 OnPlanEdited(immediatePreview: true);
                 return;
             }
             _chains.RemoveAt(_chains.Count - 1);
         }
+
+        if (_plots.Count > 0)
+        {
+            _plots.RemoveAt(_plots.Count - 1);
+            if (_selPlanKind == SelectedPlanKind.Plot && _selPlanIdx >= _plots.Count)
+                ClearPlanSelection();
+            OnPlanEdited(immediatePreview: true);
+        }
     }
 
-    private void ClearRoadPlan() => ClearRoadPlanInternal(rerender: true, allTools: false);
+    private void ClearRoadPlan() => ClearRoadPlanInternal(rerender: true, allTools: true);
 
     private void ClearRoadPlanInternal(bool rerender, bool allTools = true)
     {
         CancelNodeDrag();
+        ClearPlanSelection();
         if (allTools || _tool != PlannerTool.Plots)
         {
             _chains.Clear();
@@ -800,6 +882,7 @@ internal sealed partial class PlannerMode(
             _activePlotPoints.Clear();
             _plotFootprint = default;
         }
+        _combinedOverlay = null;
         _preview = null;
         _previewLoading = false;
         _previewDueMs = 0;
@@ -808,27 +891,39 @@ internal sealed partial class PlannerMode(
             _pendingPng = TopoRenderer.EncodeWithOverlay(map, _basePixels, null, log);
     }
 
+    private void RebuildCombinedFootprint(DecodedMap map)
+    {
+        _plotFootprint = _plots.Count > 0 ? PlotGeometry.RasterizeMulti(_plots, map.SampleWorldSurfaceCellY) : default;
+        _footprint = _chains.Count > 0 ? RoadGeometry.RasterizeMulti(_chains, map.SampleWorldSurfaceCellY) : default;
+
+        var totalCols = (_plotFootprint.Columns?.Count ?? 0) + (_footprint.Columns?.Count ?? 0);
+        if (totalCols == 0)
+        {
+            _combinedOverlay = null;
+            return;
+        }
+
+        var merged = new Dictionary<(int X, int Z), RoadCell>(totalCols);
+        if (_plotFootprint.Columns is not null)
+        {
+            foreach (var (key, pcol) in _plotFootprint.Columns)
+                merged[key] = new RoadCell(pcol.SurfaceY, pcol.SignedEdgeDistCells, pcol.Zone, false);
+        }
+        if (_footprint.Columns is not null)
+        {
+            foreach (var (key, mcol) in _footprint.Columns)
+                merged[key] = mcol.Primary;
+        }
+        _combinedOverlay = merged;
+    }
+
     private void OnPlanEdited(bool immediatePreview, bool recompositePng = true)
     {
         if (_map is { } map)
         {
-            var s = config.Value;
-            if (_tool == PlannerTool.Plots)
-            {
-                var plotProf = PlotProfile.FromConfig(s);
-                _plotFootprint = PlotGeometry.Rasterize(_plots, plotProf, map.SampleWorldSurfaceCellY);
-                if (recompositePng && _basePixels is { } basePx)
-                    _pendingPng = TopoRenderer.EncodeWithOverlay(map, basePx,
-                        _plotFootprint.Columns is { Count: > 0 } ? PlotGeometry.ToOverlayColumns(_plotFootprint) : null,
-                        log, logTiming: false);
-            }
-            else
-            {
-                var profile = ActiveProfile(s);
-                _footprint = RoadGeometry.Rasterize(_chains, profile, s.HugTerrain, map.SampleWorldSurfaceCellY);
-                if (recompositePng && _basePixels is { } basePx)
-                    _pendingPng = TopoRenderer.EncodeWithOverlay(map, basePx, _footprint.Columns, log, logTiming: false);
-            }
+            RebuildCombinedFootprint(map);
+            if (recompositePng && _basePixels is { } basePx)
+                _pendingPng = TopoRenderer.EncodeWithOverlay(map, basePx, _combinedOverlay, log, logTiming: false);
         }
 
         if (HasAnyActivePlan())
@@ -846,21 +941,9 @@ internal sealed partial class PlannerMode(
 
     private void RecomputeFootprintAndComposite(DecodedMap map, bool logTiming)
     {
-        var s = config.Value;
-        if (_tool == PlannerTool.Plots)
-        {
-            var plotProf = PlotProfile.FromConfig(s);
-            _plotFootprint = PlotGeometry.Rasterize(_plots, plotProf, map.SampleWorldSurfaceCellY);
-            if (_basePixels is { } basePx)
-                _pendingPng = TopoRenderer.EncodeWithOverlay(map, basePx,
-                    _plotFootprint.Columns is { Count: > 0 } ? PlotGeometry.ToOverlayColumns(_plotFootprint) : null,
-                    log, logTiming);
-            return;
-        }
-        var profile = ActiveProfile(s);
-        _footprint = RoadGeometry.Rasterize(_chains, profile, s.HugTerrain, map.SampleWorldSurfaceCellY);
-        if (_basePixels is { } basePx2)
-            _pendingPng = TopoRenderer.EncodeWithOverlay(map, basePx2, _footprint.Columns, log, logTiming);
+        RebuildCombinedFootprint(map);
+        if (_basePixels is { } basePx)
+            _pendingPng = TopoRenderer.EncodeWithOverlay(map, basePx, _combinedOverlay, log, logTiming);
     }
 
     private void SchedulePreview(bool immediate)
@@ -889,38 +972,23 @@ internal sealed partial class PlannerMode(
             return;
         }
 
-        var s = config.Value;
         var seq = (uint)Interlocked.Increment(ref _previewSeq);
+        var chainCopy = new List<PlannedChain>(_chains.Count);
+        foreach (var pc in _chains)
+            if (pc.Chain.Points.Count >= 2) chainCopy.Add(pc.Clone());
 
-        if (_tool == PlannerTool.Plots)
-        {
-            var plotCopy = new List<PlotShape>(_plots.Count);
-            foreach (var p in _plots)
-                if (p.Points.Count >= 3) plotCopy.Add(p.Clone());
-            if (plotCopy.Count == 0)
-            {
-                _preview = null;
-                _previewLoading = false;
-                return;
-            }
-            var plotReq = new PlotPreviewRequest(seq, PlotProfile.FromConfig(s), plotCopy);
-            Client.Post(() => requestPlotPreview(plotReq));
-            return;
-        }
+        var plotCopy = new List<PlannedPlot>(_plots.Count);
+        foreach (var pp in _plots)
+            if (pp.Shape.Points.Count >= 3) plotCopy.Add(pp.Clone());
 
-        var copy = new List<RoadChain>(_chains.Count);
-        foreach (var c in _chains)
-            if (c.Points.Count >= 2) copy.Add(c.Clone());
-
-        if (copy.Count == 0)
+        if (chainCopy.Count == 0 && plotCopy.Count == 0)
         {
             _preview = null;
             _previewLoading = false;
             return;
         }
 
-        var profile = ActiveProfile(s);
-        var req = new RoadPreviewRequest(seq, profile, s.HugTerrain && !profile.HasDetails, copy);
+        var req = new BlueprintPreviewRequest(seq, chainCopy, plotCopy);
         Client.Post(() => requestPreview(req));
     }
 

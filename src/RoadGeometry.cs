@@ -29,12 +29,29 @@ public sealed class RoadChain
     public RoadChain Clone() => new([.. Points], [.. Controls]);
 }
 
-/// <summary>One rasterized horizontal column belonging to a planned road cross-section.</summary>
+/// <summary>One planned road or canal chain paired with its own profile snapshot so mixed styles intersect cleanly.</summary>
+public sealed class PlannedChain(RoadProfile profile, bool hugTerrain, RoadChain chain, string styleName = "")
+{
+    public RoadProfile Profile { get; set; } = profile;
+    public bool HugTerrain { get; set; } = hugTerrain;
+    public RoadChain Chain { get; } = chain;
+    public string StyleName { get; set; } = styleName;
+
+    public PlannedChain Clone() => new(Profile.Clone(), HugTerrain, Chain.Clone(), StyleName);
+}
+
+/// <summary>One rasterized horizontal column belonging to a planned road or canal cross-section.</summary>
 public readonly record struct RoadCell(
     float SurfaceY,
     float SignedLateralCells,
     RoadZone Zone,
-    bool IntersectedByRoadway);
+    bool IntersectedByRoadway,
+    int ChainIndex = 0);
+
+/// <summary>A column in a multi-style blueprint that can hold both a surface/overpass layer and an underpass channel (e.g. bridge over canal).</summary>
+public readonly record struct MultiRoadCell(
+    RoadCell Primary,
+    RoadCell? Underpass = null);
 
 /// <summary>
 /// Deterministic road geometry (straight segments and quadratic Bezier curves with freeform cross-section profiles)
@@ -53,6 +70,16 @@ internal static class RoadGeometry
         int SegmentCount,
         float TotalLengthMetres,
         float MaxSlopePercent);
+
+    /// <summary>Result of rasterizing mixed-style chains (different road/canal presets + floating overpasses) together.</summary>
+    public readonly record struct MultiFootprint(
+        Dictionary<(int X, int Z), MultiRoadCell> Columns,
+        int RoadSegments,
+        int CanalSegments,
+        float TotalLengthMetres,
+        float MaxSlopePercent);
+
+    private readonly record struct MultiRasterEntry(MultiRoadCell Multi, float AbsDist, bool IsFloating);
 
     /// <summary>Stats for a single straight or curved segment used for live hover readouts.</summary>
     public readonly record struct SegmentStats(
@@ -389,5 +416,285 @@ internal static class RoadGeometry
         minZ -= pad;
         maxZ += pad;
         return true;
+    }
+
+    private static bool IsFloatingProfile(RoadProfile p)
+    {
+        if (p.Boxes.Count == 0 || p.HasWater) return false;
+        var minBoxY = int.MaxValue;
+        for (var i = 0; i < p.Boxes.Count; i++)
+        {
+            if (p.Boxes[i].FillToGround) return false;
+            if (p.Boxes[i].MinY < minBoxY) minBoxY = p.Boxes[i].MinY;
+        }
+        return minBoxY >= 2;
+    }
+
+    /// <summary>Computes horizontal cell bounds enclosing all mixed-style chains expanded by each chain's own profile width.</summary>
+    public static bool TryBoundsMulti(IReadOnlyList<PlannedChain> planned,
+        out int minX, out int maxX, out int minZ, out int maxZ)
+    {
+        minX = int.MaxValue;
+        maxX = int.MinValue;
+        minZ = int.MaxValue;
+        maxZ = int.MinValue;
+        var any = false;
+
+        for (var i = 0; i < planned.Count; i++)
+        {
+            var pc = planned[i];
+            if (pc.Chain.Points.Count < 2 || pc.Profile.Boxes.Count == 0) continue;
+            var pad = (int)MathF.Ceiling(pc.Profile.MaxOuterCells) + 1;
+            foreach (var pt in pc.Chain.Points)
+            {
+                if (pt.CellX - pad < minX) minX = pt.CellX - pad;
+                if (pt.CellX + pad > maxX) maxX = pt.CellX + pad;
+                if (pt.CellZ - pad < minZ) minZ = pt.CellZ - pad;
+                if (pt.CellZ + pad > maxZ) maxZ = pt.CellZ + pad;
+                any = true;
+            }
+            foreach (var ctrl in pc.Chain.Controls)
+            {
+                if (ctrl is not { } c) continue;
+                if (c.CellX - pad < minX) minX = c.CellX - pad;
+                if (c.CellX + pad > maxX) maxX = c.CellX + pad;
+                if (c.CellZ - pad < minZ) minZ = c.CellZ - pad;
+                if (c.CellZ + pad > maxZ) maxZ = c.CellZ + pad;
+            }
+        }
+        return any;
+    }
+
+    /// <summary>
+    /// Rasterizes mixed-style road &amp; canal chains together so different presets form crisp cross-style intersections
+    /// (side street cuts cleanly through boulevard curbs/sidewalks; branch canal opens through main quay wall) and
+    /// floating bridges pass cleanly overhead above canals.
+    /// </summary>
+    public static MultiFootprint RasterizeMulti(
+        IReadOnlyList<PlannedChain> planned,
+        Func<int, int, float?> sampleSurfaceCellY)
+    {
+        var working = new Dictionary<(int X, int Z), MultiRasterEntry>();
+
+        // Share one flat horizontal waterline across all level-elevation (canal) chains in the blueprint.
+        float? flatCanalY = null;
+        var minCanalY = float.MaxValue;
+        for (var i = 0; i < planned.Count; i++)
+        {
+            var pc = planned[i];
+            if (!pc.Profile.LevelElevation || pc.Chain.Points.Count < 2) continue;
+            foreach (var pt in pc.Chain.Points)
+                if (sampleSurfaceCellY(pt.CellX, pt.CellZ) is { } sy && sy < minCanalY)
+                    minCanalY = sy;
+        }
+        if (minCanalY < float.MaxValue)
+            flatCanalY = minCanalY;
+
+        var roadSegs = 0;
+        var canalSegs = 0;
+        var totalLengthM = 0f;
+        var maxSlope = 0f;
+
+        for (var chainIdx = 0; chainIdx < planned.Count; chainIdx++)
+        {
+            var pc = planned[chainIdx];
+            var profile = pc.Profile;
+            var chain = pc.Chain;
+            if (profile.Boxes.Count == 0 || chain.Points.Count < 2) continue;
+
+            var effectiveHug = pc.HugTerrain && !profile.HasDetails;
+            var maxRadius = profile.MaxOuterCells;
+            var maxRadiusSq = maxRadius * maxRadius;
+            var pad = (int)MathF.Ceiling(maxRadius);
+            var isFloating = IsFloatingProfile(profile);
+            var pts = chain.Points;
+
+            var wpY = new float?[pts.Count];
+            for (var i = 0; i < pts.Count; i++)
+                wpY[i] = profile.LevelElevation ? flatCanalY : sampleSurfaceCellY(pts[i].CellX, pts[i].CellZ);
+
+            for (var i = 0; i < pts.Count - 1; i++)
+            {
+                var a = pts[i];
+                var b = pts[i + 1];
+                var ctrl = chain.ControlAt(i);
+                var yA = wpY[i] ?? wpY[i + 1];
+                var yB = wpY[i + 1] ?? wpY[i];
+                var clipStart = !profile.SealEnds && i == 0;
+                var clipEnd = !profile.SealEnds && i == pts.Count - 2;
+
+                if (ctrl is { } c)
+                {
+                    var steps = CurveSubdivisions(a, c, b);
+                    var subX = new float[steps + 1];
+                    var subZ = new float[steps + 1];
+                    var cumLen = new float[steps + 1];
+                    subX[0] = a.CellX;
+                    subZ[0] = a.CellZ;
+                    for (var s = 1; s <= steps; s++)
+                    {
+                        var (px, pz) = EvalQuad(a, c, b, s / (float)steps);
+                        subX[s] = px;
+                        subZ[s] = pz;
+                        cumLen[s] = cumLen[s - 1] + Hypot(px - subX[s - 1], pz - subZ[s - 1]);
+                    }
+                    var arcCells = cumLen[steps];
+                    if (arcCells < 0.01f) continue;
+
+                    if (profile.LevelElevation || profile.HasWater) canalSegs++;
+                    else roadSegs++;
+                    var lenM = arcCells * 0.5f;
+                    totalLengthM += lenM;
+                    if (yA is null || yB is null) continue;
+
+                    var slope = MathF.Abs((yB.Value - yA.Value) * 0.5f) / MathF.Max(0.5f, lenM) * 100f;
+                    if (!profile.LevelElevation && slope > maxSlope) maxSlope = slope;
+
+                    for (var s = 0; s < steps; s++)
+                    {
+                        var sy0 = yA.Value + (yB.Value - yA.Value) * (cumLen[s] / arcCells);
+                        var sy1 = yA.Value + (yB.Value - yA.Value) * (cumLen[s + 1] / arcCells);
+                        RasterizeCapsuleMulti(working, chainIdx, subX[s], subZ[s], sy0, subX[s + 1], subZ[s + 1], sy1,
+                            profile, maxRadiusSq, pad, effectiveHug, isFloating, clipStart && s == 0, clipEnd && s == steps - 1, sampleSurfaceCellY);
+                    }
+                }
+                else
+                {
+                    var lenCells = Hypot(b.CellX - a.CellX, b.CellZ - a.CellZ);
+                    if (lenCells < 0.01f) continue;
+
+                    if (profile.LevelElevation || profile.HasWater) canalSegs++;
+                    else roadSegs++;
+                    var lenM = lenCells * 0.5f;
+                    totalLengthM += lenM;
+                    if (yA is null || yB is null) continue;
+
+                    var slope = MathF.Abs((yB.Value - yA.Value) * 0.5f) / MathF.Max(0.5f, lenM) * 100f;
+                    if (!profile.LevelElevation && slope > maxSlope) maxSlope = slope;
+
+                    RasterizeCapsuleMulti(working, chainIdx, a.CellX, a.CellZ, yA.Value, b.CellX, b.CellZ, yB.Value,
+                        profile, maxRadiusSq, pad, effectiveHug, isFloating, clipStart, clipEnd, sampleSurfaceCellY);
+                }
+            }
+        }
+
+        var cols = new Dictionary<(int X, int Z), MultiRoadCell>(working.Count);
+        foreach (var (key, entry) in working)
+            cols[key] = entry.Multi;
+        return new MultiFootprint(cols, roadSegs, canalSegs, totalLengthM, maxSlope);
+    }
+
+    private static void RasterizeCapsuleMulti(
+        Dictionary<(int X, int Z), MultiRasterEntry> working,
+        int chainIdx,
+        float ax, float az, float yA,
+        float bx, float bz, float yB,
+        RoadProfile profile,
+        float maxRadiusSq, int pad, bool hugTerrain, bool isFloating,
+        bool clipStart, bool clipEnd,
+        Func<int, int, float?> sampleSurfaceCellY)
+    {
+        var abx = bx - ax;
+        var abz = bz - az;
+        var lenSq = abx * abx + abz * abz;
+        if (lenSq < 1e-6f) return;
+
+        var invLen = 1f / MathF.Sqrt(lenSq);
+        var rx = abz * invLen;
+        var rz = -abx * invLen;
+
+        var minX = (int)MathF.Floor(MathF.Min(ax, bx)) - pad;
+        var maxX = (int)MathF.Ceiling(MathF.Max(ax, bx)) + pad;
+        var minZ = (int)MathF.Floor(MathF.Min(az, bz)) - pad;
+        var maxZ = (int)MathF.Ceiling(MathF.Max(az, bz)) + pad;
+
+        for (var cz = minZ; cz <= maxZ; cz++)
+        {
+            for (var cx = minX; cx <= maxX; cx++)
+            {
+                var apx = cx - ax;
+                var apz = cz - az;
+                var rawT = (apx * abx + apz * abz) / lenSq;
+                if (clipStart && rawT < 0f) continue;
+                if (clipEnd && rawT > 1f) continue;
+
+                var t = Math.Clamp(rawT, 0f, 1f);
+                var projX = ax + abx * t;
+                var projZ = az + abz * t;
+                var dx = cx - projX;
+                var dz = cz - projZ;
+                var distSq = dx * dx + dz * dz;
+                if (distSq > maxRadiusSq) continue;
+
+                var dist = MathF.Sqrt(distSq);
+                var side = dx * rx + dz * rz;
+                var signedLat = side < 0f ? -dist : dist;
+
+                if (!profile.TryClassifyPreview(signedLat, out var zone))
+                    continue;
+
+                var targetY = hugTerrain ? (sampleSurfaceCellY(cx, cz) ?? (yA + (yB - yA) * t)) : (yA + (yB - yA) * t);
+                var candCell = new RoadCell(targetY, signedLat, zone, IntersectedByRoadway: false, ChainIndex: chainIdx);
+                var candidate = new MultiRasterEntry(new MultiRoadCell(candCell), dist, isFloating);
+                var key = (cx, cz);
+
+                if (!working.TryGetValue(key, out var existing))
+                    working[key] = candidate;
+                else
+                    working[key] = MergeMultiEntries(existing, candidate);
+            }
+        }
+    }
+
+    private static MultiRasterEntry MergeMultiEntries(MultiRasterEntry existing, MultiRasterEntry candidate)
+    {
+        var eCell = existing.Multi.Primary;
+        var cCell = candidate.Multi.Primary;
+
+        // Different chains: allow a floating overpass (e.g. Elevated Bridge) to coexist cleanly above a ground canal/road!
+        if (eCell.ChainIndex != cCell.ChainIndex)
+        {
+            if (existing.IsFloating != candidate.IsFloating)
+            {
+                return candidate.IsFloating
+                    ? new MultiRasterEntry(new MultiRoadCell(cCell, Underpass: eCell), candidate.AbsDist, IsFloating: true)
+                    : new MultiRasterEntry(new MultiRoadCell(eCell, Underpass: cCell), existing.AbsDist, IsFloating: true);
+            }
+
+            var ez = eCell.Zone;
+            var cz = cCell.Zone;
+            var crossChannel = ez is RoadZone.Roadway or RoadZone.Water || cz is RoadZone.Roadway or RoadZone.Water;
+            if (cz != ez)
+            {
+                var pick = (int)cz < (int)ez ? candidate : existing;
+                var updated = crossChannel
+                    ? pick.Multi with { Primary = pick.Multi.Primary with { IntersectedByRoadway = true } }
+                    : pick.Multi;
+                return pick with { Multi = updated };
+            }
+            var higher = cCell.SurfaceY > eCell.SurfaceY ? candidate : existing;
+            var higherMulti = crossChannel
+                ? higher.Multi with { Primary = higher.Multi.Primary with { IntersectedByRoadway = true } }
+                : higher.Multi;
+            return higher with { Multi = higherMulti };
+        }
+
+        // Same chain: keep closest-to-centerline / inner channel priority, preserving any underpass already paired.
+        var ez2 = eCell.Zone;
+        var cz2 = cCell.Zone;
+        var eOuter = ez2 is RoadZone.Curb or RoadZone.Sidewalk or RoadZone.Wall or RoadZone.Foundation or RoadZone.Carve;
+        var cOuter = cz2 is RoadZone.Curb or RoadZone.Sidewalk or RoadZone.Wall or RoadZone.Foundation or RoadZone.Carve;
+        MultiRasterEntry chosen;
+        if (eOuter != cOuter)
+            chosen = cOuter ? existing : candidate;
+        else if (MathF.Abs(candidate.AbsDist - existing.AbsDist) > 0.05f)
+            chosen = candidate.AbsDist < existing.AbsDist ? candidate : existing;
+        else
+            chosen = cCell.SurfaceY > eCell.SurfaceY ? candidate : existing;
+
+        var under = existing.Multi.Underpass ?? candidate.Multi.Underpass;
+        return under.HasValue && !chosen.Multi.Underpass.HasValue
+            ? chosen with { Multi = chosen.Multi with { Underpass = under } }
+            : chosen;
     }
 }

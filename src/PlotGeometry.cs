@@ -6,7 +6,8 @@ public readonly record struct PlotColumnEntry(
     float SignedEdgeDistCells,
     bool InsidePlot,
     bool InGate,
-    RoadZone Zone);
+    RoadZone Zone,
+    int PlotIndex = 0);
 
 /// <summary>
 /// Pure 2D/3D building plot geometry shared between client map preview and server builder.
@@ -22,6 +23,153 @@ internal static class PlotGeometry
         int PlotCount,
         float TotalAreaSqMetres,
         float TotalPerimeterMetres);
+
+    public static bool TryBoundsMulti(IReadOnlyList<PlannedPlot> planned, out int minX, out int maxX, out int minZ, out int maxZ)
+    {
+        minX = int.MaxValue;
+        maxX = int.MinValue;
+        minZ = int.MaxValue;
+        maxZ = int.MinValue;
+        var any = false;
+
+        for (var i = 0; i < planned.Count; i++)
+        {
+            var pp = planned[i];
+            if (pp.Shape.Points.Count < 3) continue;
+            var margin = (int)MathF.Ceiling(pp.Profile.MaxOuterCells) + 2;
+            for (var j = 0; j < pp.Shape.Points.Count; j++)
+            {
+                var p = pp.Shape.Points[j];
+                if (p.CellX - margin < minX) minX = p.CellX - margin;
+                if (p.CellX + margin > maxX) maxX = p.CellX + margin;
+                if (p.CellZ - margin < minZ) minZ = p.CellZ - margin;
+                if (p.CellZ + margin > maxZ) maxZ = p.CellZ + margin;
+                any = true;
+            }
+        }
+        return any;
+    }
+
+    public static PlotFootprint RasterizeMulti(
+        IReadOnlyList<PlannedPlot> planned,
+        Func<int, int, float?> sampleSurfaceY)
+    {
+        var cols = new Dictionary<(int X, int Z), PlotColumnEntry>(512);
+        var validPlots = 0;
+        var totalArea = 0f;
+        var totalPerim = 0f;
+
+        for (var pi = 0; pi < planned.Count; pi++)
+        {
+            var profile = planned[pi].Profile;
+            var plot = planned[pi].Shape;
+            var pts = plot.Points;
+            var n = pts.Count;
+            if (n < 3) continue;
+
+            var areaCells = PolygonAreaCells(pts);
+            if (areaCells < 1f) continue;
+
+            validPlots++;
+            totalArea += areaCells * 0.25f;
+
+            var outerMargin = MathF.Ceiling(profile.MaxOuterCells) + 1f;
+            var outerCeil = (int)outerMargin;
+
+            var perimCells = 0f;
+            int minX = int.MaxValue, maxX = int.MinValue, minZ = int.MaxValue, maxZ = int.MinValue;
+            double sumX = 0, sumZ = 0;
+            for (var i = 0; i < n; i++)
+            {
+                var a = pts[i];
+                var b = pts[(i + 1) % n];
+                var dx = b.CellX - a.CellX;
+                var dz = b.CellZ - a.CellZ;
+                perimCells += MathF.Sqrt(dx * dx + dz * dz);
+                if (a.CellX < minX) minX = a.CellX;
+                if (a.CellX > maxX) maxX = a.CellX;
+                if (a.CellZ < minZ) minZ = a.CellZ;
+                if (a.CellZ > maxZ) maxZ = a.CellZ;
+                sumX += a.CellX;
+                sumZ += a.CellZ;
+            }
+            totalPerim += perimCells * 0.5f;
+
+            var samples = new List<float>(n * 2 + 1);
+            var centX = (int)MathF.Round((float)(sumX / n));
+            var centZ = (int)MathF.Round((float)(sumZ / n));
+            if (sampleSurfaceY(centX, centZ) is { } ch) samples.Add(ch);
+            for (var i = 0; i < n; i++)
+            {
+                var a = pts[i];
+                var b = pts[(i + 1) % n];
+                if (sampleSurfaceY(a.CellX, a.CellZ) is { } vh) samples.Add(vh);
+                if (sampleSurfaceY((a.CellX + b.CellX) / 2, (a.CellZ + b.CellZ) / 2) is { } mh) samples.Add(mh);
+            }
+
+            float baseGroundY;
+            if (samples.Count > 0)
+            {
+                samples.Sort();
+                baseGroundY = MathF.Floor(samples[samples.Count / 2]);
+            }
+            else
+            {
+                baseGroundY = 0f;
+            }
+            var targetY = baseGroundY + profile.ElevationOffsetCells;
+
+            var gateEdge = ((plot.GateEdgeIndex % n) + n) % n;
+            var gateHalf = profile.GateWidthCells * 0.5f;
+            var minPerimX = profile.MinInnerCells;
+            var maxPerimX = profile.MaxOuterCells;
+
+            var x0 = minX - outerCeil;
+            var x1 = maxX + outerCeil;
+            var z0 = minZ - outerCeil;
+            var z1 = maxZ + outerCeil;
+
+            for (var cz = z0; cz <= z1; cz++)
+            {
+                for (var cx = x0; cx <= x1; cx++)
+                {
+                    var inside = PointInPolygon(cx, cz, pts);
+                    var (dist, nearestEdge, projAlong, edgeLen) = NearestEdge(cx, cz, pts);
+                    if (!inside && dist > outerMargin) continue;
+
+                    var signedDist = inside ? -dist : dist;
+                    var inGate = profile.GateWidthCells > 0
+                        && nearestEdge == gateEdge
+                        && edgeLen >= 2f
+                        && MathF.Abs(projAlong - edgeLen * 0.5f) <= gateHalf
+                        && signedDist >= minPerimX - 0.5f
+                        && signedDist <= maxPerimX + 0.5f;
+
+                    var hasPerimeter = profile.TryClassifyPerimeterPreview(signedDist, inGate, out var perimZone);
+                    if (!inside && !hasPerimeter) continue;
+
+                    var zone = hasPerimeter ? perimZone : RoadZone.PlotPad;
+                    var entry = new PlotColumnEntry(targetY, signedDist, inside, inGate, zone, PlotIndex: pi);
+
+                    var key = (cx, cz);
+                    if (cols.TryGetValue(key, out var prev))
+                    {
+                        var keepNew = zone is RoadZone.PlotGate or RoadZone.Water
+                            || (prev.Zone == RoadZone.PlotPad && zone != RoadZone.PlotPad)
+                            || (entry.InsidePlot && !prev.InsidePlot && prev.Zone == RoadZone.Foundation);
+                        if (keepNew)
+                            cols[key] = entry;
+                    }
+                    else
+                    {
+                        cols[key] = entry;
+                    }
+                }
+            }
+        }
+
+        return new PlotFootprint(cols, validPlots, totalArea, totalPerim);
+    }
 
     public static bool TryBounds(IReadOnlyList<PlotShape> plots, PlotProfile profile, out int minX, out int maxX, out int minZ, out int maxZ)
     {
