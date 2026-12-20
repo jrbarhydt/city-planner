@@ -250,6 +250,11 @@ internal sealed partial class PlannerMode
                 }
                 SaveConfigLater();
             }
+            if (ui.KeyPressed(UiKey.O, claim: true))
+            {
+                s.MapOptionsOpen = !s.MapOptionsOpen;
+                SaveConfigLater();
+            }
             if (ui.KeyPressed(UiKey.E, claim: true))
             {
                 _tab = _tab == PlannerTab.Map
@@ -293,27 +298,41 @@ internal sealed partial class PlannerMode
         var bodyBottom = panelY + panelH - footerH - 0.010f * u;
         var bodyH = bodyBottom - bodyTop;
 
-        var sideW = Math.Clamp(panelW * 0.29f, 0.36f * u, 0.50f * u);
+        var colGap = 0.014f * u;
         var sideX = panelX + pad;
-        var mapX = sideX + sideW + 0.016f * u;
-        var mapW = panelX + panelW - pad - mapX;
 
         if (_tab == PlannerTab.RoadDetails)
         {
-            DrawDetailsTab(ui, s, sideX, sideW, mapX, mapW, bodyTop, bodyH, u, creative, isCanal: false);
+            var detSideW = Math.Clamp(panelW * 0.29f, 0.36f * u, 0.50f * u);
+            var detRightX = sideX + detSideW + colGap;
+            var detRightW = panelX + panelW - pad - detRightX;
+            DrawDetailsTab(ui, s, sideX, detSideW, detRightX, detRightW, bodyTop, bodyH, u, creative, isCanal: false);
         }
         else if (_tab == PlannerTab.CanalDetails)
         {
-            DrawDetailsTab(ui, s, sideX, sideW, mapX, mapW, bodyTop, bodyH, u, creative, isCanal: true);
+            var detSideW = Math.Clamp(panelW * 0.29f, 0.36f * u, 0.50f * u);
+            var detRightX = sideX + detSideW + colGap;
+            var detRightW = panelX + panelW - pad - detRightX;
+            DrawDetailsTab(ui, s, sideX, detSideW, detRightX, detRightW, bodyTop, bodyH, u, creative, isCanal: true);
         }
         else if (_tab == PlannerTab.PlotDetails)
         {
-            DrawPlotDetailsTab(ui, s, sideX, sideW, mapX, mapW, bodyTop, bodyH, u, creative);
+            var detSideW = Math.Clamp(panelW * 0.29f, 0.36f * u, 0.50f * u);
+            var detRightX = sideX + detSideW + colGap;
+            var detRightW = panelX + panelW - pad - detRightX;
+            DrawPlotDetailsTab(ui, s, sideX, detSideW, detRightX, detRightW, bodyTop, bodyH, u, creative);
         }
         else
         {
+            var sideW = Math.Clamp(panelW * 0.245f, 0.33f * u, 0.43f * u);
+            var optW = s.MapOptionsOpen ? Math.Clamp(panelW * 0.195f, 0.275f * u, 0.34f * u) : 0.030f * u;
+            var optX = panelX + panelW - pad - optW;
+            var mapX = sideX + sideW + colGap;
+            var mapW = Math.Max(0.30f * u, optX - colGap - mapX);
+
             DrawSidebar(ui, s, sideX, bodyTop, sideW, bodyH, u, gamepad, creative);
             DrawMapArea(ui, s, mapX, bodyTop, mapW, bodyH, u, gamepad, padPlace);
+            DrawMapOptionsDrawer(ui, s, optX, bodyTop, optW, bodyH, u);
         }
 
         DrawFooter(ui, panelX + pad, panelX + panelW - pad, panelY + panelH - footerH, u, gamepad);
@@ -410,84 +429,13 @@ internal sealed partial class PlannerMode
     {
         var right = x + w;
         var curY = y;
-        var map = _map;
 
         if (gamepad && !_mapFocus)
             ui.DrawRect(UiLayer.Window, x - 4, y - 4, right + 4, y + h + 4, Gold, 0.006f * u, 2f);
 
-        // ---- MAP VIEW CONTROLS ----
-        ui.DrawText(UiLayer.Window, x, curY, "MAP VIEW", Gold, 0.015f * u);
-        curY += 0.021f * u;
-
         var btnH = 0.029f * u;
         var gap = 0.007f * u;
         var halfW = (w - gap) / 2f;
-
-        // Zoom + Fit + Refresh row
-        var zStepW = 0.034f * u;
-        var zPctW = 0.064f * u;
-        var restW = Math.Max(0.08f * u, w - 2 * zStepW - zPctW - 4 * gap);
-        var fitW = restW * 0.42f;
-        var refW = restW - fitW;
-        var zx = x;
-        if (DrawButton(ui, "zoom_out", "-", zx, curY, zStepW, btnH, u, false))
-            AdjustZoom(1f / 1.35f);
-        zx += zStepW + gap;
-        ui.DrawRect(UiLayer.Window, zx, curY, zx + zPctW, curY + btnH, CardBg, 0.004f * u, 0);
-        var zoomLabel = $"{_zoom * 100f:0}%";
-        var (zlW, zlH) = ui.MeasureText(zoomLabel, 0.0165f * u);
-        ui.DrawText(UiLayer.Window, zx + (zPctW - zlW) / 2f, curY + (btnH - zlH) / 2f, zoomLabel, White, 0.0165f * u);
-        zx += zPctW + gap;
-        if (DrawButton(ui, "zoom_in", "+", zx, curY, zStepW, btnH, u, false))
-            AdjustZoom(1.35f);
-        zx += zStepW + gap;
-        if (DrawButton(ui, "zoom_fit", "Fit", zx, curY, fitW, btnH, u, false) && map is not null)
-            ResetViewToMap(map);
-        zx += fitW + gap;
-        if (DrawButton(ui, "refresh_map", _scanning ? "..." : "Refresh", zx, curY, refW, btnH, u, false))
-            RequestFreshMap();
-        curY += btnH + 0.008f * u;
-
-        // Toggles: Grid: ON/OFF | Contours: ON/OFF | Trees: ON/OFF
-        var togW = (w - 2 * gap) / 3f;
-        if (DrawButton(ui, "grid_toggle", s.GridEnabled ? "Grid: ON" : "Grid: OFF", x, curY, togW, btnH, u, s.GridEnabled))
-        {
-            s.GridEnabled = !s.GridEnabled;
-            SaveConfigLater();
-        }
-        if (DrawButton(ui, "topo_toggle", s.ShowContours ? "Contours: ON" : "Contours: OFF", x + togW + gap, curY, togW, btnH, u, s.ShowContours))
-        {
-            s.ShowContours = !s.ShowContours;
-            SaveConfigLater();
-            RequestContourRerender();
-        }
-        if (DrawButton(ui, "tree_toggle", s.ShowTrees ? "Trees: ON" : "Trees: OFF", x + 2 * (togW + gap), curY, togW, btnH, u, s.ShowTrees))
-        {
-            s.ShowTrees = !s.ShowTrees;
-            SaveConfigLater();
-        }
-        curY += btnH + 0.008f * u;
-
-        // Grid size buttons: 0.5m, 1m, 2m, 4m, 8m
-        ui.DrawText(UiLayer.Window, x, curY + 0.005f * u, "Grid", Soft, 0.016f * u);
-        var gsStart = x + 0.048f * u;
-        var gsW = (right - gsStart - (GridSizes.Length - 1) * gap) / GridSizes.Length;
-        for (var i = 0; i < GridSizes.Length; i++)
-        {
-            var sizeM = GridSizes[i];
-            var bx = gsStart + i * (gsW + gap);
-            var active = MathF.Abs(s.GridSizeMetres - sizeM) < 0.05f;
-            var label = sizeM < 1f ? "0.5m" : $"{sizeM:0}m";
-            if (DrawButton(ui, $"gs_{i}", label, bx, curY, gsW, btnH, u, active))
-            {
-                s.GridSizeMetres = sizeM;
-                SaveConfigLater();
-            }
-        }
-        curY += btnH + 0.012f * u;
-
-        ui.DrawRect(UiLayer.Window, x, curY, right, curY + 1.5f, GoldSoft, 0, 0);
-        curY += 0.010f * u;
 
         // ---- TOOL SWITCH: ROADS | CANALS | PLOTS ----
         ui.DrawText(UiLayer.Window, x, curY, "TOOL", Gold, 0.015f * u);
@@ -1147,7 +1095,7 @@ internal sealed partial class PlannerMode
             var msg = _scanStatus ?? "Scanning base topography...";
             var (tw, th) = ui.MeasureText(msg, 0.022f * u);
             ui.DrawText(UiLayer.Window, x + (w - tw) / 2f, y + (mapH - th) / 2f, msg, Soft, 0.022f * u);
-            DrawTelemetryBar(ui, x, mapBottom + 0.008f * u, w, telemetryH, u, null, null, s.ShowTrees);
+            DrawTelemetryBar(ui, s, x, mapBottom + 0.008f * u, w, telemetryH, u, null, null);
             return;
         }
 
@@ -1194,8 +1142,8 @@ internal sealed partial class PlannerMode
         if (s.GridEnabled)
             DrawGridOverlay(ui, map, s.GridSizeMetres, drawX, drawY, drawW, drawH, u0, v0, u1, v1);
 
-        if (s.ShowTrees && map.Snapshot.Trees.Count > 0)
-            DrawTreeMarkersOverlay(ui, map, drawX, drawY, drawW, drawH, u0, v0, u1, v1, _zoom);
+        if (map.Snapshot.Markers.Count > 0)
+            DrawMapMarkersOverlay(ui, s, map, drawX, drawY, drawW, drawH, u0, v0, u1, v1, _zoom);
 
         (int LocalX, int LocalZ, int WorldX, int WorldZ)? cursorCell = null;
         float? cursorU = null, cursorV = null;
@@ -1379,7 +1327,312 @@ internal sealed partial class PlannerMode
             ui.DrawText(UiLayer.Window, bx0 + 14f, by0 + (bh - th) / 2f, fb, White, fbSz, bx1 - bx0 - 20f);
         }
 
-        DrawTelemetryBar(ui, x, mapBottom + 0.008f * u, w, telemetryH, u, map, cursorCell is { } c ? (c.LocalX, c.LocalZ) : null, s.ShowTrees);
+        DrawTelemetryBar(ui, s, x, mapBottom + 0.008f * u, w, telemetryH, u, map, cursorCell is { } c ? (c.LocalX, c.LocalZ) : null);
+    }
+
+    private void DrawMapOptionsDrawer(UiDraw ui, PlannerClientConfig s, float x, float y, float w, float h, float u)
+    {
+        var right = x + w;
+        var bottom = y + h;
+
+        if (!s.MapOptionsOpen)
+        {
+            // Collapsed right-edge dock strip (never overlaps the map canvas).
+            Place(ui, x, y);
+            var expand = ui.Selectable("##opt_expand_strip", false, w, h);
+            var r = ui.LastItem;
+            var bg = r.Hovered || r.Focused ? new Color(46, 56, 82, 238) : CardBg;
+            ui.DrawRect(UiLayer.Window, r.MinX, r.MinY, r.MaxX, r.MaxY, bg, 0.005f * u, 0);
+            ui.DrawRect(UiLayer.Window, r.MinX, r.MinY, r.MaxX, r.MaxY, r.Hovered ? Gold : GoldSoft, 0.005f * u, 1.2f);
+            var (aw, ah) = ui.MeasureText("<", 0.019f * u);
+            ui.DrawText(UiLayer.Window, x + (w - aw) / 2f, y + 0.014f * u, "<", Gold, 0.019f * u);
+
+            var vertChars = "OPTIONS";
+            var chY = y + 0.056f * u;
+            var chSz = 0.013f * u;
+            for (var i = 0; i < vertChars.Length; i++)
+            {
+                var ch = vertChars[i].ToString();
+                var (cw, chH) = ui.MeasureText(ch, chSz);
+                ui.DrawText(UiLayer.Window, x + (w - cw) / 2f, chY, ch, Soft, chSz);
+                chY += chH + 0.003f * u;
+            }
+            ui.Tooltip("Open Map Options & Info Views (O)");
+            if (expand)
+            {
+                s.MapOptionsOpen = true;
+                SaveConfigLater();
+            }
+            return;
+        }
+
+        // Expanded Cities: Skylines / SimCity style Map Options drawer.
+        ui.DrawRect(UiLayer.Window, x, y, right, bottom, CardBg, 0.006f * u, 0);
+        ui.DrawRect(UiLayer.Window, x, y, right, bottom, GoldSoft, 0.006f * u, 1.2f);
+
+        var pad = 0.010f * u;
+        var ix = x + pad;
+        var iw = w - 2 * pad;
+        var iright = ix + iw;
+        var curY = y + pad;
+        var gap = 0.006f * u;
+        var btnH = 0.027f * u;
+        var halfW = (iw - gap) / 2f;
+        var map = _map;
+
+        // Drawer title + collapse button.
+        ui.DrawText(UiLayer.Window, ix, curY + 0.002f * u, "MAP OPTIONS", Gold, 0.015f * u);
+        var colBtnW = 0.026f * u;
+        if (DrawButton(ui, "opt_collapse", ">", iright - colBtnW, curY - 0.002f * u, colBtnW, 0.023f * u, u, false))
+        {
+            s.MapOptionsOpen = false;
+            SaveConfigLater();
+        }
+        ui.Tooltip("Collapse Map Options (O)");
+        curY += 0.025f * u;
+
+        // ---- 1. VIEW & GRID ----
+        ui.DrawText(UiLayer.Window, ix, curY, "VIEW & GRID", Soft, 0.013f * u);
+        curY += 0.018f * u;
+
+        // Zoom row: - | 100% | +
+        var zBtnW = 0.030f * u;
+        var zPctW = Math.Max(40f, iw - 2 * zBtnW - 2 * gap);
+        if (DrawButton(ui, "opt_zoom_out", "-", ix, curY, zBtnW, btnH, u, false))
+            AdjustZoom(1f / 1.35f);
+        ui.DrawRect(UiLayer.Window, ix + zBtnW + gap, curY, ix + zBtnW + gap + zPctW, curY + btnH, PanelBg, 0.004f * u, 0);
+        var zoomLbl = $"{_zoom * 100f:0}%";
+        var (zlW, zlH) = ui.MeasureText(zoomLbl, 0.0155f * u);
+        ui.DrawText(UiLayer.Window, ix + zBtnW + gap + (zPctW - zlW) / 2f, curY + (btnH - zlH) / 2f, zoomLbl, White, 0.0155f * u);
+        if (DrawButton(ui, "opt_zoom_in", "+", iright - zBtnW, curY, zBtnW, btnH, u, false))
+            AdjustZoom(1.35f);
+        curY += btnH + gap;
+
+        // Fit | Refresh
+        if (DrawButton(ui, "opt_fit", "Fit Map", ix, curY, halfW, btnH, u, false) && map is not null)
+            ResetViewToMap(map);
+        if (DrawButton(ui, "opt_refresh", _scanning ? "Scanning..." : "Refresh", ix + halfW + gap, curY, halfW, btnH, u, false))
+            RequestFreshMap();
+        curY += btnH + gap;
+
+        // Grid: ON/OFF | Contours: ON/OFF
+        if (DrawButton(ui, "opt_grid", s.GridEnabled ? "Grid: ON" : "Grid: OFF", ix, curY, halfW, btnH, u, s.GridEnabled))
+        {
+            s.GridEnabled = !s.GridEnabled;
+            SaveConfigLater();
+        }
+        if (DrawButton(ui, "opt_contours", s.ShowContours ? "Contours" : "No Contours", ix + halfW + gap, curY, halfW, btnH, u, s.ShowContours))
+        {
+            s.ShowContours = !s.ShowContours;
+            SaveConfigLater();
+            RequestBaseMapRerender();
+        }
+        curY += btnH + gap;
+
+        // Grid size buttons: 0.5m, 1m, 2m, 4m, 8m
+        var gsGap = 0.004f * u;
+        var gsW = (iw - (GridSizes.Length - 1) * gsGap) / GridSizes.Length;
+        for (var i = 0; i < GridSizes.Length; i++)
+        {
+            var sizeM = GridSizes[i];
+            var bx = ix + i * (gsW + gsGap);
+            var active = MathF.Abs(s.GridSizeMetres - sizeM) < 0.05f;
+            var label = sizeM < 1f ? "0.5" : $"{sizeM:0}m";
+            if (DrawButton(ui, $"opt_gs_{i}", label, bx, curY, gsW, btnH * 0.90f, u, active))
+            {
+                s.GridSizeMetres = sizeM;
+                SaveConfigLater();
+            }
+        }
+        curY += btnH * 0.90f + 0.011f * u;
+
+        ui.DrawRect(UiLayer.Window, ix, curY, iright, curY + 1f, GoldSoft, 0, 0);
+        curY += 0.009f * u;
+
+        // ---- 2. INFO VIEWS (Cities: Skylines style color lenses) ----
+        ui.DrawText(UiLayer.Window, ix, curY, "INFO VIEW", Gold, 0.014f * u);
+        curY += 0.020f * u;
+
+        var view = (MapInfoView)Math.Clamp(s.MapInfoView, 0, 3);
+        void SetView(MapInfoView next)
+        {
+            if (s.MapInfoView == (int)next) return;
+            s.MapInfoView = (int)next;
+            SaveConfigLater();
+            RequestBaseMapRerender();
+        }
+
+        if (DrawButton(ui, "view_topo", "Topographic", ix, curY, halfW, btnH, u, view == MapInfoView.Topographic))
+            SetView(MapInfoView.Topographic);
+        if (DrawButton(ui, "view_slope", "Slope", ix + halfW + gap, curY, halfW, btnH, u, view == MapInfoView.Slope))
+            SetView(MapInfoView.Slope);
+        curY += btnH + gap;
+        if (DrawButton(ui, "view_elev", "Elevation", ix, curY, halfW, btnH, u, view == MapInfoView.Elevation))
+            SetView(MapInfoView.Elevation);
+        if (DrawButton(ui, "view_res", "Resources", ix + halfW + gap, curY, halfW, btnH, u, view == MapInfoView.Resources))
+            SetView(MapInfoView.Resources);
+        curY += btnH + 0.008f * u;
+
+        // Compact Info View Legend card.
+        var legH = 0.046f * u;
+        ui.DrawRect(UiLayer.Window, ix, curY, iright, curY + legH, PanelBg, 0.004f * u, 0);
+        DrawInfoViewLegend(ui, ix + 8f, curY + 5f, iw - 16f, legH - 10f, u, view, map);
+        curY += legH + 0.011f * u;
+
+        ui.DrawRect(UiLayer.Window, ix, curY, iright, curY + 1f, GoldSoft, 0, 0);
+        curY += 0.009f * u;
+
+        // ---- 3. MAP MARKERS / OVERLAYS ----
+        ui.DrawText(UiLayer.Window, ix, curY, "MAP LAYERS", Gold, 0.014f * u);
+        curY += 0.020f * u;
+
+        int treeCount = 0, landmarkCount = 0, cropCount = 0, obstacleCount = 0;
+        if (map is not null)
+        {
+            var ms = map.Snapshot.Markers;
+            for (var i = 0; i < ms.Count; i++)
+            {
+                var k = ms[i].Kind;
+                if (k is MapMarkerKind.Tree or MapMarkerKind.Sapling) treeCount++;
+                else if (k is MapMarkerKind.Altar or MapMarkerKind.Station or MapMarkerKind.Storage or MapMarkerKind.Bed) landmarkCount++;
+                else if (k == MapMarkerKind.Crop) cropCount++;
+                else if (k == MapMarkerKind.Obstacle) obstacleCount++;
+            }
+        }
+
+        bool DrawLayerToggle(string id, string label, int count, bool on, Color swatch, string tip)
+        {
+            var rowH = 0.029f * u;
+            Place(ui, ix, curY);
+            var clicked = ui.Selectable($"##{id}", on, iw, rowH);
+            var r = ui.LastItem;
+            var bg = on ? ButtonActive : r.Hovered || r.Focused ? new Color(54, 66, 94, 220) : PanelBg;
+            var edge = on ? Gold : GoldSoft;
+            ui.DrawRect(UiLayer.Window, r.MinX, r.MinY, r.MaxX, r.MaxY, bg, 0.004f * u, 0);
+            ui.DrawRect(UiLayer.Window, r.MinX, r.MinY, r.MaxX, r.MaxY, edge, 0.004f * u, on ? 1.3f : 0.9f);
+
+            var swR = 0.0055f * u;
+            var swCx = r.MinX + 0.013f * u;
+            var swCy = (r.MinY + r.MaxY) * 0.5f;
+            ui.DrawRect(UiLayer.Window, swCx - swR, swCy - swR, swCx + swR, swCy + swR, on ? swatch : new Color(swatch.R, swatch.G, swatch.B, 90), swR, 0);
+
+            var lsz = 0.015f * u;
+            var (_, lh) = ui.MeasureText(label, lsz);
+            ui.DrawText(UiLayer.Window, swCx + swR + 0.008f * u, r.MinY + (rowH - lh) / 2f, label, on ? White : Soft, lsz);
+
+            var statusText = count >= 0 ? $"{count}" : (on ? "ON" : "OFF");
+            var (sw, sh) = ui.MeasureText(statusText, 0.0135f * u);
+            ui.DrawText(UiLayer.Window, r.MaxX - sw - 0.010f * u, r.MinY + (rowH - sh) / 2f, statusText, on ? Gold : Soft, 0.0135f * u);
+            ui.Tooltip(tip);
+            curY += rowH + 0.005f * u;
+            return clicked;
+        }
+
+        if (DrawLayerToggle("lyr_trees", "Trees", treeCount, s.ShowTrees, new Color(76, 178, 88, 255),
+            "Standing wild trees and planted saplings (trunk bases only)."))
+        {
+            s.ShowTrees = !s.ShowTrees;
+            SaveConfigLater();
+        }
+        if (DrawLayerToggle("lyr_landmarks", "Landmarks", landmarkCount, s.ShowLandmarks, Gold,
+            "Flame Altar, workstations, storage chests, beds, and animal feeders."))
+        {
+            s.ShowLandmarks = !s.ShowLandmarks;
+            SaveConfigLater();
+        }
+        if (DrawLayerToggle("lyr_crops", "Crops", cropCount, s.ShowCrops, new Color(186, 228, 92, 255),
+            "Player-planted crops and garden beds."))
+        {
+            s.ShowCrops = !s.ShowCrops;
+            SaveConfigLater();
+        }
+        if (DrawLayerToggle("lyr_obstacles", "Rocks & Ruins", obstacleCount, s.ShowObstacles, new Color(162, 170, 186, 255),
+            "Giant mushrooms, ruined trees, boulders, and crystals."))
+        {
+            s.ShowObstacles = !s.ShowObstacles;
+            SaveConfigLater();
+        }
+        if (DrawLayerToggle("lyr_hazards", "Hazards", -1, s.ShowHazards, new Color(246, 96, 42, 255),
+            "Highlight Lava and Shroud Lava hazard zones on any Info View."))
+        {
+            s.ShowHazards = !s.ShowHazards;
+            SaveConfigLater();
+            RequestBaseMapRerender();
+        }
+
+        // Compact Landmarks color key at bottom of drawer when Landmarks are on.
+        if (s.ShowLandmarks && bottom - curY > 0.068f * u)
+        {
+            curY += 0.004f * u;
+            ui.DrawText(UiLayer.Window, ix, curY, "LANDMARK KEY", Soft, 0.012f * u);
+            curY += 0.016f * u;
+            void KeyPair(float kx, float ky, Color col, string name)
+            {
+                ui.DrawRect(UiLayer.Window, kx, ky + 3f, kx + 7f, ky + 10f, col, 2f, 0);
+                ui.DrawText(UiLayer.Window, kx + 11f, ky, name, Soft, 0.0125f * u);
+            }
+            KeyPair(ix, curY, Gold, "Flame Altar");
+            KeyPair(ix + halfW, curY, new Color(68, 212, 224, 255), "Workstation");
+            curY += 0.017f * u;
+            KeyPair(ix, curY, new Color(238, 168, 68, 255), "Storage Chest");
+            KeyPair(ix + halfW, curY, new Color(196, 152, 238, 255), "Bed / Feeder");
+        }
+    }
+
+    private static void DrawInfoViewLegend(UiDraw ui, float x, float y, float w, float h, float u, MapInfoView view, DecodedMap? map)
+    {
+        var sz = 0.0125f * u;
+        if (view == MapInfoView.Slope)
+        {
+            var third = w / 3f;
+            void Swatch(float sx, Color c, string lbl)
+            {
+                ui.DrawRect(UiLayer.Window, sx, y + 3f, sx + 9f, y + 12f, c, 2f, 0);
+                ui.DrawText(UiLayer.Window, sx + 12f, y + 1f, lbl, White, sz);
+            }
+            Swatch(x, new Color(74, 178, 96, 255), "Flat");
+            Swatch(x + third, new Color(224, 178, 68, 255), "Ramp");
+            Swatch(x + 2 * third, new Color(216, 76, 68, 255), "Steep");
+            ui.DrawText(UiLayer.Window, x, y + h * 0.54f, "<10% buildable · >25% cliff", Soft, 0.0118f * u);
+        }
+        else if (view == MapInfoView.Elevation)
+        {
+            const int steps = 16;
+            var sw = w / steps;
+            var barH = Math.Max(8f, h * 0.34f);
+            for (var i = 0; i < steps; i++)
+            {
+                var t = i / (float)(steps - 1);
+                Color c = t < 0.33f ? new Color(60, 126, 134, 255)
+                    : t < 0.66f ? new Color(142, 186, 98, 255)
+                    : t < 0.88f ? new Color(212, 146, 86, 255)
+                    : new Color(236, 228, 218, 255);
+                ui.DrawRect(UiLayer.Window, x + i * sw, y + 2f, x + (i + 1) * sw + 0.5f, y + 2f + barH, c, 0, 0);
+            }
+            var loLbl = map is not null ? $"{map.MinElevMetres:0} m" : "Low";
+            var hiLbl = map is not null ? $"{map.MaxElevMetres:0} m" : "High";
+            ui.DrawText(UiLayer.Window, x, y + barH + 5f, loLbl, Soft, 0.012f * u);
+            var hw = ui.MeasureText(hiLbl, 0.012f * u).Width;
+            ui.DrawText(UiLayer.Window, x + w - hw, y + barH + 5f, hiLbl, White, 0.012f * u);
+        }
+        else if (view == MapInfoView.Resources)
+        {
+            var half = w / 2f;
+            void Swatch(float sx, float sy, Color c, string lbl)
+            {
+                ui.DrawRect(UiLayer.Window, sx, sy + 2f, sx + 8f, sy + 10f, c, 2f, 0);
+                ui.DrawText(UiLayer.Window, sx + 11f, sy, lbl, White, 0.012f * u);
+            }
+            Swatch(x, y, new Color(248, 184, 54, 255), "Ores / Clay");
+            Swatch(x + half, y, new Color(118, 214, 88, 255), "Fertile Soil");
+            Swatch(x, y + h * 0.52f, new Color(68, 232, 244, 255), "Luminous");
+            Swatch(x + half, y + h * 0.52f, new Color(246, 96, 42, 255), "Lava");
+        }
+        else
+        {
+            ui.DrawText(UiLayer.Window, x, y + 1f, "Biome shaded relief + contours", White, 0.0122f * u, w);
+            ui.DrawText(UiLayer.Window, x, y + h * 0.54f, "Gold border = Flame Altar zone", Soft, 0.0118f * u, w);
+        }
     }
 
     private RoadPoint? TryGetSquareOrigin(PlannerClientConfig s)
@@ -2149,51 +2402,126 @@ internal sealed partial class PlannerMode
         }
     }
 
-    private static void DrawTreeMarkersOverlay(UiDraw ui, DecodedMap map,
+    private static bool IsMarkerVisible(PlannerClientConfig s, MapMarkerKind kind) => kind switch
+    {
+        MapMarkerKind.Tree or MapMarkerKind.Sapling => s.ShowTrees,
+        MapMarkerKind.Altar or MapMarkerKind.Station or MapMarkerKind.Storage or MapMarkerKind.Bed => s.ShowLandmarks,
+        MapMarkerKind.Crop => s.ShowCrops,
+        MapMarkerKind.Obstacle => s.ShowObstacles,
+        _ => false,
+    };
+
+    private static Color MarkerAccentColor(MapMarkerKind kind) => kind switch
+    {
+        MapMarkerKind.Tree => new Color(76, 178, 88, 255),
+        MapMarkerKind.Sapling => new Color(148, 222, 114, 255),
+        MapMarkerKind.Altar => Gold,
+        MapMarkerKind.Station => new Color(68, 212, 224, 255),
+        MapMarkerKind.Storage => new Color(238, 168, 68, 255),
+        MapMarkerKind.Bed => new Color(196, 152, 238, 255),
+        MapMarkerKind.Crop => new Color(186, 228, 92, 255),
+        MapMarkerKind.Obstacle => new Color(162, 170, 186, 255),
+        _ => White,
+    };
+
+    private static void DrawMapMarkersOverlay(UiDraw ui, PlannerClientConfig s, DecodedMap map,
         float drawX, float drawY, float drawW, float drawH, float u0, float v0, float u1, float v1, float zoom)
     {
-        var trees = map.Snapshot.Trees;
+        var markers = map.Snapshot.Markers;
         var baseR = Math.Clamp(2.6f + zoom * 0.42f, 2.8f, 6.0f);
-        var outline = new Color(10, 18, 12, 225);
-        var treeRing = new Color(76, 178, 88, 240);
-        var saplingRing = new Color(148, 222, 114, 235);
+        var outline = new Color(10, 16, 14, 230);
         var trunkCore = new Color(156, 108, 66, 255);
 
-        for (var i = 0; i < trees.Count; i++)
+        // Draw natural markers first, then base landmarks on top so Flame Altars & stations always stand out cleanly.
+        for (var pass = 0; pass < 2; pass++)
         {
-            var t = trees[i];
-            if (!WorldCellToScreen(map, t.CellX, t.CellZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1, out var tx, out var ty))
-                continue;
+            for (var i = 0; i < markers.Count; i++)
+            {
+                var m = markers[i];
+                if (!IsMarkerVisible(s, m.Kind)) continue;
+                var isLandmark = m.IsLandmark;
+                if ((pass == 0 && isLandmark) || (pass == 1 && !isLandmark)) continue;
 
-            var r = t.IsSapling ? Math.Max(2.2f, baseR * 0.72f) : baseR;
-            var core = Math.Max(1.1f, r * 0.42f);
-            ui.DrawRect(UiLayer.Window, tx - r - 1f, ty - r - 1f, tx + r + 1f, ty + r + 1f, outline, r + 1f, 0);
-            ui.DrawRect(UiLayer.Window, tx - r, ty - r, tx + r, ty + r, t.IsSapling ? saplingRing : treeRing, r, 0);
-            ui.DrawRect(UiLayer.Window, tx - core, ty - core, tx + core, ty + core, trunkCore, core, 0);
+                if (!WorldCellToScreen(map, m.CellX, m.CellZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1, out var mx, out var my))
+                    continue;
+
+                var accent = MarkerAccentColor(m.Kind);
+                switch (m.Kind)
+                {
+                    case MapMarkerKind.Tree:
+                    case MapMarkerKind.Sapling:
+                    {
+                        var r = m.Kind == MapMarkerKind.Sapling ? Math.Max(2.2f, baseR * 0.72f) : baseR;
+                        var core = Math.Max(1.1f, r * 0.42f);
+                        ui.DrawRect(UiLayer.Window, mx - r - 1f, my - r - 1f, mx + r + 1f, my + r + 1f, outline, r + 1f, 0);
+                        ui.DrawRect(UiLayer.Window, mx - r, my - r, mx + r, my + r, accent, r, 0);
+                        ui.DrawRect(UiLayer.Window, mx - core, my - core, mx + core, my + core, trunkCore, core, 0);
+                        break;
+                    }
+                    case MapMarkerKind.Altar:
+                    {
+                        var r = Math.Clamp(baseR * 1.35f, 4.5f, 8.2f);
+                        ui.DrawRect(UiLayer.Window, mx - r - 1.5f, my - r - 1.5f, mx + r + 1.5f, my + r + 1.5f, outline, 2f, 0);
+                        ui.DrawRect(UiLayer.Window, mx - r, my - r, mx + r, my + r, Gold, 2f, 0);
+                        ui.DrawRect(UiLayer.Window, mx - r * 0.45f, my - r * 0.45f, mx + r * 0.45f, my + r * 0.45f, new Color(255, 118, 42, 255), 1f, 0);
+                        break;
+                    }
+                    case MapMarkerKind.Station:
+                    case MapMarkerKind.Storage:
+                    {
+                        var r = Math.Clamp(baseR * 0.95f, 3.2f, 6.2f);
+                        ui.DrawRect(UiLayer.Window, mx - r - 1f, my - r - 1f, mx + r + 1f, my + r + 1f, outline, 1.5f, 0);
+                        ui.DrawRect(UiLayer.Window, mx - r, my - r, mx + r, my + r, accent, 1.5f, 0);
+                        ui.DrawRect(UiLayer.Window, mx - 1.4f, my - 1.4f, mx + 1.4f, my + 1.4f, White, 0, 0);
+                        break;
+                    }
+                    case MapMarkerKind.Bed:
+                    {
+                        var r = Math.Clamp(baseR * 0.88f, 3.0f, 5.8f);
+                        ui.DrawRect(UiLayer.Window, mx - r - 1f, my - r - 1f, mx + r + 1f, my + r + 1f, outline, r + 1f, 0);
+                        ui.DrawRect(UiLayer.Window, mx - r, my - r, mx + r, my + r, accent, r, 0);
+                        break;
+                    }
+                    case MapMarkerKind.Crop:
+                    {
+                        var r = Math.Clamp(baseR * 0.62f, 2.0f, 4.2f);
+                        ui.DrawRect(UiLayer.Window, mx - r - 0.8f, my - r - 0.8f, mx + r + 0.8f, my + r + 0.8f, outline, r + 0.8f, 0);
+                        ui.DrawRect(UiLayer.Window, mx - r, my - r, mx + r, my + r, accent, r, 0);
+                        break;
+                    }
+                    case MapMarkerKind.Obstacle:
+                    {
+                        var r = Math.Clamp(baseR * 0.78f, 2.6f, 5.2f);
+                        ui.DrawRect(UiLayer.Window, mx - r - 1f, my - r - 1f, mx + r + 1f, my + r + 1f, outline, 1f, 0);
+                        ui.DrawRect(UiLayer.Window, mx - r, my - r, mx + r, my + r, accent, 1f, 0);
+                        break;
+                    }
+                }
+            }
         }
     }
 
-    private void DrawTelemetryBar(UiDraw ui, float x, float y, float w, float h, float u, DecodedMap? map, (int X, int Z)? cell, bool showTrees)
+    private void DrawTelemetryBar(UiDraw ui, PlannerClientConfig s, float x, float y, float w, float h, float u, DecodedMap? map, (int X, int Z)? cell)
     {
         ui.DrawRect(UiLayer.Window, x, y, x + w, y + h, CardBg, 0.004f * u, 0);
         ui.DrawRect(UiLayer.Window, x, y, x + w, y + h, new Color(226, 196, 116, 48), 0.004f * u, 1f);
 
-        var padX = 0.010f * u;
-        var valSz = 0.016f * u;
-        var lblSz = 0.0125f * u;
+        var padX = 0.009f * u;
+        var valSz = 0.0155f * u;
+        var lblSz = 0.012f * u;
         var sepCol = new Color(255, 255, 255, 26);
 
-        // Fixed column layout so every piece of telemetry stays anchored and never jumps horizontally.
+        // Fixed 5-column layout so every piece of telemetry stays anchored and never jumps horizontally.
         var col1X = x;
         var col1W = w * 0.21f; // Pos (x, z)
         var col2X = col1X + col1W;
         var col2W = w * 0.14f; // Elev
         var col3X = col2X + col2W;
-        var col3W = w * 0.34f; // Surface & Material Name
+        var col3W = w * 0.32f; // Surface & Material Name
         var col4X = col3X + col3W;
-        var col4W = w * 0.20f; // Tree / Object under cursor
+        var col4W = w * 0.21f; // Nearby marker (tree, altar, station, chest, crop, obstacle)
         var col5X = col4X + col4W;
-        var col5W = x + w - col5X; // Base tree count
+        var col5W = x + w - col5X; // Active Info View badge
 
         void DrawDivider(float dx) => ui.DrawRect(UiLayer.Window, dx, y + 5f, dx + 1f, y + h - 5f, sepCol, 0, 0);
 
@@ -2202,7 +2530,7 @@ internal sealed partial class PlannerMode
             var lx = cx + padX;
             var (lw, lh) = ui.MeasureText(label, lblSz);
             ui.DrawText(UiLayer.Window, lx, y + (h - lh) / 2f + 0.5f, label, GoldSoft, lblSz);
-            var vx = lx + lw + 0.007f * u;
+            var vx = lx + lw + 0.006f * u;
             var maxValW = Math.Max(20f, cx + cw - padX - vx);
             var (_, vh) = ui.MeasureText(value, valSz);
             ui.DrawText(UiLayer.Window, vx, y + (h - vh) / 2f, value, valueColor, valSz, maxValW);
@@ -2228,21 +2556,25 @@ internal sealed partial class PlannerMode
                 : flags.HasFlag(TopoFlags.Building) ? WarnAmber
                 : White;
 
-            string? nearTree = null;
-            if (showTrees && map.Snapshot.Trees.Count > 0)
+            MapMarker? nearMarker = null;
+            if (map.Snapshot.Markers.Count > 0)
             {
-                var bestDistSq = 5; // within ~2 cells (1 m) of trunk base
-                var trees = map.Snapshot.Trees;
-                for (var i = 0; i < trees.Count; i++)
+                var bestScore = int.MaxValue;
+                var markers = map.Snapshot.Markers;
+                for (var i = 0; i < markers.Count; i++)
                 {
-                    var t = trees[i];
-                    var dx = t.CellX - worldCellX;
-                    var dz = t.CellZ - worldCellZ;
+                    var m = markers[i];
+                    if (!IsMarkerVisible(s, m.Kind)) continue;
+                    var dx = m.CellX - worldCellX;
+                    var dz = m.CellZ - worldCellZ;
                     var dSq = dx * dx + dz * dz;
-                    if (dSq < bestDistSq)
+                    if (dSq > 5) continue; // within ~1 m
+                    // Slightly prioritize base landmarks over trees if standing right beside each other.
+                    var score = dSq * 10 + (m.Kind == MapMarkerKind.Altar ? 0 : m.IsLandmark ? 2 : 5);
+                    if (score < bestScore)
                     {
-                        bestDistSq = dSq;
-                        nearTree = t.Name;
+                        bestScore = score;
+                        nearMarker = m;
                     }
                 }
             }
@@ -2250,24 +2582,41 @@ internal sealed partial class PlannerMode
             DrawCell(col1X, col1W, "POS", $"{worldX:0.#}, {worldZ:0.#} m", White);
             DrawCell(col2X, col2W, "ELEV", $"{elev:0.0} m", White);
             DrawCell(col3X, col3W, kind.ToUpperInvariant(), matName, surfColor);
-            DrawCell(col4X, col4W, "TREE", nearTree ?? "—", nearTree is not null ? CreativeGreen : Soft);
+            if (nearMarker is { } nm)
+            {
+                var nearLabel = nm.Kind switch
+                {
+                    MapMarkerKind.Altar => "ALTAR",
+                    MapMarkerKind.Station or MapMarkerKind.Storage or MapMarkerKind.Bed => "BASE",
+                    MapMarkerKind.Crop => "CROP",
+                    MapMarkerKind.Obstacle => "PROP",
+                    _ => "TREE",
+                };
+                DrawCell(col4X, col4W, nearLabel, nm.Name, MarkerAccentColor(nm.Kind));
+            }
+            else
+            {
+                DrawCell(col4X, col4W, "OBJECT", "—", Soft);
+            }
         }
         else
         {
             DrawCell(col1X, col1W, "POS", "—", Soft);
             DrawCell(col2X, col2W, "ELEV", "—", Soft);
             DrawCell(col3X, col3W, "SURFACE", "Hover map to inspect", Soft);
-            DrawCell(col4X, col4W, "TREE", "—", Soft);
+            DrawCell(col4X, col4W, "OBJECT", "—", Soft);
         }
 
-        if (map is not null)
+        var viewName = (MapInfoView)Math.Clamp(s.MapInfoView, 0, 3) switch
         {
-            var count = map.Snapshot.Trees.Count;
-            var tCount = showTrees ? $"{count} tree{(count == 1 ? "" : "s")}" : "Trees hidden";
-            var (tw, th) = ui.MeasureText(tCount, 0.0145f * u);
-            ui.DrawText(UiLayer.Window, col5X + Math.Max(padX, col5W - tw - padX), y + (h - th) / 2f,
-                tCount, showTrees && count > 0 ? CreativeGreen : Soft, 0.0145f * u, col5W - 2 * padX);
-        }
+            MapInfoView.Slope => "Slope View",
+            MapInfoView.Elevation => "Elevation",
+            MapInfoView.Resources => "Resources",
+            _ => "Topo View",
+        };
+        var (vw, vh2) = ui.MeasureText(viewName, 0.014f * u);
+        ui.DrawText(UiLayer.Window, col5X + Math.Max(padX, col5W - vw - padX), y + (h - vh2) / 2f,
+            viewName, s.MapInfoView == 0 ? Soft : Gold, 0.014f * u, col5W - 2 * padX);
     }
 
     private void DrawFooter(UiDraw ui, float left, float right, float y, float u, bool gamepad)
@@ -2346,6 +2695,7 @@ internal sealed partial class PlannerMode
                 (null, "SHIFT", "Cardinal"),
                 (null, "WASD", "Pan"),
                 (null, "E", "Details"),
+                (null, "O", "Map Opts"),
                 (null, "V", _tool == PlannerTool.Plots ? "Shape" : "Curve"),
                 (null, "G", "Grid"),
                 (null, "Z", "Undo Pt"),

@@ -320,9 +320,15 @@ internal sealed partial class PlannerMode(
             ResetViewToMap(decoded);
         }
 
-        var showContours = config.Value.ShowContours;
-        _renderedContours = showContours;
-        _basePixels = TopoRenderer.RenderBasePixels(decoded, showContours);
+        var cfg = config.Value;
+        _renderedContours = cfg.ShowContours;
+        var resLookup = BuildResourceClassLookup();
+        _basePixels = TopoRenderer.RenderBasePixels(
+            decoded,
+            cfg.ShowContours,
+            (MapInfoView)Math.Clamp(cfg.MapInfoView, 0, 3),
+            cfg.ShowHazards,
+            m => resLookup[m]);
         var overlayCols = sameBase && !_clearPlanOnNextFrame ? CurrentOverlayColumns() : null;
         _pendingPng = TopoRenderer.EncodeWithOverlay(decoded, _basePixels, overlayCols, log, logTiming: true);
         if (sameBase && !_clearPlanOnNextFrame && HasAnyActivePlan())
@@ -436,13 +442,60 @@ internal sealed partial class PlannerMode(
         Client.Post(() => requestMap(new MapRequest(seq)));
     }
 
-    private void RequestContourRerender()
+    private void RequestBaseMapRerender()
     {
         if (_map is not { } map) return;
-        var showContours = config.Value.ShowContours;
-        _renderedContours = showContours;
-        _basePixels = TopoRenderer.RenderBasePixels(map, showContours);
+        var cfg = config.Value;
+        _renderedContours = cfg.ShowContours;
+        var resLookup = BuildResourceClassLookup();
+        _basePixels = TopoRenderer.RenderBasePixels(
+            map,
+            cfg.ShowContours,
+            (MapInfoView)Math.Clamp(cfg.MapInfoView, 0, 3),
+            cfg.ShowHazards,
+            m => resLookup[m]);
         RecomputeFootprintAndComposite(map, logTiming: true);
+    }
+
+    private SurfaceResourceKind[] BuildResourceClassLookup()
+    {
+        var table = new SurfaceResourceKind[256];
+        for (var i = 1; i < 128; i++)
+        {
+            var mat = (byte)i;
+            var baseKind = TopoRenderer.DefaultClassifyResource(mat);
+            if (baseKind != SurfaceResourceKind.None)
+            {
+                table[i] = baseKind;
+                continue;
+            }
+            var name = ResolveMaterialName(mat);
+            if (name.Contains("Lava", StringComparison.OrdinalIgnoreCase))
+                table[i] = SurfaceResourceKind.HazardLava;
+            else if (name.Contains("Luminous", StringComparison.OrdinalIgnoreCase) || name.Contains("Mycelium", StringComparison.OrdinalIgnoreCase))
+                table[i] = SurfaceResourceKind.Luminous;
+            else if (name.Contains("Farm Soil", StringComparison.OrdinalIgnoreCase) || name.Contains("Flower Soil", StringComparison.OrdinalIgnoreCase) || name.Contains("Fertile", StringComparison.OrdinalIgnoreCase))
+                table[i] = SurfaceResourceKind.FertileSoil;
+            else if (name.Contains("Ore", StringComparison.OrdinalIgnoreCase) ||
+                     name.Contains("Clay", StringComparison.OrdinalIgnoreCase) ||
+                     name.Contains("Salt", StringComparison.OrdinalIgnoreCase) ||
+                     name.Contains("Amber", StringComparison.OrdinalIgnoreCase) ||
+                     name.Contains("Fossil", StringComparison.OrdinalIgnoreCase) ||
+                     name.Contains("Flint", StringComparison.OrdinalIgnoreCase) ||
+                     name.Contains("Coal", StringComparison.OrdinalIgnoreCase) ||
+                     name.Contains("Sulfur", StringComparison.OrdinalIgnoreCase) ||
+                     name.Contains("Sulphur", StringComparison.OrdinalIgnoreCase) ||
+                     name.Contains("Lapis", StringComparison.OrdinalIgnoreCase) ||
+                     name.Contains("Amethyst", StringComparison.OrdinalIgnoreCase) ||
+                     name.Contains("Obsidian", StringComparison.OrdinalIgnoreCase) ||
+                     name.Contains("Silver", StringComparison.OrdinalIgnoreCase) ||
+                     name.Contains("Gold", StringComparison.OrdinalIgnoreCase) ||
+                     name.Contains("Copper", StringComparison.OrdinalIgnoreCase) ||
+                     name.Contains("Tin", StringComparison.OrdinalIgnoreCase) ||
+                     name.Contains("Iron", StringComparison.OrdinalIgnoreCase))
+                table[i] = SurfaceResourceKind.OreOrMineral;
+        }
+        return table;
     }
 
     // ---- Road plan mutations & build/undo dispatch (render thread) ----

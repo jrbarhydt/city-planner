@@ -77,11 +77,24 @@ public sealed record MapRequest(uint Seq) : INetMessage<MapRequest>
     public static MapRequest Decode(ref NetReader r) => new(r.UInt32());
 }
 
-/// <summary>One standing tree or sapling trunk located inside the scanned base.</summary>
-public readonly record struct MapTree(int CellX, int CellZ, byte Flags, string Name)
+/// <summary>Category of a point-of-interest marker located inside the scanned base.</summary>
+public enum MapMarkerKind : byte
 {
-    public bool IsSapling => (Flags & 1) != 0;
-    public bool IsPlanted => (Flags & 2) != 0;
+    Tree = 0,
+    Sapling = 1,
+    Altar = 2,
+    Station = 3,
+    Storage = 4,
+    Bed = 5,
+    Crop = 6,
+    Obstacle = 7,
+}
+
+/// <summary>One surface marker (tree trunk, Flame Altar, workstation, chest, bed, crop, or boulder/ruin) inside the base.</summary>
+public readonly record struct MapMarker(int CellX, int CellZ, MapMarkerKind Kind, string Name)
+{
+    public bool IsTree => Kind is MapMarkerKind.Tree or MapMarkerKind.Sapling;
+    public bool IsLandmark => Kind is MapMarkerKind.Altar or MapMarkerKind.Station or MapMarkerKind.Storage or MapMarkerKind.Bed;
 }
 
 /// <summary>
@@ -107,10 +120,10 @@ public sealed record MapSnapshot(
     int PlayerCellY,
     int PlayerCellZ,
     byte[] CompressedColumns,
-    List<MapTree> Trees) : INetMessage<MapSnapshot>
+    List<MapMarker> Markers) : INetMessage<MapSnapshot>
 {
     private const int MaxPayloadBytes = 400 * 1024;
-    private const int MaxTrees = 1024;
+    private const int MaxMarkers = 2048;
 
     public void Encode(NetWriter w)
     {
@@ -132,12 +145,12 @@ public sealed record MapSnapshot(
          .Int32(PlayerCellZ)
          .Bytes(CompressedColumns);
 
-        var count = Math.Min(Trees.Count, MaxTrees);
+        var count = Math.Min(Markers.Count, MaxMarkers);
         w.UInt16((ushort)count);
         for (var i = 0; i < count; i++)
         {
-            var t = Trees[i];
-            w.Int32(t.CellX).Int32(t.CellZ).Byte(t.Flags).String(t.Name);
+            var m = Markers[i];
+            w.Int32(m.CellX).Int32(m.CellZ).Byte((byte)m.Kind).String(m.Name);
         }
     }
 
@@ -161,12 +174,18 @@ public sealed record MapSnapshot(
         var pz = r.Int32();
         var cols = r.Bytes(MaxPayloadBytes);
 
-        var treeCount = Math.Min((int)r.UInt16(), MaxTrees);
-        var trees = new List<MapTree>(treeCount);
-        for (var i = 0; i < treeCount; i++)
-            trees.Add(new MapTree(r.Int32(), r.Int32(), r.Byte(), r.String(64)));
+        var markerCount = Math.Min((int)r.UInt16(), MaxMarkers);
+        var markers = new List<MapMarker>(markerCount);
+        for (var i = 0; i < markerCount; i++)
+        {
+            var cx = r.Int32();
+            var cz = r.Int32();
+            var kind = (MapMarkerKind)Math.Clamp((int)r.Byte(), 0, (int)MapMarkerKind.Obstacle);
+            var name = r.String(64);
+            markers.Add(new MapMarker(cx, cz, kind, name));
+        }
 
-        return new MapSnapshot(seq, ok, msg, baseName, ox, oy, oz, w, d, bMinX, bMaxX, bMinZ, bMaxZ, px, py, pz, cols, trees);
+        return new MapSnapshot(seq, ok, msg, baseName, ox, oy, oz, w, d, bMinX, bMaxX, bMinZ, bMaxZ, px, py, pz, cols, markers);
     }
 }
 

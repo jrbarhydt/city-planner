@@ -78,10 +78,30 @@ internal sealed class DecodedMap
     }
 }
 
+/// <summary>Cities: Skylines style color lenses for the top-down map.</summary>
+internal enum MapInfoView : byte
+{
+    Topographic = 0,
+    Slope = 1,
+    Elevation = 2,
+    Resources = 3,
+}
+
+/// <summary>Resource/hazard classification used by the Resources Info View and Hazard highlight.</summary>
+internal enum SurfaceResourceKind : byte
+{
+    None = 0,
+    OreOrMineral = 1,
+    FertileSoil = 2,
+    Luminous = 3,
+    HazardLava = 4,
+    Bedrock = 5,
+}
+
 /// <summary>
 /// Renders a <see cref="DecodedMap"/> into a shaded-relief topographic PNG (North = +Z at top, East = +X at right):
-/// directional hillshade, optional 2 m / 10 m contour lines, terrain/road/water/building tints, altar border, and
-/// optional planned-road footprint overlay.
+/// directional hillshade, optional 2 m / 10 m contour lines, Cities: Skylines style Info Views (Topographic, Slope,
+/// Elevation, Resources), hazard highlights, altar border, and planned road/canal/plot footprint overlay.
 /// </summary>
 internal static class TopoRenderer
 {
@@ -89,8 +109,13 @@ internal static class TopoRenderer
     private const int MinorContourQ = 16;
     private const int MajorContourQ = 80;
 
-    /// <summary>Renders the base topographic RGBA buffer once per (map, contours) so road edits composite cheaply.</summary>
-    public static byte[] RenderBasePixels(DecodedMap map, bool showContours)
+    /// <summary>Renders the base RGBA buffer once per (map, contours, infoView, hazards) so plan edits composite cheaply.</summary>
+    public static byte[] RenderBasePixels(
+        DecodedMap map,
+        bool showContours,
+        MapInfoView infoView = MapInfoView.Topographic,
+        bool showHazards = true,
+        Func<byte, SurfaceResourceKind>? classifyResource = null)
     {
         var w = map.Width;
         var d = map.Depth;
@@ -130,7 +155,6 @@ internal static class TopoRenderer
 
                 var f = flags[idx];
                 var mat = mats[idx];
-                var (r, g, b) = BaseColor(mat, f);
 
                 var elevNorm = Math.Clamp((map.ElevMetresFromQ(hq) - map.MinElevMetres) / elevSpan, 0f, 1f);
                 var hypso = 0.88f + elevNorm * 0.24f;
@@ -149,9 +173,97 @@ internal static class TopoRenderer
                 var ndotl = Math.Clamp(nx * lx + ny * ly + nz * lz, 0f, 1f);
                 var shade = (0.58f + ndotl * 0.62f) * hypso;
 
-                r = ClampByte(r * shade);
-                g = ClampByte(g * shade);
-                b = ClampByte(b * shade);
+                var resKind = classifyResource is not null ? classifyResource(mat) : DefaultClassifyResource(mat);
+                byte r, g, b;
+
+                if (showHazards && resKind == SurfaceResourceKind.HazardLava)
+                {
+                    // Lava & Shroud Lava always pop clearly in crimson-orange when Hazards are enabled.
+                    var isShroudLava = mat == 16;
+                    r = isShroudLava ? (byte)228 : (byte)246;
+                    g = isShroudLava ? (byte)64 : (byte)96;
+                    b = isShroudLava ? (byte)164 : (byte)42;
+                }
+                else if (infoView == MapInfoView.Slope)
+                {
+                    if (f.HasFlag(TopoFlags.Water))
+                    {
+                        r = 56; g = 132; b = 196;
+                    }
+                    else if (f.HasFlag(TopoFlags.Building))
+                    {
+                        r = 212; g = 216; b = 224;
+                    }
+                    else
+                    {
+                        var slopePct = MathF.Sqrt(dzdx * dzdx + dzdz * dzdz) * 100f;
+                        var (sr, sg, sb) = SlopeColor(slopePct);
+                        var mildShade = 0.78f + ndotl * 0.34f;
+                        r = ClampByte(sr * mildShade);
+                        g = ClampByte(sg * mildShade);
+                        b = ClampByte(sb * mildShade);
+                    }
+                }
+                else if (infoView == MapInfoView.Elevation)
+                {
+                    if (f.HasFlag(TopoFlags.Water))
+                    {
+                        r = 46; g = 114; b = 178;
+                    }
+                    else
+                    {
+                        var (er, eg, eb) = ElevationRamp(elevNorm);
+                        var mildShade = 0.76f + ndotl * 0.36f;
+                        r = ClampByte(er * mildShade);
+                        g = ClampByte(eg * mildShade);
+                        b = ClampByte(eb * mildShade);
+                        if (f.HasFlag(TopoFlags.Building))
+                        {
+                            r = Blend(r, 240, 0.35f);
+                            g = Blend(g, 240, 0.35f);
+                            b = Blend(b, 244, 0.35f);
+                        }
+                    }
+                }
+                else if (infoView == MapInfoView.Resources)
+                {
+                    var mildShade = 0.72f + ndotl * 0.38f;
+                    if (resKind == SurfaceResourceKind.OreOrMineral)
+                    {
+                        r = 248; g = 184; b = 54;
+                    }
+                    else if (resKind == SurfaceResourceKind.Luminous)
+                    {
+                        r = 68; g = 232; b = 244;
+                    }
+                    else if (resKind == SurfaceResourceKind.FertileSoil)
+                    {
+                        r = ClampByte(118 * mildShade); g = ClampByte(214 * mildShade); b = ClampByte(88 * mildShade);
+                    }
+                    else if (resKind == SurfaceResourceKind.Bedrock)
+                    {
+                        r = 38; g = 40; b = 48;
+                    }
+                    else if (f.HasFlag(TopoFlags.Water))
+                    {
+                        r = 46; g = 96; b = 140;
+                    }
+                    else if (f.HasFlag(TopoFlags.Building))
+                    {
+                        r = ClampByte(118 * mildShade); g = ClampByte(124 * mildShade); b = ClampByte(138 * mildShade);
+                    }
+                    else
+                    {
+                        r = ClampByte(64 * mildShade); g = ClampByte(70 * mildShade); b = ClampByte(82 * mildShade);
+                    }
+                }
+                else
+                {
+                    var (br, bg, bb) = BaseColor(mat, f);
+                    r = ClampByte(br * shade);
+                    g = ClampByte(bg * shade);
+                    b = ClampByte(bb * shade);
+                }
 
                 if (f.HasFlag(TopoFlags.Building))
                 {
@@ -325,6 +437,55 @@ internal static class TopoRenderer
             32 or 93 => (84, 156, 172),
             _ => (116, 114, 94),
         };
+    }
+
+    public static SurfaceResourceKind DefaultClassifyResource(byte mat) => mat switch
+    {
+        16 or 34 => SurfaceResourceKind.HazardLava,
+        5 => SurfaceResourceKind.Bedrock,
+        32 or 93 => SurfaceResourceKind.Luminous,
+        39 or 41 or 45 or 70 or 75 or 77 or 79 or 80 or 88 or 103 or 105 or 110 or 111 => SurfaceResourceKind.FertileSoil,
+        90 => SurfaceResourceKind.OreOrMineral,
+        _ => SurfaceResourceKind.None,
+    };
+
+    private static (byte R, byte G, byte B) SlopeColor(float slopePct)
+    {
+        // 0..10% = flat buildable green; 10..26% = smooth ramp amber; 26%+ = steep cliff coral-red.
+        if (slopePct <= 10f)
+        {
+            var t = slopePct / 10f;
+            return (Blend(68, 128, t), Blend(176, 194, t), Blend(96, 84, t));
+        }
+        if (slopePct <= 26f)
+        {
+            var t = (slopePct - 10f) / 16f;
+            return (Blend(196, 232, t), Blend(196, 152, t), Blend(74, 62, t));
+        }
+        var steepT = Math.Clamp((slopePct - 26f) / 28f, 0f, 1f);
+        return (Blend(224, 188, steepT), Blend(92, 46, steepT), Blend(74, 52, steepT));
+    }
+
+    private static (byte R, byte G, byte B) ElevationRamp(float t)
+    {
+        t = Math.Clamp(t, 0f, 1f);
+        if (t < 0.25f)
+        {
+            var k = t / 0.25f;
+            return (Blend(48, 72, k), Blend(98, 154, k), Blend(146, 112, k));
+        }
+        if (t < 0.50f)
+        {
+            var k = (t - 0.25f) / 0.25f;
+            return (Blend(72, 164, k), Blend(154, 192, k), Blend(112, 92, k));
+        }
+        if (t < 0.75f)
+        {
+            var k = (t - 0.50f) / 0.25f;
+            return (Blend(164, 214, k), Blend(192, 140, k), Blend(92, 86, k));
+        }
+        var topK = (t - 0.75f) / 0.25f;
+        return (Blend(214, 238, topK), Blend(140, 232, topK), Blend(86, 224, topK));
     }
 
     private static byte ClampByte(float v) => (byte)Math.Clamp((int)MathF.Round(v), 0, 255);

@@ -198,16 +198,30 @@ internal sealed class BaseScanner(MaterialCatalog catalog, Scheduler scheduler, 
             }
         }
 
-        // Scan standing tree trunks inside the base via Build.Props (gives exact trunk base positions, no canopy clutter).
-        var trees = ScanTrees(new CellBox(minX, minY, minZ, width, sizeY, depth));
+        // Scan surface markers (tree trunks, Flame Altar, workstations, chests, beds, crops, rocks/obstacles) in one fast call.
+        var markers = ScanMarkers(new CellBox(minX, minY, minZ, width, sizeY, depth));
 
         workMs += slice.Elapsed.TotalMilliseconds;
         var compressed = Compress(raw);
         swTotal.Stop();
 
+        var treeCount = 0;
+        var landmarkCount = 0;
+        var cropCount = 0;
+        var obstacleCount = 0;
+        for (var i = 0; i < markers.Count; i++)
+        {
+            var k = markers[i].Kind;
+            if (k is MapMarkerKind.Tree or MapMarkerKind.Sapling) treeCount++;
+            else if (k is MapMarkerKind.Altar or MapMarkerKind.Station or MapMarkerKind.Storage or MapMarkerKind.Bed) landmarkCount++;
+            else if (k == MapMarkerKind.Crop) cropCount++;
+            else if (k == MapMarkerKind.Obstacle) obstacleCount++;
+        }
+
         log.Info($"player {player.Entity.Value}: scanned base '{baseName}' {width}x{depth} cells ({width * 0.5:0.#}x{depth * 0.5:0.#} m, Y {minY}..{maxY}) " +
                  $"in {workMs:0.0} ms work / {swTotal.Elapsed.TotalMilliseconds:0.0} ms wall over {ticks} ticks; " +
-                 $"solid {solidCols}, buildings {buildingCols}, roads {roadCols}, water {waterCols}, trees {trees.Count}, " +
+                 $"solid {solidCols}, buildings {buildingCols}, roads {roadCols}, water {waterCols}, " +
+                 $"markers {markers.Count} (trees {treeCount}, landmarks {landmarkCount}, crops {cropCount}, obstacles {obstacleCount}), " +
                  $"elev {(minH <= maxH ? $"{minY + minH}..{minY + maxH}" : "none")}, payload {compressed.Length / 1024.0:0.0} KiB");
 
         return new MapSnapshot(
@@ -216,91 +230,177 @@ internal sealed class BaseScanner(MaterialCatalog catalog, Scheduler scheduler, 
             bMinX, bMaxX, bMinZ, bMaxZ,
             playerCell.X, playerCell.Y, playerCell.Z,
             compressed,
-            trees);
+            markers);
     }
 
-    private List<MapTree> ScanTrees(CellBox scanBox)
+    private List<MapMarker> ScanMarkers(CellBox scanBox)
     {
-        var result = new List<MapTree>();
+        var result = new List<MapMarker>();
         try
         {
             var props = Build.Props(scanBox, PropFilter.All);
             for (var i = 0; i < props.Count; i++)
             {
                 var p = props[i];
-                if (!TryClassifyTree(p, out var isSapling, out var isPlanted, out var label))
+                if (!TryClassifyMarker(p, out var kind, out var label))
                     continue;
 
                 var cell = Build.CellOf(p.Position);
-                byte flags = (byte)((isSapling ? 1 : 0) | (isPlanted ? 2 : 0));
 
-                // Deduplicate growth-root + growth-stage pairs sitting at the exact same trunk base.
+                // Deduplicate overlapping root/stage entities of the same category sitting on the same spot.
                 var merged = false;
+                var mergeRadius = kind is MapMarkerKind.Tree or MapMarkerKind.Sapling or MapMarkerKind.Crop ? 1 : 0;
                 for (var j = 0; j < result.Count; j++)
                 {
                     var prev = result[j];
-                    if (Math.Abs(prev.CellX - cell.X) <= 1 && Math.Abs(prev.CellZ - cell.Z) <= 1)
+                    var sameGroup = prev.Kind == kind || (prev.IsTree && (kind is MapMarkerKind.Tree or MapMarkerKind.Sapling));
+                    if (!sameGroup) continue;
+                    if (Math.Abs(prev.CellX - cell.X) <= mergeRadius && Math.Abs(prev.CellZ - cell.Z) <= mergeRadius)
                     {
-                        if (prev.IsSapling && !isSapling)
-                            result[j] = new MapTree(cell.X, cell.Z, flags, label);
+                        if (prev.Kind == MapMarkerKind.Sapling && kind == MapMarkerKind.Tree)
+                            result[j] = new MapMarker(cell.X, cell.Z, kind, label);
                         merged = true;
                         break;
                     }
                 }
                 if (!merged)
-                    result.Add(new MapTree(cell.X, cell.Z, flags, label));
+                    result.Add(new MapMarker(cell.X, cell.Z, kind, label));
             }
         }
         catch (Exception e) when (e is KilnUnavailableException or BuildException)
         {
-            log.Info($"tree prop scan unavailable ({e.Message})");
+            log.Info($"prop marker scan unavailable ({e.Message})");
         }
         return result;
     }
 
-    private static bool TryClassifyTree(PlacedProp p, out bool isSapling, out bool isPlanted, out string label)
+    private static bool TryClassifyMarker(PlacedProp p, out MapMarkerKind kind, out string label)
     {
-        isSapling = false;
-        isPlanted = false;
-        label = "Tree";
+        kind = MapMarkerKind.Tree;
+        label = "";
 
         var name = p.TemplateName;
         if (string.IsNullOrEmpty(name)) return false;
 
-        // Exclude stumps, fallen logs/branches, foliage clutter, furniture, and architectural frames.
-        if (ContainsAny(name, "stump", "fallen", "branch", "woodpile", "bush", "shrub", "moss", "flower", "mushroom",
-                "berry", "plantfiber", "frame", "door", "bed", "chair", "table", "window", "fence", "roof", "wall",
-                "boardwalk", "crate", "basket", "totem", "bowl", "christmas", "skillpoint", "donotplace"))
-            return false;
+        // 1. Flame Altar (exact native flag).
+        if (p.Flags.HasFlag(PropFlags.Altar) || name.Contains("FlameAltar", StringComparison.OrdinalIgnoreCase))
+        {
+            kind = MapMarkerKind.Altar;
+            label = CleanPropName(p, "Flame Altar");
+            return true;
+        }
 
-        var isGrowth = name.Contains("Plant_Growth_", StringComparison.OrdinalIgnoreCase);
+        // 2. Player-placed Base Landmarks (workstations, storage chests, beds, animal feeders).
+        if (p.Flags.HasFlag(PropFlags.Placed))
+        {
+            if (ContainsAny(name, "Storage", "Chest") && !ContainsAny(name, "Scaffold", "Lid", "Smoke", "VFX"))
+            {
+                kind = MapMarkerKind.Storage;
+                label = CleanPropName(p, "Storage Chest");
+                return true;
+            }
+            if (ContainsAny(name, "Workbench", "Factory", "Craftingstation", "Alchemy_Station", "Smelter", "Charcoal",
+                    "Kiln", "Forge", "Loom", "Spindle", "TableSaw", "Table_Saw", "GrindMill", "Grinding", "Seedbed",
+                    "Tanning", "Oven", "Fireplace", "Beehive", "Watermill", "Windmill")
+                && !ContainsAny(name, "Invisible", "VFX", "Broken", "Bellows"))
+            {
+                kind = MapMarkerKind.Station;
+                label = CleanPropName(p, "Workstation");
+                return true;
+            }
+            if (ContainsAny(name, "_Bed_", "Bed_", "Feeder") && !ContainsAny(name, "Broken", "Table", "Seedbed", "Farmbed", "Farm_Bed"))
+            {
+                kind = MapMarkerKind.Bed;
+                label = CleanPropName(p, name.Contains("Feeder", StringComparison.OrdinalIgnoreCase) ? "Animal Feeder" : "Bed");
+                return true;
+            }
+        }
+
+        // 3. Growth plants (planted trees/saplings vs. planted crops/gardens).
+        if (name.Contains("Plant_Growth_", StringComparison.OrdinalIgnoreCase))
+        {
+            if (ContainsAny(name, "tree", "palm"))
+            {
+                var sap = ContainsAny(name, "seedling", "sapling");
+                kind = sap ? MapMarkerKind.Sapling : MapMarkerKind.Tree;
+                label = FormatTreeLabel(name, sap);
+                return true;
+            }
+            kind = MapMarkerKind.Crop;
+            label = FormatCropLabel(p, name);
+            return true;
+        }
+
+        // 4. Standing wild trees & palms.
         var isScatter = name.StartsWith("Scatter_Loot_", StringComparison.OrdinalIgnoreCase);
         var isEnv = name.StartsWith("Env_", StringComparison.OrdinalIgnoreCase);
+        if (isScatter || isEnv)
+        {
+            // Large surface obstacles (giant mushrooms, ruined trees, large boulders/pillars/crystals).
+            if (ContainsAny(name, "Mushrooms_0", "Mushroom_0", "Tree_Ruined", "Boulder", "Stalagmite", "IcePillar", "Crystal_0")
+                && !ContainsAny(name, "donotplace", "vfx"))
+            {
+                kind = MapMarkerKind.Obstacle;
+                label = FormatObstacleLabel(name);
+                return true;
+            }
 
-        if (isGrowth)
-        {
-            if (!ContainsAny(name, "tree", "palm")) return false;
-            isPlanted = true;
-        }
-        else if (isScatter)
-        {
-            if (!ContainsAny(name, "tree", "palm", "bananaplant", "birch", "conifer", "hornbeam", "cedar", "cypress", "oak", "pine", "willow"))
+            if (ContainsAny(name, "stump", "fallen", "branch", "woodpile", "bush", "shrub", "moss", "flower", "mushroom",
+                    "berry", "plantfiber", "frame", "door", "bed", "chair", "table", "window", "fence", "roof", "wall",
+                    "boardwalk", "crate", "basket", "totem", "bowl", "christmas", "skillpoint", "donotplace"))
                 return false;
-            isPlanted = name.Contains("PlayerPlanted", StringComparison.OrdinalIgnoreCase);
-        }
-        else if (isEnv)
-        {
-            if (!ContainsAny(name, "_tree_", "palm")) return false;
-        }
-        else
-        {
-            return false;
+
+            if (isScatter)
+            {
+                if (!ContainsAny(name, "tree", "palm", "bananaplant", "birch", "conifer", "hornbeam", "cedar", "cypress", "oak", "pine", "willow"))
+                    return false;
+            }
+            else if (!ContainsAny(name, "_tree_", "palm"))
+            {
+                return false;
+            }
+
+            var isSapling = ContainsAny(name, "seedling", "sapling");
+            kind = isSapling ? MapMarkerKind.Sapling : MapMarkerKind.Tree;
+            label = FormatTreeLabel(name, isSapling);
+            return true;
         }
 
-        isSapling = ContainsAny(name, "seedling", "sapling");
-        label = FormatTreeLabel(name, isSapling);
-        return true;
+        return false;
     }
+
+    private static string CleanPropName(PlacedProp p, string fallback)
+    {
+        if (p.ItemId != 0 && Items.DisplayName(new ItemId(p.ItemId)) is { Length: > 0 } itemName)
+            return itemName;
+        var disp = p.DisplayName;
+        if (!string.IsNullOrWhiteSpace(disp) && !disp.Contains('_'))
+            return disp;
+        return fallback;
+    }
+
+    private static string FormatCropLabel(PlacedProp p, string templateName)
+    {
+        if (p.ItemId != 0 && Items.DisplayName(new ItemId(p.ItemId)) is { Length: > 0 } itemName)
+            return itemName;
+        var idx = templateName.IndexOf("Plant_Growth_", StringComparison.OrdinalIgnoreCase);
+        if (idx >= 0)
+        {
+            var rest = templateName[(idx + "Plant_Growth_".Length)..];
+            var cut = rest.IndexOf('_');
+            if (cut > 0) rest = rest[..cut];
+            if (rest.Length > 0) return $"{rest} Crop";
+        }
+        return "Planted Crop";
+    }
+
+    private static string FormatObstacleLabel(string templateName) =>
+        templateName.Contains("Mushroom", StringComparison.OrdinalIgnoreCase) ? "Giant Mushroom" :
+        templateName.Contains("Ruined", StringComparison.OrdinalIgnoreCase) ? "Ruined Tree" :
+        templateName.Contains("Crystal", StringComparison.OrdinalIgnoreCase) ? "Crystal Formation" :
+        templateName.Contains("Ice", StringComparison.OrdinalIgnoreCase) ? "Ice Pillar" :
+        templateName.Contains("Stalagmite", StringComparison.OrdinalIgnoreCase) ? "Stalagmite" :
+        "Boulder";
 
     private static bool ContainsAny(string haystack, params string[] needles)
     {

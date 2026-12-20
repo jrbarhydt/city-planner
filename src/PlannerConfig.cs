@@ -14,8 +14,26 @@ public sealed class PlannerClientConfig
     [Comment("Draw elevation contour lines on the topographic map.")]
     public bool ShowContours { get; set; } = true;
 
+    [Comment("Keep the right-side Map Options drawer expanded on the Map tab.")]
+    public bool MapOptionsOpen { get; set; } = true;
+
+    [Comment("Active map Info View lens: 0 = Topographic, 1 = Slope / Buildability, 2 = Elevation Heatmap, 3 = Resources.")]
+    public int MapInfoView { get; set; }
+
     [Comment("Show standing tree trunk markers on the topographic map.")]
     public bool ShowTrees { get; set; } = true;
+
+    [Comment("Show base landmark markers (Flame Altar, workstations, storage chests, beds, feeders) on the map.")]
+    public bool ShowLandmarks { get; set; } = true;
+
+    [Comment("Show player-planted crops and garden markers on the map.")]
+    public bool ShowCrops { get; set; } = true;
+
+    [Comment("Show large rocks, giant mushrooms, ruined trees, and surface obstacles on the map.")]
+    public bool ShowObstacles { get; set; }
+
+    [Comment("Highlight lava and shroud lava hazard zones on the map.")]
+    public bool ShowHazards { get; set; } = true;
 
     [Comment("Default road width in metres (1 to 8).")]
     public int RoadWidthMetres { get; set; } = 3;
