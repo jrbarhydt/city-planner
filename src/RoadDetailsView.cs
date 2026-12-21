@@ -169,7 +169,7 @@ internal sealed partial class PlannerMode
         for (var i = 0; i < slices; i++)
         {
             var t = (i + 0.5f) / slices;
-            var (extraY, isPier, vaultDrop) = RoadGeometry.EvalBridgeLongitudinal(spec, t, sampleSpanCells);
+            var (extraY, isPier, _, vaultDrop) = RoadGeometry.EvalBridgeLongitudinal(spec, t, sampleSpanCells);
 
             var sx0 = spanX0 + i * sliceW;
             var sx1 = sx0 + sliceW + 0.6f;
@@ -237,46 +237,6 @@ internal sealed partial class PlannerMode
         if (DrawButton(ui, "br_vault", spec.VaultedUnderside ? "Arch Vault: ON" : "Arch Vault: OFF", col2X, curY, halfW, btnH, u, spec.VaultedUnderside))
             UpdateSpec(spec with { VaultedUnderside = !spec.VaultedUnderside });
         ui.Tooltip("Shapes curved stone arch vaults under each bridge span between piers and abutments.");
-        curY += btnH + gap;
-
-        // Row 3: Auto-Width & Ravine Auto-Bridge options right in Bridge Builder too!
-        if (DrawButton(ui, "br_det_autow", s.AutoBridgeMatchWidth ? "Auto-Width: ON" : "Auto-Width: OFF", ix, curY, halfW, btnH, u, s.AutoBridgeMatchWidth))
-        {
-            s.AutoBridgeMatchWidth = !s.AutoBridgeMatchWidth;
-            SaveConfigLater();
-        }
-        ui.Tooltip("Automatically adjusts auto-bridge deck width to match the crossing road while keeping bridge railings/arch.");
-
-        var ravW = halfW;
-        if (!s.AutoBridgeRavines)
-        {
-            if (DrawButton(ui, "br_det_rav", "Ravines: OFF", col2X, curY, ravW, btnH, u, false))
-            {
-                s.AutoBridgeRavines = true;
-                SaveConfigLater();
-            }
-            ui.Tooltip("Enable to also auto-bridge across deep dry ravines and terrain drops.");
-        }
-        else
-        {
-            var rValW = Math.Max(34f, ravW - 2 * stepW - 2 * gap);
-            if (DrawButton(ui, "br_det_rav_dec", "-", col2X, curY, stepW, btnH, u, false, enabled: s.AutoBridgeRavineDepthMetres > 1.5f))
-            {
-                s.AutoBridgeRavineDepthMetres = MathF.Max(1.5f, s.AutoBridgeRavineDepthMetres - 0.5f);
-                SaveConfigLater();
-            }
-            if (DrawButton(ui, "br_det_rav_on", $"Rav >={s.AutoBridgeRavineDepthMetres:0.#}m", col2X + stepW + gap, curY, rValW, btnH, u, true))
-            {
-                s.AutoBridgeRavines = false;
-                SaveConfigLater();
-            }
-            ui.Tooltip("Click to disable ravine auto-bridging. Use -/+ to set trigger drop height.");
-            if (DrawButton(ui, "br_det_rav_inc", "+", col2X + stepW + gap + rValW + gap, curY, stepW, btnH, u, false, enabled: s.AutoBridgeRavineDepthMetres < 12f))
-            {
-                s.AutoBridgeRavineDepthMetres = MathF.Min(12f, s.AutoBridgeRavineDepthMetres + 0.5f);
-                SaveConfigLater();
-            }
-        }
     }
 
     private void DrawBoxMaterialPicker(UiDraw ui, PlannerClientConfig s, RoadProfile profile, float x, float y, float w, float h, float u, bool creative, DetailsKind kind)
@@ -927,6 +887,7 @@ internal sealed partial class PlannerMode
                 if (s.HugTerrain)
                 {
                     s.HugTerrain = false;
+                    _styleEditedSinceSelect = true;
                     SaveConfigLater();
                     OnPlanEdited(immediatePreview: true);
                 }
@@ -936,6 +897,7 @@ internal sealed partial class PlannerMode
                 if (!s.HugTerrain)
                 {
                     s.HugTerrain = true;
+                    _styleEditedSinceSelect = true;
                     SaveConfigLater();
                     OnPlanEdited(immediatePreview: true);
                 }
@@ -1252,14 +1214,12 @@ internal sealed partial class PlannerMode
         }
         curY += inputH + 0.007f * u;
 
-        // Bottom "Back to Map" button (+ big green "Apply Style" button above it whenever the selected item's style changed!).
-        var backBtnH = 0.031f * u;
-        var backBtnY = y + h - pad - backBtnH;
+        // Optional bottom primary "Apply Style" button (ONLY shown when a matching selected item's style has changed).
         var applyName = "";
-        var showApply = SelectedMatchesKind(kind) && IsSelectedStyleChanged(s, out applyName);
+        var showApply = SelectedMatchesKind(kind) && CanApplyStyle(s, out applyName);
         var applyBtnH = showApply ? 0.031f * u : 0f;
-        var applyBtnY = backBtnY - (showApply ? applyBtnH + gap : 0f);
-        var listH = Math.Max(0.04f * u, applyBtnY - curY - 0.007f * u);
+        var applyBtnY = y + h - pad - applyBtnH;
+        var listH = Math.Max(0.04f * u, (showApply ? applyBtnY - 0.007f * u : y + h - pad) - curY);
 
         ui.DrawRect(UiLayer.Window, ix, curY, ix + iw, curY + listH, PanelBg, 0.004f * u, 0);
         Place(ui, ix + 4, curY + 4);
@@ -1323,19 +1283,13 @@ internal sealed partial class PlannerMode
 
         if (showApply)
         {
-            if (DrawApplyStyleButton(ui, "det_apply_style", $"Apply Style ({applyName})", ix, applyBtnY, iw, applyBtnH, u, enabled: !_building))
+            if (DrawPrimaryButton(ui, "det_apply_style", $"Apply Style ({applyName})", ix, applyBtnY, iw, applyBtnH, u, enabled: !_building))
             {
                 RestyleSelectedPlanItem(s);
                 CancelCutawayDrag();
                 _tab = PlannerTab.Map;
             }
             ui.Tooltip("Apply this style to the selected item on the map and return to the Map.");
-        }
-
-        if (DrawPrimaryButton(ui, "back_to_map", "Back to Map", ix, backBtnY, iw, backBtnH, u, enabled: true))
-        {
-            CancelCutawayDrag();
-            _tab = PlannerTab.Map;
         }
     }
 
@@ -1388,6 +1342,7 @@ internal sealed partial class PlannerMode
             else s.ActivePreset = presetName;
         }
         profile.SaveToConfig(s);
+        _styleEditedSinceSelect = true;
         SaveConfigLater();
         OnPlanEdited(immediatePreview: immediatePreview);
     }

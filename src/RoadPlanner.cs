@@ -1954,7 +1954,7 @@ internal sealed class RoadPlanner(
                     }
                 }
 
-                // Bridge longitudinal structure: vaulted underside arches + support piers & abutments dropping solidly into terrain/canal bed.
+                // Bridge longitudinal structure: vaulted underside arches + architectural pillars & dry-bank abutments.
                 if (profile.IsBridge && minSolidDeckY < int.MaxValue && !rCell.IntersectedByRoadway)
                 {
                     var pierMat = profile.EffectivePierMaterial();
@@ -1962,10 +1962,13 @@ internal sealed class RoadPlanner(
                     {
                         var pierIsBlock = pierMat >= 128;
                         var pierVox = Voxel.Of(pierMat, pierIsBlock ? (byte)0 : (byte)255);
+                        var overWater = waterHi > waterLo;
 
                         if (rCell.BridgeVaultDrop > 0)
                         {
                             var vLo = Math.Max(minY, minSolidDeckY - rCell.BridgeVaultDrop);
+                            // Keep underside arch vault cleanly above any canal waterline so it never dams the canal!
+                            if (overWater) vLo = Math.Max(vLo, waterHi);
                             for (var wy = minSolidDeckY - 1; wy >= vLo; wy--)
                             {
                                 if (wy > maxY) continue;
@@ -1975,7 +1978,24 @@ internal sealed class RoadPlanner(
                             }
                         }
 
-                        if (rCell.IsBridgePier)
+                        // Skip bank abutments over open canal water; for mid-span piers on wide bridges, place spaced
+                        // architectural pillar columns (left, right, and center if wide) rather than a solid wall across water.
+                        var allowPierHere = rCell.IsBridgePier;
+                        if (allowPierHere && rCell.IsBridgeAbutment && overWater)
+                            allowPierHere = false;
+                        else if (allowPierHere && !rCell.IsBridgeAbutment)
+                        {
+                            var halfOuter = profile.MaxOuterCells;
+                            if (halfOuter > 2.5f)
+                            {
+                                var absLat = MathF.Abs(rCell.SignedLateralCells);
+                                var isEdgeCol = absLat >= halfOuter - 2.0f;
+                                var isCenterCol = halfOuter >= 5.0f && absLat <= 0.9f;
+                                allowPierHere = isEdgeCol || isCenterCol;
+                            }
+                        }
+
+                        if (allowPierHere)
                         {
                             var pierBottom = Math.Max(minY, minSolidDeckY - 36); // up to 18 m tall piers into deep canals/ravines
                             var solidDepth = 0;
@@ -2117,12 +2137,28 @@ internal sealed class RoadPlanner(
                 }
             }
 
-            // 2. Apply underpass channel (e.g. canal beneath bridge), then primary road/canal/bridge layer.
+            // 2. Apply underpass channel (e.g. canal beneath bridge), snapshotting what it wrote so if the overpass
+            // bridge is later restyled or removed, its voxels revert to the canal's air/water instead of pre-canal grass!
             var primaryOwnerSlot = plotOwnerSlot;
+            Dictionary<int, byte>? underpassMatByY = null;
+            int underCarveLo = int.MaxValue, underCarveHi = int.MinValue;
             if (roadFp.Columns is not null && roadFp.Columns.TryGetValue((cx, cz), out var mCol))
             {
                 if (mCol.Underpass is { } under)
+                {
                     ApplyRoadLayer(under);
+                    if (buildPatches)
+                    {
+                        underpassMatByY = new Dictionary<int, byte>(colWrites.Count);
+                        foreach (var (uy, uEntry) in colWrites)
+                            underpassMatByY[uy] = uEntry.Voxel.Material;
+                        if (anyCarve)
+                        {
+                            underCarveLo = carveLo;
+                            underCarveHi = carveHi;
+                        }
+                    }
+                }
                 ApplyRoadLayer(mCol.Primary);
                 primaryOwnerSlot = mCol.Primary.ChainIndex;
             }
@@ -2159,6 +2195,16 @@ internal sealed class RoadPlanner(
 
                 var hasRevert = pendingReverts.Remove((cx, wy, cz), out var revPair);
                 var patchOld = hasRevert ? revPair.WorldOld : old;
+                // When a bridge overpass shares a blueprint with an underpass canal, record the canal's state (e.g. Air)
+                // as the bridge's pre-build OldMaterial so restyling/removing the bridge never resurrects pre-canal grass!
+                byte recordedOldMat = old.Material;
+                if (underpassMatByY is not null && ownerSlot == primaryOwnerSlot)
+                {
+                    if (underpassMatByY.TryGetValue(wy, out var uMat))
+                        recordedOldMat = uMat;
+                    else if (wy >= underCarveLo && wy <= underCarveHi)
+                        recordedOldMat = 0;
+                }
 
                 if (wy < wroteLo) wroteLo = wy;
                 if (wy > wroteHi) wroteHi = wy;
@@ -2168,7 +2214,7 @@ internal sealed class RoadPlanner(
                     if (!IsSolid(patchOld)) continue;
                     cellsToCarve++;
                     patches?.Add(new CellPos(cx, wy, cz), Voxel.Air, patchOld);
-                    RecordOwnerVoxel(ownerSlot, cx, wy, cz, old.Material, 0, placedWater: false);
+                    RecordOwnerVoxel(ownerSlot, cx, wy, cz, recordedOldMat, 0, placedWater: false);
                     continue;
                 }
 
@@ -2177,13 +2223,13 @@ internal sealed class RoadPlanner(
                 {
                     // Even if matching the replaced voxel in place, record ownership for the new network entry!
                     if (hasRevert)
-                        RecordOwnerVoxel(ownerSlot, cx, wy, cz, old.Material, target.Material, placedWater: false);
+                        RecordOwnerVoxel(ownerSlot, cx, wy, cz, recordedOldMat, target.Material, placedWater: false);
                     continue;
                 }
 
                 Tally(target.Material, target.Fill);
                 patches?.Add(new CellPos(cx, wy, cz), target, patchOld);
-                RecordOwnerVoxel(ownerSlot, cx, wy, cz, old.Material, target.Material, placedWater: false);
+                RecordOwnerVoxel(ownerSlot, cx, wy, cz, recordedOldMat, target.Material, placedWater: false);
             }
 
             if (builtCols is not null && wroteLo <= wroteHi)

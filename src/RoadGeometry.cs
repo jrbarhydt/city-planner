@@ -50,6 +50,7 @@ public readonly record struct RoadCell(
     bool IntersectedByRoadway,
     int ChainIndex = 0,
     bool IsBridgePier = false,
+    bool IsBridgeAbutment = false,
     int BridgeVaultDrop = 0,
     bool IsBridgeDeck = false);
 
@@ -85,7 +86,7 @@ internal static class RoadGeometry
         float TotalLengthMetres,
         float MaxSlopePercent);
 
-    private readonly record struct MultiRasterEntry(MultiRoadCell Multi, float AbsDist, bool IsFloating);
+    private readonly record struct MultiRasterEntry(MultiRoadCell Multi, float AbsDist, bool IsFloating, bool IsCanal);
 
     /// <summary>Stats for a single straight or curved segment used for live hover readouts.</summary>
     public readonly record struct SegmentStats(
@@ -442,7 +443,7 @@ internal static class RoadGeometry
     /// Strictly bounds the deck slope to &lt;= 0.42 vertical cells per horizontal cell (at most 1 voxel step per ~2.4
     /// tiles) so every bridge is smoothly walkable in Enshrouded without jumping or hitting 2-block cliffs.
     /// </summary>
-    public static (float ExtraY, bool IsPier, int VaultDrop) EvalBridgeLongitudinal(
+    public static (float ExtraY, bool IsPier, bool IsAbutment, int VaultDrop) EvalBridgeLongitudinal(
         BridgeSpec spec, float spanT, float totalSpanCells, float baseGradeSlope = 0f)
     {
         const float maxTotalWalkableSlope = 0.44f; // <= 1 vertical tile per ~2.3 horizontal tiles (guaranteed walkable even diagonally)
@@ -471,7 +472,7 @@ internal static class RoadGeometry
             extraY = MathF.Min(clrRamp + archTerm, distFromEndCells * archSlopeBudget);
         }
 
-        var isAbutment = arcPos <= 1.25f || (totalSpanCells - arcPos) <= 1.25f;
+        var isAbutment = arcPos <= 1.0f || (totalSpanCells - arcPos) <= 1.0f;
 
         var numBays = 1;
         var isPier = isAbutment;
@@ -501,7 +502,7 @@ internal static class RoadGeometry
             vaultDrop = (int)MathF.Round(u * u * maxVault);
         }
 
-        return (extraY, isPier, vaultDrop);
+        return (extraY, isPier, isAbutment, vaultDrop);
     }
 
     /// <summary>Computes horizontal cell bounds enclosing all mixed-style chains expanded by each chain's own profile width.</summary>
@@ -752,15 +753,17 @@ internal static class RoadGeometry
 
                 var targetY = hugTerrain ? (sampleSurfaceCellY(cx, cz) ?? (yA + (yB - yA) * t)) : (yA + (yB - yA) * t);
                 var isPier = false;
+                var isAbutment = false;
                 var vaultDrop = 0;
                 if (bridgeSpec is not null)
                 {
                     var spanT = spanT0 + (spanT1 - spanT0) * t;
                     var segLen = MathF.Sqrt(lenSq);
                     var baseGrade = segLen > 0.1f ? MathF.Abs(yB - yA) / segLen : 0f;
-                    var (extraY, pier, vault) = EvalBridgeLongitudinal(bridgeSpec, spanT, totalSpanCells, baseGrade);
+                    var (extraY, pier, abut, vault) = EvalBridgeLongitudinal(bridgeSpec, spanT, totalSpanCells, baseGrade);
                     targetY += extraY;
                     isPier = pier;
+                    isAbutment = abut;
                     vaultDrop = vault;
                 }
 
@@ -769,9 +772,11 @@ internal static class RoadGeometry
                     IntersectedByRoadway: false,
                     ChainIndex: chainIdx,
                     IsBridgePier: isPier,
+                    IsBridgeAbutment: isAbutment,
                     BridgeVaultDrop: vaultDrop,
                     IsBridgeDeck: bridgeSpec is not null);
-                var candidate = new MultiRasterEntry(new MultiRoadCell(candCell), dist, isFloating);
+                var isCanalChain = profile.HasWater || profile.LevelElevation;
+                var candidate = new MultiRasterEntry(new MultiRoadCell(candCell), dist, isFloating, isCanalChain);
                 var key = (cx, cz);
 
                 if (!working.TryGetValue(key, out var existing))
@@ -787,14 +792,15 @@ internal static class RoadGeometry
         var eCell = existing.Multi.Primary;
         var cCell = candidate.Multi.Primary;
 
-        // Different chains: allow a floating overpass (e.g. Elevated Bridge) to coexist cleanly above a ground canal/road!
+        // Different chains: pair a floating bridge OVER a canal channel as Primary + Underpass, while merging
+        // bridge-to-road junctions with normal intersection rules so parapets NEVER block a curved or straight roadway!
         if (eCell.ChainIndex != cCell.ChainIndex)
         {
-            if (existing.IsFloating != candidate.IsFloating)
+            if (existing.IsFloating != candidate.IsFloating && (existing.IsCanal || candidate.IsCanal))
             {
                 return candidate.IsFloating
-                    ? new MultiRasterEntry(new MultiRoadCell(cCell, Underpass: eCell), candidate.AbsDist, IsFloating: true)
-                    : new MultiRasterEntry(new MultiRoadCell(eCell, Underpass: cCell), existing.AbsDist, IsFloating: true);
+                    ? new MultiRasterEntry(new MultiRoadCell(cCell, Underpass: eCell), candidate.AbsDist, IsFloating: true, IsCanal: false)
+                    : new MultiRasterEntry(new MultiRoadCell(eCell, Underpass: cCell), existing.AbsDist, IsFloating: true, IsCanal: false);
             }
 
             var ez = eCell.Zone;

@@ -56,6 +56,7 @@ internal sealed partial class PlannerMode(
     private long _selNetworkEntryId;
     private long _hoverNetworkEntryId;
     private long _loadedUntouchedEntryId;
+    private bool _styleEditedSinceSelect;
     private volatile List<BuiltNetworkItem> _networkItems = [];
     private volatile RoadPreviewResult? _preview;
     private volatile bool _previewLoading;
@@ -716,6 +717,43 @@ internal sealed partial class PlannerMode(
         return false;
     }
 
+    private bool CanApplyStyle(PlannerClientConfig s, out string activeStyleName)
+    {
+        if (!_styleEditedSinceSelect)
+        {
+            activeStyleName = "";
+            return false;
+        }
+        return IsSelectedStyleChanged(s, out activeStyleName);
+    }
+
+    /// <summary>
+    /// True when the entire active plan consists solely of one clicked built Network item that hasn't been dragged
+    /// or restyled yet — so the primary button offers "Edit Bridge" / "Edit Road" / etc. instead of "Update Plan".
+    /// </summary>
+    private bool IsOnlyUntouchedBuiltEdit(out string editLabel, out PlannerTab targetTab)
+    {
+        editLabel = "";
+        targetTab = PlannerTab.Map;
+        if (_loadedUntouchedEntryId == 0) return false;
+
+        if (_chains.Count == 1 && _plots.Count == 0 && _chains[0].ReplacingEntryId == _loadedUntouchedEntryId)
+        {
+            var prof = _chains[0].Profile;
+            if (prof.IsBridge) { editLabel = "Edit Bridge"; targetTab = PlannerTab.BridgeDetails; }
+            else if (prof.LevelElevation || prof.HasWater) { editLabel = "Edit Canal"; targetTab = PlannerTab.CanalDetails; }
+            else { editLabel = "Edit Road"; targetTab = PlannerTab.RoadDetails; }
+            return true;
+        }
+        if (_plots.Count == 1 && _chains.Count == 0 && _plots[0].ReplacingEntryId == _loadedUntouchedEntryId)
+        {
+            editLabel = "Edit Plot";
+            targetTab = PlannerTab.PlotDetails;
+            return true;
+        }
+        return false;
+    }
+
     private void SetActiveTool(PlannerTool next)
     {
         if (_tool == next) return;
@@ -733,6 +771,7 @@ internal sealed partial class PlannerMode(
         _selPlanKind = kind;
         _selPlanIdx = idx;
         _selNetworkEntryId = 0;
+        _styleEditedSinceSelect = false;
     }
 
     private void ClearPlanSelection()
@@ -740,6 +779,7 @@ internal sealed partial class PlannerMode(
         _selPlanKind = SelectedPlanKind.None;
         _selPlanIdx = -1;
         _selNetworkEntryId = 0;
+        _styleEditedSinceSelect = false;
     }
 
     private void RestyleSelectedPlanItem(PlannerClientConfig s)
@@ -767,6 +807,7 @@ internal sealed partial class PlannerMode(
                 pc.HugTerrain = s.HugTerrain && !pc.Profile.HasDetails;
                 pc.StyleName = string.IsNullOrWhiteSpace(s.ActivePreset) ? "Custom Road" : s.ActivePreset;
             }
+            _styleEditedSinceSelect = false;
             MarkSelectedEditTouched();
             OnPlanEdited(immediatePreview: true);
         }
@@ -775,6 +816,7 @@ internal sealed partial class PlannerMode(
             var pp = _plots[_selPlanIdx];
             pp.Profile = PlotProfile.FromConfig(s).Clone();
             pp.StyleName = string.IsNullOrWhiteSpace(s.ActivePlotPreset) ? "Custom Plot" : s.ActivePlotPreset;
+            _styleEditedSinceSelect = false;
             MarkSelectedEditTouched();
             OnPlanEdited(immediatePreview: true);
         }
