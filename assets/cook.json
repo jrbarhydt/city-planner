@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "tool": "modelcook",
+  "out": "cooked",
+  "inputs": {
+    "hammer_visual": {
+      "guid": "c83a8b61-eadb-4d28-9146-88c4c8d9cb98",
+      "type": "keen::ecs::TemplateResource"
+    }
+  },
+  "steps": [
+    {
+      "op": "model",
+      "gltf": "src/planner_hammer.gltf",
+      "guid": "c06c8fe1-f120-4aac-b41d-3603f96eca24",
+      "mode": "new",
+      "name": "city_planner_hammer",
+      "stem": "planner_hammer",
+      "materialMap": {
+        "gold_head": "planner_gold",
+        "iron_face": "planner_iron",
+        "walnut_shaft": "planner_walnut",
+        "teal_gem": "planner_gem"
+      }
+    },
+    {
+      "op": "visual",
+      "base": "hammer_visual",
+      "model": "c06c8fe1-f120-4aac-b41d-3603f96eca24",
+      "guid": "3e056f56-7808-4a16-b335-b09b711b4191",
+      "name": "Visuals_CityPlanner_Hammer",
+      "stem": "planner_hammer_visual"
+    }
+  ]
+}

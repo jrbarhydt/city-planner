@@ -5,6 +5,32 @@
       "kind": "icon",
       "guid": "8d3f6c41-9b2a-4e87-a154-3f62c8d04e72",
       "file": "planner-hammer.png"
+    },
+    {
+      "kind": "blob",
+      "file": "cooked/planner_hammer.blob"
+    },
+    {
+      "kind": "resource",
+      "guid": "c06c8fe1-f120-4aac-b41d-3603f96eca24",
+      "type": "keen::RenderModel",
+      "part": 0,
+      "file": "cooked/planner_hammer.bin",
+      "mode": "new",
+      "patch": [
+        {
+          "offset": 272,
+          "blob": "cooked/planner_hammer.blob"
+        }
+      ]
+    },
+    {
+      "kind": "resource",
+      "guid": "3e056f56-7808-4a16-b335-b09b711b4191",
+      "type": "keen::ecs::TemplateResource",
+      "part": 0,
+      "file": "cooked/planner_hammer_visual.bin",
+      "mode": "new"
     }
   ]
 }

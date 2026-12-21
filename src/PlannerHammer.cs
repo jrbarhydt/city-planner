@@ -13,9 +13,11 @@ internal static class PlannerHammer
     public const string ItemName = "CityPlanner_PlannerHammer";
     public const string RecipeName = "CityPlanner_PlannerHammer_Recipe";
 
-    // Fixed forever: saves and assets/assets.json keep this GUID.
+    // Fixed forever: saves and assets/assets.json keep these GUIDs.
     private static readonly Guid ItemGuid = Guid.Parse("8d3f6c41-9b2a-4e87-a154-3f62c8d04e72");
     private static readonly Guid RecipeGuid = Guid.Parse("4e7a19b5-2c83-4d6f-9b12-7a48e0c53f19");
+    private const string ModelGuid = "c06c8fe1-f120-4aac-b41d-3603f96eca24";
+    private const string VisualGuid = "3e056f56-7808-4a16-b335-b09b711b4191";
 
     public static uint Id { get; private set; }
 
@@ -40,6 +42,12 @@ internal static class PlannerHammer
                 BaseOn = HammerItem,
                 DisplayName = DisplayName,
                 Description = Description,
+                Refs = new Dictionary<string, string>
+                {
+                    ["equipment.visualEntity"] = VisualGuid,
+                    ["equipment.equipmentEntityModelSetup.model"] = ModelGuid,
+                    ["iconModel"] = ModelGuid,
+                },
                 Texts = new Dictionary<string, ItemTexts>
                 {
                     ["en"] = new() { Name = DisplayName, Caption = Caption, Description = Description, TertiaryAction = TabHint },
