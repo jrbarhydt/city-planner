@@ -906,13 +906,17 @@ internal sealed partial class PlannerMode
 
         if (showApply)
         {
-            if (DrawPrimaryButton(ui, "plot_det_apply_style", $"Apply Style ({applyName})", ix, applyBtnY, iw, applyBtnH, u, enabled: !_building))
+            var isBuilt = IsSelectedBuiltItem();
+            var applyLbl = isBuilt ? $"Apply & Rebuild ({applyName})" : $"Apply Style ({applyName})";
+            if (DrawPrimaryButton(ui, "plot_det_apply_style", applyLbl, ix, applyBtnY, iw, applyBtnH, u, enabled: !_building))
             {
-                RestyleSelectedPlanItem(s);
+                ApplyStyleAndMaybeRebuild(s, rebuildIfBuilt: true);
                 CancelCutawayDrag();
                 _tab = PlannerTab.Map;
             }
-            ui.Tooltip("Apply this plot style to the selected plot on the map and return to the Map.");
+            ui.Tooltip(isBuilt
+                ? "Apply this plot style and immediately rebuild the plot in the world."
+                : "Apply this plot style to the selected planned plot and return to the Map.");
         }
     }
 

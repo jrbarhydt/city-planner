@@ -341,19 +341,70 @@ public sealed class RoadProfile
         return FallbackMaterial;
     }
 
-    /// <summary>Half-width of the roadway (or deck) in 0.5 m cells, used for auto-matching bridge width to roads.</summary>
-    public int RoadwayHalfCells()
+    /// <summary>Half-width of the primary channel (Water for canals, Roadway for roads &amp; bridges) in 0.5 m cells.</summary>
+    public int ChannelHalfCells()
     {
+        var targetKind = HasWater ? RoadBoxKind.Water : RoadBoxKind.Roadway;
         var maxHalf = 0;
         for (var i = 0; i < Boxes.Count; i++)
         {
             var b = Boxes[i];
-            if (b.Kind != RoadBoxKind.Roadway) continue;
+            if (b.Kind != targetKind) continue;
             var h = Math.Max(Math.Abs(b.MinX), Math.Abs(b.MaxX));
             if (h > maxHalf) maxHalf = h;
         }
         return maxHalf > 0 ? maxHalf : Math.Max(1, (int)MathF.Round(MaxOuterCells));
     }
+
+    public float ChannelWidthMetres => ChannelHalfCells(); // 2 * halfCells * 0.5 m == halfCells metres
+
+    /// <summary>
+    /// Symmetrically widens or narrows the main channel (Roadway for roads/bridges, Water for canals) by
+    /// <paramref name="deltaHalfCells"/> cells per side (1 cell/side = 1.0 m total width change), shifting all outer
+    /// curbs, sidewalks, quay walls, coping, and parapets outward/inward cleanly while keeping the style &amp; materials intact.
+    /// </summary>
+    public bool AdjustChannelWidthCells(int deltaHalfCells)
+    {
+        if (deltaHalfCells == 0 || Boxes.Count == 0) return false;
+        var oldHalf = ChannelHalfCells();
+        var newHalf = Math.Clamp(oldHalf + deltaHalfCells, 1, 14);
+        var delta = newHalf - oldHalf;
+        if (delta == 0) return false;
+
+        // Ensure widening won't clip outer boxes past MaxCoordX.
+        if (delta > 0 && MaxOuterCells + delta > CrossSectionBox.MaxCoordX)
+            return false;
+
+        for (var i = 0; i < Boxes.Count; i++)
+        {
+            var b = Boxes[i];
+            if (b.MinX < 0 && b.MaxX > 0)
+            {
+                // Keep narrow center medians / dividers fixed in width while expanding roadways, water, decks, and foundations.
+                if (b.Kind == RoadBoxKind.Median && (b.MaxX - b.MinX) <= 4)
+                    continue;
+                var nextMin = Math.Min(-1, b.MinX - delta);
+                var nextMax = Math.Max(1, b.MaxX + delta);
+                Boxes[i] = (b with { MinX = nextMin, MaxX = nextMax }).Clamped();
+            }
+            else if (b.MinX >= 0)
+            {
+                var nextMin = Math.Max(0, b.MinX + delta);
+                var w = Math.Max(1, b.MaxX - b.MinX);
+                Boxes[i] = (b with { MinX = nextMin, MaxX = nextMin + w }).Clamped();
+            }
+            else if (b.MaxX <= 0)
+            {
+                var nextMax = Math.Min(0, b.MaxX - delta);
+                var w = Math.Max(1, b.MaxX - b.MinX);
+                Boxes[i] = (b with { MinX = nextMax - w, MaxX = nextMax }).Clamped();
+            }
+        }
+        return true;
+    }
+
+    /// <summary>Half-width of the roadway (or deck) in 0.5 m cells, used for auto-matching bridge width to roads.</summary>
+    public int RoadwayHalfCells() => ChannelHalfCells();
 
     /// <summary>
     /// Returns a cloned bridge profile whose deck/roadway half-width is adjusted to match <paramref name="targetRoadHalfCells"/>

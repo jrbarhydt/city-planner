@@ -1758,6 +1758,44 @@ internal sealed class RoadPlanner(
             }
         }
 
+        // If a waypoint of a canal or bridge lands inside an existing flooded canal/river, lift its surfaceY from the
+        // submerged bed up to the actual water surface so crossing canals share the true waterline and bridges stay above water!
+        if (Queries.WaterAvailable)
+        {
+            for (var ci = 0; ci < chains.Count; ci++)
+            {
+                var pc = chains[ci];
+                if (!pc.Profile.LevelElevation && !pc.Profile.IsBridge) continue;
+                foreach (var pt in pc.Chain.Points)
+                {
+                    var lx = pt.CellX - minX;
+                    var lz = pt.CellZ - minZ;
+                    if (lx < 0 || lz < 0 || lx >= spanX || lz >= spanZ) continue;
+                    var h = surfaceY[lz * spanX + lx];
+                    if (float.IsNaN(h)) continue;
+                    var baseCell = (int)MathF.Floor(h);
+                    var topWet = baseCell;
+                    try
+                    {
+                        for (var dy = 1; dy <= 10; dy++)
+                        {
+                            var wy = baseCell + dy;
+                            if (wy > maxY) break;
+                            var wr = Queries.WaterAt(Build.CenterOf(new CellPos(pt.CellX, wy, pt.CellZ)));
+                            if (wr.Ok && wr.Wet) topWet = wy + 1;
+                            else break;
+                        }
+                    }
+                    catch (KilnUnavailableException)
+                    {
+                        break;
+                    }
+                    if (topWet > baseCell)
+                        surfaceY[lz * spanX + lx] = topWet;
+                }
+            }
+        }
+
         float? SampleSurface(int cx, int cz)
         {
             var lx = cx - minX;
@@ -2140,12 +2178,14 @@ internal sealed class RoadPlanner(
             // 2. Apply underpass channel (e.g. canal beneath bridge), snapshotting what it wrote so if the overpass
             // bridge is later restyled or removed, its voxels revert to the canal's air/water instead of pre-canal grass!
             var primaryOwnerSlot = plotOwnerSlot;
+            var underOwnerSlot = int.MinValue;
             Dictionary<int, byte>? underpassMatByY = null;
             int underCarveLo = int.MaxValue, underCarveHi = int.MinValue;
             if (roadFp.Columns is not null && roadFp.Columns.TryGetValue((cx, cz), out var mCol))
             {
                 if (mCol.Underpass is { } under)
                 {
+                    underOwnerSlot = under.ChainIndex;
                     ApplyRoadLayer(under);
                     if (buildPatches)
                     {
@@ -2268,8 +2308,13 @@ internal sealed class RoadPlanner(
                     if (!IsSolid(patchOld)) continue;
                     cellsToCarve++;
                     patches?.Add(new CellPos(cx, wy, cz), Voxel.Air, patchOld);
-                    if (primaryOwnerSlot != int.MinValue)
-                        RecordOwnerVoxel(primaryOwnerSlot, cx, wy, cz, old.Material, 0, placedWater: false);
+                    // Headroom carved inside an underpass canal's clearance belongs to the canal (NOT the bridge overhead),
+                    // so restyling or removing the bridge never resurrects pre-canal grass!
+                    var carveOwner = underOwnerSlot != int.MinValue && wy >= underCarveLo && wy <= underCarveHi
+                        ? underOwnerSlot
+                        : primaryOwnerSlot;
+                    if (carveOwner != int.MinValue)
+                        RecordOwnerVoxel(carveOwner, cx, wy, cz, old.Material, 0, placedWater: false);
                 }
             }
         }

@@ -594,74 +594,100 @@ internal sealed partial class PlannerMode
             var maxDropH = Math.Max(0.08f * u, listBottom - curY - 0.036f * u);
             DrawPlotPresetDropdown(ui, s, x, curY, w, 0.032f * u, maxDropH, u, creative);
         }
-        else if (isBridge)
-        {
-            var maxDropH = Math.Max(0.08f * u, listBottom - curY - 0.036f * u);
-            DrawPresetDropdown(ui, s, x, curY, w, 0.032f * u, maxDropH, u, creative, DetailsKind.Bridge);
-        }
         else
         {
-            // When Roads tool is active and dropdown closed, show Auto-Bridge, Auto-Width, and Ravines options right here
-            // (where they actually apply while drawing roads across canals, water, or ravines!).
-            if (!isCanal && !_roadDropdownOpen)
+            // Width stepper right below preset dropdown (when closed) for Roads, Canals, AND Bridges — keeps style intact!
+            var detKind = isCanal ? DetailsKind.Canal : isBridge ? DetailsKind.Bridge : DetailsKind.Road;
+            if (!_roadDropdownOpen)
             {
-                var optRow1Y = curY + 0.032f * u + 0.008f * u;
-                var brName = ActiveBridgeStyleLabel(s);
-                var abLabel = s.AutoBridgeEnabled ? $"Auto-Bridge: {brName}" : "Auto-Bridge: OFF";
-                if (DrawButton(ui, "road_autobr_toggle", abLabel, x, optRow1Y, w, btnH, u, s.AutoBridgeEnabled))
-                {
-                    s.AutoBridgeEnabled = !s.AutoBridgeEnabled;
-                    SaveConfigLater();
-                }
-                ui.Tooltip("Automatically splits roads crossing planned canals or water into Road -> Bridge -> Road using the active Bridge preset.");
+                var optY = curY + 0.032f * u + 0.008f * u;
+                var curProf = isCanal ? RoadProfile.CanalFromConfig(s) : isBridge ? RoadProfile.BridgeFromConfig(s) : RoadProfile.FromConfig(s);
+                var chHalf = curProf.ChannelHalfCells();
+                var stepW = 0.032f * u;
+                var valW = Math.Max(60f, w - 2 * stepW - 2 * gap);
+                var widthLbl = isCanal
+                    ? $"Water Width: {curProf.ChannelWidthMetres:0.#} m"
+                    : $"Width: {curProf.ChannelWidthMetres:0.#} m";
+                var canShrink = chHalf > 1;
+                var canGrow = chHalf < 14 && curProf.MaxOuterCells + 1 <= CrossSectionBox.MaxCoordX;
 
-                if (s.AutoBridgeEnabled)
+                if (DrawButton(ui, "map_width_dec", "-", x, optY, stepW, btnH, u, false, enabled: canShrink))
                 {
-                    var optRow2Y = optRow1Y + btnH + gap;
-                    if (DrawButton(ui, "road_autow", s.AutoBridgeMatchWidth ? "Auto-Width: ON" : "Auto-Width: OFF", x, optRow2Y, w, btnH, u, s.AutoBridgeMatchWidth))
+                    if (curProf.AdjustChannelWidthCells(-1))
+                        ApplyProfileChange(s, curProf, immediatePreview: true, presetName: null, kind: detKind);
+                }
+                ui.DrawRect(UiLayer.Window, x + stepW + gap, optY, x + stepW + gap + valW, optY + btnH, CardBg, 0.004f * u, 0);
+                ui.DrawRect(UiLayer.Window, x + stepW + gap, optY, x + stepW + gap + valW, optY + btnH, GoldSoft, 0.004f * u, 1f);
+                var (wlw, wlh) = ui.MeasureText(widthLbl, 0.0155f * u);
+                ui.DrawText(UiLayer.Window, x + stepW + gap + (valW - wlw) / 2f, optY + (btnH - wlh) / 2f, widthLbl, White, 0.0155f * u);
+                if (DrawButton(ui, "map_width_inc", "+", x + stepW + gap + valW + gap, optY, stepW, btnH, u, false, enabled: canGrow))
+                {
+                    if (curProf.AdjustChannelWidthCells(1))
+                        ApplyProfileChange(s, curProf, immediatePreview: true, presetName: null, kind: detKind);
+                }
+                ui.Tooltip("Adjust roadway / deck / water channel width while keeping the current style's curbs, sidewalks, walls, and materials.");
+
+                // Under Roads, also show Auto-Bridge, Auto-Width, and Bridge Ravines controls right below Width.
+                if (!isCanal && !isBridge)
+                {
+                    var optRow1Y = optY + btnH + gap;
+                    var brName = ActiveBridgeStyleLabel(s);
+                    var abLabel = s.AutoBridgeEnabled ? $"Auto-Bridge: {brName}" : "Auto-Bridge: OFF";
+                    if (DrawButton(ui, "road_autobr_toggle", abLabel, x, optRow1Y, w, btnH, u, s.AutoBridgeEnabled))
                     {
-                        s.AutoBridgeMatchWidth = !s.AutoBridgeMatchWidth;
+                        s.AutoBridgeEnabled = !s.AutoBridgeEnabled;
                         SaveConfigLater();
                     }
-                    ui.Tooltip("Matches the auto-bridge roadway width to the crossing road while keeping the bridge preset's railings and arch.");
+                    ui.Tooltip("Automatically splits roads crossing planned canals or water into Road -> Bridge -> Road using the active Bridge preset.");
 
-                    var optRow3Y = optRow2Y + btnH + gap;
-                    if (!s.AutoBridgeRavines)
+                    if (s.AutoBridgeEnabled)
                     {
-                        if (DrawButton(ui, "road_rav_off", "Bridge Ravines: OFF", x, optRow3Y, w, btnH, u, false))
+                        var optRow2Y = optRow1Y + btnH + gap;
+                        if (DrawButton(ui, "road_autow", s.AutoBridgeMatchWidth ? "Auto-Width: ON" : "Auto-Width: OFF", x, optRow2Y, w, btnH, u, s.AutoBridgeMatchWidth))
                         {
-                            s.AutoBridgeRavines = true;
+                            s.AutoBridgeMatchWidth = !s.AutoBridgeMatchWidth;
                             SaveConfigLater();
                         }
-                        ui.Tooltip("When ON, roads crossing dry terrain drops deeper than the threshold also auto-bridge.");
-                    }
-                    else
-                    {
-                        var stepW = 0.028f * u;
-                        var ravToggleW = halfW + 0.012f * u;
-                        var ravValW = Math.Max(40f, w - ravToggleW - 2 * stepW - 3 * gap);
-                        if (DrawButton(ui, "road_rav_on", "Ravines: ON", x, optRow3Y, ravToggleW, btnH, u, true))
+                        ui.Tooltip("Matches the auto-bridge roadway width to the crossing road while keeping the bridge preset's railings and arch.");
+
+                        var optRow3Y = optRow2Y + btnH + gap;
+                        if (!s.AutoBridgeRavines)
                         {
-                            s.AutoBridgeRavines = false;
-                            SaveConfigLater();
+                            if (DrawButton(ui, "road_rav_off", "Bridge Ravines: OFF", x, optRow3Y, w, btnH, u, false))
+                            {
+                                s.AutoBridgeRavines = true;
+                                SaveConfigLater();
+                            }
+                            ui.Tooltip("When ON, roads crossing dry terrain drops deeper than the threshold also auto-bridge.");
                         }
-                        var rx = x + ravToggleW + gap;
-                        if (DrawButton(ui, "road_rav_dec", "-", rx, optRow3Y, stepW, btnH, u, false, enabled: s.AutoBridgeRavineDepthMetres > 1.5f))
+                        else
                         {
-                            s.AutoBridgeRavineDepthMetres = MathF.Max(1.5f, s.AutoBridgeRavineDepthMetres - 0.5f);
-                            SaveConfigLater();
-                        }
-                        DrawButton(ui, "road_rav_val", $">={s.AutoBridgeRavineDepthMetres:0.#}m", rx + stepW + gap, optRow3Y, ravValW, btnH, u, false);
-                        if (DrawButton(ui, "road_rav_inc", "+", rx + stepW + gap + ravValW + gap, optRow3Y, stepW, btnH, u, false, enabled: s.AutoBridgeRavineDepthMetres < 12f))
-                        {
-                            s.AutoBridgeRavineDepthMetres = MathF.Min(12f, s.AutoBridgeRavineDepthMetres + 0.5f);
-                            SaveConfigLater();
+                            var ravStepW = 0.028f * u;
+                            var ravToggleW = halfW + 0.012f * u;
+                            var ravValW = Math.Max(40f, w - ravToggleW - 2 * ravStepW - 3 * gap);
+                            if (DrawButton(ui, "road_rav_on", "Ravines: ON", x, optRow3Y, ravToggleW, btnH, u, true))
+                            {
+                                s.AutoBridgeRavines = false;
+                                SaveConfigLater();
+                            }
+                            var rx = x + ravToggleW + gap;
+                            if (DrawButton(ui, "road_rav_dec", "-", rx, optRow3Y, ravStepW, btnH, u, false, enabled: s.AutoBridgeRavineDepthMetres > 1.5f))
+                            {
+                                s.AutoBridgeRavineDepthMetres = MathF.Max(1.5f, s.AutoBridgeRavineDepthMetres - 0.5f);
+                                SaveConfigLater();
+                            }
+                            DrawButton(ui, "road_rav_val", $">={s.AutoBridgeRavineDepthMetres:0.#}m", rx + ravStepW + gap, optRow3Y, ravValW, btnH, u, false);
+                            if (DrawButton(ui, "road_rav_inc", "+", rx + ravStepW + gap + ravValW + gap, optRow3Y, ravStepW, btnH, u, false, enabled: s.AutoBridgeRavineDepthMetres < 12f))
+                            {
+                                s.AutoBridgeRavineDepthMetres = MathF.Min(12f, s.AutoBridgeRavineDepthMetres + 0.5f);
+                                SaveConfigLater();
+                            }
                         }
                     }
                 }
             }
             var maxDropH = Math.Max(0.08f * u, listBottom - curY - 0.036f * u);
-            DrawPresetDropdown(ui, s, x, curY, w, 0.032f * u, maxDropH, u, creative, isCanal ? DetailsKind.Canal : DetailsKind.Road);
+            DrawPresetDropdown(ui, s, x, curY, w, 0.032f * u, maxDropH, u, creative, detKind);
         }
 
         // ---- PLAN SUMMARY & BUILD/UNDO CARD ----
@@ -1262,12 +1288,16 @@ internal sealed partial class PlannerMode
         if (DrawButton(ui, "undo_build", undoLabel, ix + 2 * (triW + gap), row1Y, triW, btnH, u, false, enabled: !_building && undos > 0))
             TriggerUndoBuild();
 
-        // Single primary button slot: Apply Style -> Edit <Kind> -> Build/Update Plan (same visual style, never doubled).
+        // Single primary button slot: Apply Style / Apply & Rebuild -> Edit <Kind> -> Build / Rebuild (same style, never doubled).
         if (!_building && CanApplyStyle(s, out var nextStyleName))
         {
-            if (DrawPrimaryButton(ui, "build_road", $"Apply Style ({nextStyleName})", ix, row2Y, iw, btnH, u, enabled: true))
-                RestyleSelectedPlanItem(s);
-            ui.Tooltip("Apply the newly selected style to this item on the map.");
+            var isBuilt = IsSelectedBuiltItem();
+            var applyLbl = isBuilt ? $"Apply & Rebuild ({nextStyleName})" : $"Apply Style ({nextStyleName})";
+            if (DrawPrimaryButton(ui, "build_road", applyLbl, ix, row2Y, iw, btnH, u, enabled: true))
+                ApplyStyleAndMaybeRebuild(s, rebuildIfBuilt: true);
+            ui.Tooltip(isBuilt
+                ? "Apply the new style and immediately rebuild this item in the world."
+                : "Apply the newly selected style to this planned item on the map.");
         }
         else if (!_building && IsOnlyUntouchedBuiltEdit(out var editVerb, out var editTab))
         {
@@ -1302,10 +1332,15 @@ internal sealed partial class PlannerMode
         else
         {
             var canBuild = CanBuildNow();
-            var isUpdating = HasAnyReplacement();
-            var buildLabel = _building ? (isUpdating ? "Updating..." : "Building...")
-                : WillCraftOnBuild() ? (isUpdating ? "Craft & Update" : "Craft & Build")
-                : isUpdating ? "Update Plan"
+            var isRebuilding = HasAnyReplacement();
+            var buildLabel = _building ? (isRebuilding ? "Rebuilding..." : "Building...")
+                : WillCraftOnBuild() ? (isRebuilding ? "Craft & Rebuild" : "Craft & Build")
+                : isRebuilding
+                    ? (kindsPresent > 1 ? "Rebuild Plan"
+                        : onlyPlots ? "Rebuild Plot"
+                        : onlyBridges ? "Rebuild Bridge"
+                        : onlyCanals ? "Rebuild Canal"
+                        : "Rebuild Road")
                 : kindsPresent > 1 ? "Build Plan"
                 : onlyPlots ? "Build Plot"
                 : onlyBridges ? "Build Bridge"
@@ -1530,6 +1565,11 @@ internal sealed partial class PlannerMode
 
         if (cursorCell is { } cur && WorldCellToScreen(map, cur.WorldX, cur.WorldZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1, out var sx, out var sy))
         {
+            // Light full-map horizontal & vertical alignment guide lines extending to all edges of the map canvas.
+            var guideCol = cardinalAxis is not null ? new Color(246, 214, 128, 96) : new Color(190, 228, 255, 58);
+            ui.DrawRect(UiLayer.Window, drawX, sy - 0.5f, drawX + drawW, sy + 0.5f, guideCol, 0, 0);
+            ui.DrawRect(UiLayer.Window, sx - 0.5f, drawY, sx + 0.5f, drawY + drawH, guideCol, 0, 0);
+
             var arm = 0.010f * u;
             var crossColor = cardinalAxis is not null ? Gold : AccentBlue;
             ui.DrawRect(UiLayer.Window, sx - arm, sy - 1f, sx + arm, sy + 1f, crossColor, 0, 0);
@@ -2274,7 +2314,8 @@ internal sealed partial class PlannerMode
         {
             var pieces = BridgeAutoSplit.Analyze(
                 tail, control, target, map, _footprint,
-                s.AutoBridgeEnabled, s.AutoBridgeRavines, s.AutoBridgeRavineDepthMetres);
+                s.AutoBridgeEnabled, s.AutoBridgeRavines, s.AutoBridgeRavineDepthMetres,
+                roadHalfWidthCells: (int)MathF.Ceiling(activeProf.MaxOuterCells));
             if (pieces.Count > 1 || (pieces.Count == 1 && pieces[0].IsBridge))
             {
                 var brProf = RoadProfile.BridgeFromConfig(s);

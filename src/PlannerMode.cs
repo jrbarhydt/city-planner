@@ -57,6 +57,8 @@ internal sealed partial class PlannerMode(
     private long _hoverNetworkEntryId;
     private long _loadedUntouchedEntryId;
     private bool _styleEditedSinceSelect;
+    private volatile bool _autoBuildAfterPreview;
+    private volatile bool _triggerBuildOnNextFrame;
     private volatile List<BuiltNetworkItem> _networkItems = [];
     private volatile RoadPreviewResult? _preview;
     private volatile bool _previewLoading;
@@ -391,6 +393,14 @@ internal sealed partial class PlannerMode(
             return;
         _preview = result;
         _previewLoading = false;
+        if (_autoBuildAfterPreview)
+        {
+            _autoBuildAfterPreview = false;
+            var hasChanges = result.CellsToPlace > 0 || result.CellsToCarve > 0 || result.WaterCellsToFill > 0;
+            var affordable = result.Creative || _state?.Creative == true || result.AllAffordable;
+            if (result.Ok && hasChanges && affordable)
+                _triggerBuildOnNextFrame = true;
+        }
     }
 
     public void OnRoadBuild(RoadBuildResult result)
@@ -717,6 +727,23 @@ internal sealed partial class PlannerMode(
         return false;
     }
 
+    private bool IsSelectedBuiltItem()
+    {
+        if (_selPlanKind == SelectedPlanKind.Chain && _selPlanIdx >= 0 && _selPlanIdx < _chains.Count)
+            return _chains[_selPlanIdx].ReplacingEntryId != 0;
+        if (_selPlanKind == SelectedPlanKind.Plot && _selPlanIdx >= 0 && _selPlanIdx < _plots.Count)
+            return _plots[_selPlanIdx].ReplacingEntryId != 0;
+        return false;
+    }
+
+    private void ApplyStyleAndMaybeRebuild(PlannerClientConfig s, bool rebuildIfBuilt)
+    {
+        var shouldAutoBuild = rebuildIfBuilt && IsSelectedBuiltItem();
+        RestyleSelectedPlanItem(s);
+        if (shouldAutoBuild)
+            _autoBuildAfterPreview = true;
+    }
+
     private bool CanApplyStyle(PlannerClientConfig s, out string activeStyleName)
     {
         if (!_styleEditedSinceSelect)
@@ -1031,7 +1058,7 @@ internal sealed partial class PlannerMode(
         var hasBridges = chainCopy.Any(c => c.Profile.IsBridge);
         var hasPlots = plotCopy.Count > 0;
         var kinds = (hasRoads ? 1 : 0) + (hasCanals ? 1 : 0) + (hasBridges ? 1 : 0) + (hasPlots ? 1 : 0);
-        var verb = HasAnyReplacement() ? "Updating" : "Building";
+        var verb = HasAnyReplacement() ? "Rebuilding" : "Building";
         SetFeedback(kinds > 1 ? $"{verb} city plan..." : hasBridges ? $"{verb} bridge..." : hasCanals ? $"{verb} canal..." : hasPlots ? $"{verb} plot..." : $"{verb} road...", isError: false);
 
         var req = new BlueprintBuildRequest(seq, s.GiveBackToChests, chainCopy, plotCopy);
@@ -1099,7 +1126,8 @@ internal sealed partial class PlannerMode(
             var tail = active.Points[^1];
             var pieces = BridgeAutoSplit.Analyze(
                 tail, segControl, pt, map, _footprint,
-                s.AutoBridgeEnabled, s.AutoBridgeRavines, s.AutoBridgeRavineDepthMetres);
+                s.AutoBridgeEnabled, s.AutoBridgeRavines, s.AutoBridgeRavineDepthMetres,
+                roadHalfWidthCells: (int)MathF.Ceiling(_activeChain.Profile.MaxOuterCells));
 
             if (pieces.Count > 1 || (pieces.Count == 1 && pieces[0].IsBridge))
             {
@@ -1324,6 +1352,8 @@ internal sealed partial class PlannerMode(
         CancelNodeDrag();
         ClearPlanSelection();
         _loadedUntouchedEntryId = 0;
+        _autoBuildAfterPreview = false;
+        _triggerBuildOnNextFrame = false;
         if (allTools || _tool != PlannerTool.Plots)
         {
             _chains.Clear();
@@ -1414,6 +1444,11 @@ internal sealed partial class PlannerMode(
         {
             _clearPlanOnNextFrame = false;
             ClearRoadPlanInternal(rerender: false, allTools: true);
+        }
+        if (_triggerBuildOnNextFrame)
+        {
+            _triggerBuildOnNextFrame = false;
+            TriggerBuildRoad();
         }
 
         var due = _previewDueMs;

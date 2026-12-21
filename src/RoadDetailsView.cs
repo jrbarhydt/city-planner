@@ -1283,13 +1283,17 @@ internal sealed partial class PlannerMode
 
         if (showApply)
         {
-            if (DrawPrimaryButton(ui, "det_apply_style", $"Apply Style ({applyName})", ix, applyBtnY, iw, applyBtnH, u, enabled: !_building))
+            var isBuilt = IsSelectedBuiltItem();
+            var applyLbl = isBuilt ? $"Apply & Rebuild ({applyName})" : $"Apply Style ({applyName})";
+            if (DrawPrimaryButton(ui, "det_apply_style", applyLbl, ix, applyBtnY, iw, applyBtnH, u, enabled: !_building))
             {
-                RestyleSelectedPlanItem(s);
+                ApplyStyleAndMaybeRebuild(s, rebuildIfBuilt: true);
                 CancelCutawayDrag();
                 _tab = PlannerTab.Map;
             }
-            ui.Tooltip("Apply this style to the selected item on the map and return to the Map.");
+            ui.Tooltip(isBuilt
+                ? "Apply this style and immediately rebuild this item in the world."
+                : "Apply this style to the selected planned item and return to the Map.");
         }
     }
 

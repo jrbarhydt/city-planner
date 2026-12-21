@@ -27,7 +27,8 @@ internal static class BridgeAutoSplit
         RoadGeometry.MultiFootprint plannedFootprint,
         bool autoBridgeEnabled,
         bool bridgeRavines,
-        float ravineDepthMetres)
+        float ravineDepthMetres,
+        int roadHalfWidthCells = 3)
     {
         if (!autoBridgeEnabled)
             return [new SplitPiece(a, control, b, IsBridge: false)];
@@ -51,6 +52,7 @@ internal static class BridgeAutoSplit
         var yA = map.SampleWorldSurfaceCellY(a.CellX, a.CellZ);
         var yB = map.SampleWorldSurfaceCellY(b.CellX, b.CellZ);
         var ravineThresholdCells = MathF.Max(2f, ravineDepthMetres * 2f);
+        var checkHalf = Math.Clamp(roadHalfWidthCells, 1, 10);
 
         var needsBridge = new bool[samples + 1];
         var anyBridge = false;
@@ -63,10 +65,32 @@ internal static class BridgeAutoSplit
         {
             var t = i / (float)samples;
             var (fx, fz) = EvalPoint(a, control, b, t);
+            var (tx, tz) = EvalTangent(a, control, b, t);
+            var tLen = MathF.Sqrt(tx * tx + tz * tz);
+            float rx = 0f, rz = 0f;
+            if (tLen > 1e-4f) { rx = tz / tLen; rz = -tx / tLen; }
+
             var cx = (int)MathF.Round(fx);
             var cz = (int)MathF.Round(fz);
 
+            // Check across the crossing road's full lateral width so wide boulevards on angled crossings
+            // always start the bridge before ANY part of the roadway reaches the canal water or quay lip!
             var hit = IsWaterOrCanalAt(cx, cz, map, ox, oz, w, d, plannedFootprint);
+            if (!hit && tLen > 1e-4f)
+            {
+                for (var lat = 2; lat <= checkHalf && !hit; lat += 2)
+                {
+                    if (IsWaterOrCanalAt((int)MathF.Round(fx + rx * lat), (int)MathF.Round(fz + rz * lat), map, ox, oz, w, d, plannedFootprint) ||
+                        IsWaterOrCanalAt((int)MathF.Round(fx - rx * lat), (int)MathF.Round(fz - rz * lat), map, ox, oz, w, d, plannedFootprint))
+                        hit = true;
+                }
+                if (!hit && checkHalf > 1)
+                {
+                    if (IsWaterOrCanalAt((int)MathF.Round(fx + rx * checkHalf), (int)MathF.Round(fz + rz * checkHalf), map, ox, oz, w, d, plannedFootprint) ||
+                        IsWaterOrCanalAt((int)MathF.Round(fx - rx * checkHalf), (int)MathF.Round(fz - rz * checkHalf), map, ox, oz, w, d, plannedFootprint))
+                        hit = true;
+                }
+            }
 
             if (!hit && bridgeRavines && yA.HasValue && yB.HasValue && t > 0.04f && t < 0.96f)
             {
@@ -85,8 +109,8 @@ internal static class BridgeAutoSplit
         if (!anyBridge)
             return [new SplitPiece(a, control, b, IsBridge: false)];
 
-        // Extract contiguous bridge spans in normalized t, padded onto dry banks by ~1.5 m (3 cells) so abutments seat solidly.
-        var bankPadT = MathF.Min(0.20f, 3.0f / approxLenCells);
+        // Pad each bridge span slightly onto the dry banks/promenades (2.5 cells = 1.25 m) so abutments seat solidly on dry land.
+        var bankPadT = MathF.Min(0.22f, 2.5f / approxLenCells);
         var mergeGapT = MathF.Min(0.18f, 4.5f / approxLenCells);
         var rawSpans = new List<SpanRange>();
         var idx = 0;
@@ -176,6 +200,18 @@ internal static class BridgeAutoSplit
         if (control is { } c)
             return RoadGeometry.EvalQuad(a, c, b, t);
         return (a.CellX + (b.CellX - a.CellX) * t, a.CellZ + (b.CellZ - a.CellZ) * t);
+    }
+
+    private static (float X, float Z) EvalTangent(RoadPoint a, RoadPoint? control, RoadPoint b, float t)
+    {
+        if (control is { } c)
+        {
+            var u = 1f - t;
+            return (
+                2f * u * (c.CellX - a.CellX) + 2f * t * (b.CellX - c.CellX),
+                2f * u * (c.CellZ - a.CellZ) + 2f * t * (b.CellZ - c.CellZ));
+        }
+        return (b.CellX - a.CellX, b.CellZ - a.CellZ);
     }
 
     /// <summary>Exact sub-segment extraction for straight lines or quadratic Bezier curves on [t0, t1].</summary>

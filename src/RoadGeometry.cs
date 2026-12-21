@@ -585,9 +585,39 @@ internal static class RoadGeometry
             var isFloating = IsFloatingProfile(profile);
             var pts = chain.Points;
 
+            var isCanalProfile = profile.HasWater || profile.LevelElevation;
             var wpY = new float?[pts.Count];
             for (var i = 0; i < pts.Count; i++)
-                wpY[i] = profile.LevelElevation ? flatCanalY : sampleSurfaceCellY(pts[i].CellX, pts[i].CellZ);
+            {
+                if (profile.LevelElevation)
+                {
+                    wpY[i] = flatCanalY;
+                }
+                else
+                {
+                    var y = sampleSurfaceCellY(pts[i].CellX, pts[i].CellZ);
+                    // For bridges, if an endpoint sits inside a sunken water trench, lift it to the nearby dry bank
+                    // (and never below a planned canal waterline) so bridges always arch OVER water, never dip down into it!
+                    if (profile.IsBridge)
+                    {
+                        var bankY = y;
+                        ReadOnlySpan<(int dx, int dz)> ring = [(-3, 0), (3, 0), (0, -3), (0, 3)];
+                        foreach (var (rdx, rdz) in ring)
+                        {
+                            if (sampleSurfaceCellY(pts[i].CellX + rdx, pts[i].CellZ + rdz) is { } ny)
+                            {
+                                if (bankY is null || ny > bankY.Value + 1.2f)
+                                    bankY = ny;
+                            }
+                        }
+                        if (bankY.HasValue && y.HasValue && bankY.Value - y.Value >= 1.5f)
+                            y = bankY;
+                        if (flatCanalY.HasValue && (!y.HasValue || y.Value < flatCanalY.Value))
+                            y = flatCanalY.Value;
+                    }
+                    wpY[i] = y;
+                }
+            }
 
             // For multi-segment bridges, compute total chain arc length so arch & piers span the whole bridge smoothly.
             float totalChainArc = 0f;
@@ -627,8 +657,10 @@ internal static class RoadGeometry
                 var ctrl = chain.ControlAt(i);
                 var yA = wpY[i] ?? wpY[i + 1];
                 var yB = wpY[i + 1] ?? wpY[i];
-                var clipStart = (!profile.SealEnds || profile.IsBridge) && i == 0;
-                var clipEnd = (!profile.SealEnds || profile.IsBridge) && i == pts.Count - 2;
+                // Roads and Bridges ALWAYS clip flat at their ends so wide road endcaps never spill into canals or bridge entrances.
+                // Canals honor SealEnds (ON = wrapped quay basin endcap, OFF = open join into lakes/rivers/other canals).
+                var clipStart = (!isCanalProfile || !profile.SealEnds) && i == 0;
+                var clipEnd = (!isCanalProfile || !profile.SealEnds) && i == pts.Count - 2;
                 var chainArcBase = segStartArc is not null ? segStartArc[i] : 0f;
 
                 if (ctrl is { } c)
@@ -650,7 +682,7 @@ internal static class RoadGeometry
                     if (arcCells < 0.01f) continue;
 
                     if (profile.IsBridge) bridgeSegs++;
-                    else if (profile.LevelElevation || profile.HasWater) canalSegs++;
+                    else if (isCanalProfile) canalSegs++;
                     else roadSegs++;
                     var lenM = arcCells * 0.5f;
                     totalLengthM += lenM;
@@ -659,6 +691,27 @@ internal static class RoadGeometry
                     var slope = MathF.Abs((yB.Value - yA.Value) * 0.5f) / MathF.Max(0.5f, lenM) * 100f;
                     if (!profile.LevelElevation && slope > maxSlope) maxSlope = slope;
 
+                    // Compute exact end half-planes from the Bezier start/end tangents and apply them across ALL sub-capsules
+                    // so interior sub-capsule rounded endcaps NEVER bleed backward past the bridge/road start or end!
+                    (float Ox, float Oz, float Dx, float Dz)? startPlane = null;
+                    (float Ox, float Oz, float Dx, float Dz)? endPlane = null;
+                    if (clipStart)
+                    {
+                        var tx = c.CellX - a.CellX;
+                        var tz = c.CellZ - a.CellZ;
+                        if (tx == 0 && tz == 0) { tx = b.CellX - a.CellX; tz = b.CellZ - a.CellZ; }
+                        var tl = Hypot(tx, tz);
+                        if (tl > 1e-4f) startPlane = (a.CellX, a.CellZ, tx / tl, tz / tl);
+                    }
+                    if (clipEnd)
+                    {
+                        var tx = b.CellX - c.CellX;
+                        var tz = b.CellZ - c.CellZ;
+                        if (tx == 0 && tz == 0) { tx = b.CellX - a.CellX; tz = b.CellZ - a.CellZ; }
+                        var tl = Hypot(tx, tz);
+                        if (tl > 1e-4f) endPlane = (b.CellX, b.CellZ, tx / tl, tz / tl);
+                    }
+
                     for (var s = 0; s < steps; s++)
                     {
                         var sy0 = yA.Value + (yB.Value - yA.Value) * (cumLen[s] / arcCells);
@@ -666,7 +719,9 @@ internal static class RoadGeometry
                         var spanT0 = totalChainArc > 0.01f ? (chainArcBase + cumLen[s]) / totalChainArc : 0f;
                         var spanT1 = totalChainArc > 0.01f ? (chainArcBase + cumLen[s + 1]) / totalChainArc : 1f;
                         RasterizeCapsuleMulti(working, chainIdx, subX[s], subZ[s], sy0, subX[s + 1], subZ[s + 1], sy1,
-                            profile, maxRadiusSq, pad, effectiveHug, isFloating, clipStart && s == 0, clipEnd && s == steps - 1,
+                            profile, maxRadiusSq, pad, effectiveHug, isFloating,
+                            clipStart && s == 0, clipEnd && s == steps - 1,
+                            startPlane, endPlane,
                             spanT0, spanT1, totalChainArc, sampleSurfaceCellY);
                     }
                 }
@@ -676,7 +731,7 @@ internal static class RoadGeometry
                     if (lenCells < 0.01f) continue;
 
                     if (profile.IsBridge) bridgeSegs++;
-                    else if (profile.LevelElevation || profile.HasWater) canalSegs++;
+                    else if (isCanalProfile) canalSegs++;
                     else roadSegs++;
                     var lenM = lenCells * 0.5f;
                     totalLengthM += lenM;
@@ -689,6 +744,7 @@ internal static class RoadGeometry
                     var spanT1 = totalChainArc > 0.01f ? (chainArcBase + lenCells) / totalChainArc : 1f;
                     RasterizeCapsuleMulti(working, chainIdx, a.CellX, a.CellZ, yA.Value, b.CellX, b.CellZ, yB.Value,
                         profile, maxRadiusSq, pad, effectiveHug, isFloating, clipStart, clipEnd,
+                        null, null,
                         spanT0, spanT1, totalChainArc, sampleSurfaceCellY);
                 }
             }
@@ -708,6 +764,8 @@ internal static class RoadGeometry
         RoadProfile profile,
         float maxRadiusSq, int pad, bool hugTerrain, bool isFloating,
         bool clipStart, bool clipEnd,
+        (float Ox, float Oz, float Dx, float Dz)? startPlane,
+        (float Ox, float Oz, float Dx, float Dz)? endPlane,
         float spanT0, float spanT1, float totalSpanCells,
         Func<int, int, float?> sampleSurfaceCellY)
     {
@@ -730,6 +788,11 @@ internal static class RoadGeometry
         {
             for (var cx = minX; cx <= maxX; cx++)
             {
+                if (startPlane is { } sp && ((cx - sp.Ox) * sp.Dx + (cz - sp.Oz) * sp.Dz) < -0.15f)
+                    continue;
+                if (endPlane is { } ep && ((cx - ep.Ox) * ep.Dx + (cz - ep.Oz) * ep.Dz) > 0.15f)
+                    continue;
+
                 var apx = cx - ax;
                 var apz = cz - az;
                 var rawT = (apx * abx + apz * abz) / lenSq;
