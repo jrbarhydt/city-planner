@@ -1758,40 +1758,120 @@ internal sealed class RoadPlanner(
             }
         }
 
-        // If a waypoint of a canal or bridge lands inside an existing flooded canal/river, lift its surfaceY from the
-        // submerged bed up to the actual water surface so crossing canals share the true waterline and bridges stay above water!
+        // Detect existing water along any planned canal chain so connecting canals automatically lock onto the
+        // existing canal's exact waterline AND auto-open their connecting ends (keeping dry dead-ends sealed!).
+        float? lockedCanalSurfaceY = null;
+        var openCanalEnds = new HashSet<RoadPoint>();
         if (Queries.WaterAvailable)
         {
+            int? SampleExistingWaterTop(int cx, int cz)
+            {
+                var lx = cx - minX;
+                var lz = cz - minZ;
+                if (lx < 0 || lz < 0 || lx >= spanX || lz >= spanZ) return null;
+                var h = surfaceY[lz * spanX + lx];
+                if (float.IsNaN(h)) return null;
+                var baseCell = (int)MathF.Floor(h);
+                var topWet = -1;
+                try
+                {
+                    for (var dy = 0; dy <= 10; dy++)
+                    {
+                        var wy = baseCell + dy;
+                        if (wy > maxY) break;
+                        var wr = Queries.WaterAt(Build.CenterOf(new CellPos(cx, wy, cz)));
+                        if (wr.Ok && wr.Wet) topWet = wy + 1;
+                        else if (topWet >= 0) break;
+                    }
+                }
+                catch (KilnUnavailableException)
+                {
+                    return null;
+                }
+                return topWet >= 0 ? topWet : null;
+            }
+
+            static int CanalWaterMaxY(RoadProfile p)
+            {
+                var found = false;
+                var hi = 0;
+                for (var i = 0; i < p.Boxes.Count; i++)
+                {
+                    if (p.Boxes[i].Kind != RoadBoxKind.Water) continue;
+                    if (!found || p.Boxes[i].MaxY > hi) hi = p.Boxes[i].MaxY;
+                    found = true;
+                }
+                return found ? hi : 0;
+            }
+
+            int? SampleNearWaterTop(int cx, int cz, int radius)
+            {
+                if (SampleExistingWaterTop(cx, cz) is { } direct) return direct;
+                for (var r = 2; r <= radius; r += 2)
+                {
+                    if (SampleExistingWaterTop(cx + r, cz) is { } a) return a;
+                    if (SampleExistingWaterTop(cx - r, cz) is { } b) return b;
+                    if (SampleExistingWaterTop(cx, cz + r) is { } c) return c;
+                    if (SampleExistingWaterTop(cx, cz - r) is { } d) return d;
+                }
+                return null;
+            }
+
             for (var ci = 0; ci < chains.Count; ci++)
             {
                 var pc = chains[ci];
-                if (!pc.Profile.LevelElevation && !pc.Profile.IsBridge) continue;
-                foreach (var pt in pc.Chain.Points)
+                var isCanal = pc.Profile.LevelElevation || pc.Profile.HasWater;
+                if (!isCanal && !pc.Profile.IsBridge) continue;
+                var wMaxY = isCanal ? CanalWaterMaxY(pc.Profile) : 0;
+
+                var pts = pc.Chain.Points;
+                for (var pi = 0; pi < pts.Count; pi++)
                 {
+                    var pt = pts[pi];
                     var lx = pt.CellX - minX;
                     var lz = pt.CellZ - minZ;
-                    if (lx < 0 || lz < 0 || lx >= spanX || lz >= spanZ) continue;
-                    var h = surfaceY[lz * spanX + lx];
-                    if (float.IsNaN(h)) continue;
-                    var baseCell = (int)MathF.Floor(h);
-                    var topWet = baseCell;
-                    try
+                    var waterTop = isCanal ? SampleNearWaterTop(pt.CellX, pt.CellZ, 6) : SampleExistingWaterTop(pt.CellX, pt.CellZ);
+                    if (waterTop is { } wt)
                     {
-                        for (var dy = 1; dy <= 10; dy++)
+                        if (lx >= 0 && lz >= 0 && lx < spanX && lz < spanZ)
+                            surfaceY[lz * spanX + lx] = wt;
+                        if (isCanal)
                         {
-                            var wy = baseCell + dy;
-                            if (wy > maxY) break;
-                            var wr = Queries.WaterAt(Build.CenterOf(new CellPos(pt.CellX, wy, pt.CellZ)));
-                            if (wr.Ok && wr.Wet) topWet = wy + 1;
-                            else break;
+                            // baseCellY = Floor(surfaceY - 0.001) -> we need baseCellY + wMaxY == wt, so surfaceY == wt - wMaxY + 1.
+                            var targetSurf = wt - wMaxY + 1f;
+                            if (!lockedCanalSurfaceY.HasValue || targetSurf < lockedCanalSurfaceY.Value)
+                                lockedCanalSurfaceY = targetSurf;
+                            if (pi == 0 || pi == pts.Count - 1)
+                                openCanalEnds.Add(pt);
                         }
                     }
-                    catch (KilnUnavailableException)
+                }
+
+                // Also scan along the middle of canal segments so a canal crossing THROUGH an existing canal
+                // (with both ends on high dry hills) still detects and locks to the existing canal's waterline!
+                if (isCanal && pts.Count >= 2)
+                {
+                    for (var si = 0; si < pts.Count - 1; si++)
                     {
-                        break;
+                        var pa = pts[si];
+                        var pb = pts[si + 1];
+                        var ctrl = pc.Chain.ControlAt(si);
+                        var segLen = MathF.Sqrt((pb.CellX - pa.CellX) * (pb.CellX - pa.CellX) + (pb.CellZ - pa.CellZ) * (pb.CellZ - pa.CellZ));
+                        var steps = Math.Clamp((int)MathF.Ceiling(segLen / 2f), 4, 120);
+                        for (var k = 1; k < steps; k++)
+                        {
+                            var t = k / (float)steps;
+                            float fx, fz;
+                            if (ctrl is { } cc) (fx, fz) = RoadGeometry.EvalQuad(pa, cc, pb, t);
+                            else { fx = pa.CellX + (pb.CellX - pa.CellX) * t; fz = pa.CellZ + (pb.CellZ - pa.CellZ) * t; }
+                            if (SampleExistingWaterTop((int)MathF.Round(fx), (int)MathF.Round(fz)) is { } midWt)
+                            {
+                                var targetSurf = midWt - wMaxY + 1f;
+                                if (!lockedCanalSurfaceY.HasValue || targetSurf < lockedCanalSurfaceY.Value)
+                                    lockedCanalSurfaceY = targetSurf;
+                            }
+                        }
                     }
-                    if (topWet > baseCell)
-                        surfaceY[lz * spanX + lx] = topWet;
                 }
             }
         }
@@ -1805,7 +1885,9 @@ internal sealed class RoadPlanner(
             return float.IsNaN(h) ? null : h;
         }
 
-        var roadFp = hasChainBounds ? RoadGeometry.RasterizeMulti(chains, SampleSurface) : default;
+        var roadFp = hasChainBounds
+            ? RoadGeometry.RasterizeMulti(chains, SampleSurface, lockedCanalSurfaceY, openCanalEnds.Count > 0 ? openCanalEnds.Contains : null)
+            : default;
         var plotFp = hasPlotBounds ? PlotGeometry.RasterizeMulti(plots, SampleSurface) : default;
 
         // Collect all unique (cx, cz) touched by plots and/or chains.
@@ -1910,11 +1992,36 @@ internal sealed class RoadPlanner(
                 var frac = rCell.SurfaceY - baseCellY;
                 var minSolidDeckY = int.MaxValue;
 
+                // When joining a new canal into an already-built canal in a separate build, avoid damming the
+                // existing canal's open water channel with our side quay walls / coping / promenades!
+                var inExistingOpenWater = false;
+                if (lockedCanalSurfaceY.HasValue && Queries.WaterAvailable &&
+                    (profile.HasWater || profile.LevelElevation) &&
+                    !rCell.IntersectedByRoadway &&
+                    rCell.Zone is not (RoadZone.Water or RoadZone.Roadway))
+                {
+                    var wMaxY = 0;
+                    for (var i = 0; i < profile.Boxes.Count; i++)
+                        if (profile.Boxes[i].Kind == RoadBoxKind.Water && profile.Boxes[i].MaxY > wMaxY)
+                            wMaxY = profile.Boxes[i].MaxY;
+                    var checkWy = baseCellY + wMaxY - 1;
+                    if (checkWy >= minY && checkWy <= maxY && !IsSolid(voxels[colOffset + (checkWy - minY) * spanX]))
+                    {
+                        try
+                        {
+                            var wr = Queries.WaterAt(Build.CenterOf(new CellPos(cx, checkWy, cz)));
+                            if (wr.Ok && wr.Wet) inExistingOpenWater = true;
+                        }
+                        catch (KilnUnavailableException) { }
+                    }
+                }
+
                 for (var bi = 0; bi < profile.Boxes.Count; bi++)
                 {
                     var box = profile.Boxes[bi];
                     if (!box.CoversLateral(rCell.SignedLateralCells)) continue;
-                    if (rCell.IntersectedByRoadway && box.Kind is not (RoadBoxKind.Roadway or RoadBoxKind.Water or RoadBoxKind.Carve or RoadBoxKind.Foundation))
+                    if ((rCell.IntersectedByRoadway || inExistingOpenWater) &&
+                        box.Kind is not (RoadBoxKind.Roadway or RoadBoxKind.Water or RoadBoxKind.Carve or RoadBoxKind.Foundation))
                         continue;
 
                     var yLo = baseCellY + box.MinY;
@@ -1985,7 +2092,10 @@ internal sealed class RoadPlanner(
                     {
                         anyCarve = true;
                         var cLo = yHi + 1;
-                        var cHi = yHi + RoadGeometry.HeadroomCells;
+                        var headroom = (profile.HasWater || profile.LevelElevation)
+                            ? RoadGeometry.CanalHeadroomCells
+                            : RoadGeometry.HeadroomCells;
+                        var cHi = yHi + headroom;
                         if (cLo < carveLo) carveLo = cLo;
                         if (cHi > carveHi) carveHi = cHi;
                         if (cHi > checkHi) checkHi = cHi;

@@ -55,6 +55,8 @@ internal sealed partial class PlannerMode(
     private int _selPlanIdx = -1;
     private long _selNetworkEntryId;
     private long _hoverNetworkEntryId;
+    private SelectedPlanKind _hoverPlanEdgeKind;
+    private int _hoverPlanEdgeIdx = -1;
     private long _loadedUntouchedEntryId;
     private bool _styleEditedSinceSelect;
     private volatile bool _autoBuildAfterPreview;
@@ -801,6 +803,54 @@ internal sealed partial class PlannerMode(
         _styleEditedSinceSelect = false;
     }
 
+    private void SelectAndSyncPlanItem(SelectedPlanKind kind, int idx)
+    {
+        SelectPlanItem(kind, idx);
+        if (kind == SelectedPlanKind.Chain && idx >= 0 && idx < _chains.Count)
+        {
+            var prof = _chains[idx].Profile;
+            _tool = prof.IsBridge
+                ? PlannerTool.Bridges
+                : (prof.LevelElevation || prof.HasWater)
+                    ? PlannerTool.Canals
+                    : PlannerTool.Roads;
+        }
+        else if (kind == SelectedPlanKind.Plot && idx >= 0 && idx < _plots.Count)
+        {
+            _tool = PlannerTool.Plots;
+        }
+        _roadDropdownOpen = false;
+    }
+
+    private void AdjustWidthFromMap(PlannerClientConfig s, DetailsKind detKind, int deltaHalfCells)
+    {
+        var updatedSelected = false;
+        if (SelectedMatchesKind(detKind) && _selPlanIdx >= 0 && _selPlanIdx < _chains.Count)
+        {
+            var sel = _chains[_selPlanIdx];
+            if (sel.Profile.AdjustChannelWidthCells(deltaHalfCells))
+            {
+                updatedSelected = true;
+                MarkSelectedEditTouched();
+                OnPlanEdited(immediatePreview: true);
+            }
+        }
+
+        var cfgProf = detKind switch
+        {
+            DetailsKind.Canal => RoadProfile.CanalFromConfig(s),
+            DetailsKind.Bridge => RoadProfile.BridgeFromConfig(s),
+            _ => RoadProfile.FromConfig(s),
+        };
+        if (cfgProf.AdjustChannelWidthCells(deltaHalfCells))
+        {
+            cfgProf.SaveToConfig(s);
+            SaveConfigLater();
+            if (!updatedSelected && HasAnyActivePlan())
+                OnPlanEdited(immediatePreview: true);
+        }
+    }
+
     private void ClearPlanSelection()
     {
         _selPlanKind = SelectedPlanKind.None;
@@ -1379,7 +1429,27 @@ internal sealed partial class PlannerMode(
     private void RebuildCombinedFootprint(DecodedMap map)
     {
         _plotFootprint = _plots.Count > 0 ? PlotGeometry.RasterizeMulti(_plots, map.SampleWorldSurfaceCellY) : default;
-        _footprint = _chains.Count > 0 ? RoadGeometry.RasterizeMulti(_chains, map.SampleWorldSurfaceCellY) : default;
+        Func<RoadPoint, bool>? isOpenCanalEnd = null;
+        if (_chains.Count > 0 && _chains.Any(c => c.Profile.HasWater || c.Profile.LevelElevation))
+        {
+            isOpenCanalEnd = pt =>
+            {
+                // Open canal end if within 6 cells (3 m) of existing map water, so 2D preview matches server join behavior.
+                for (var dz = -6; dz <= 6; dz += 2)
+                {
+                    for (var dx = -6; dx <= 6; dx += 2)
+                    {
+                        var lx = pt.CellX + dx - map.Snapshot.OriginCellX;
+                        var lz = pt.CellZ + dz - map.Snapshot.OriginCellZ;
+                        if (lx >= 0 && lz >= 0 && lx < map.Width && lz < map.Depth &&
+                            (map.Flags[lz * map.Width + lx] & TopoFlags.Water) != 0)
+                            return true;
+                    }
+                }
+                return false;
+            };
+        }
+        _footprint = _chains.Count > 0 ? RoadGeometry.RasterizeMulti(_chains, map.SampleWorldSurfaceCellY, isOpenCanalEnd: isOpenCanalEnd) : default;
 
         var totalCols = (_plotFootprint.Columns?.Count ?? 0) + (_footprint.Columns?.Count ?? 0);
         if (totalCols == 0)

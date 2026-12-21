@@ -68,6 +68,7 @@ internal static class RoadGeometry
 {
     public const int MaxEmbankmentCells = 16; // up to 8.0 m fill beneath a raised road/foundation
     public const int HeadroomCells = 6;       // 3.0 m clear walking/riding height above road surface
+    public const int CanalHeadroomCells = 24; // 12.0 m clear sky opening above canal trenches so hillsides never leave floating grass shelves
     public const int TerrainCellsPerItem = 16;
 
     /// <summary>Result of rasterizing all road chains into unique horizontal columns with zone classification.</summary>
@@ -547,23 +548,29 @@ internal static class RoadGeometry
     /// </summary>
     public static MultiFootprint RasterizeMulti(
         IReadOnlyList<PlannedChain> planned,
-        Func<int, int, float?> sampleSurfaceCellY)
+        Func<int, int, float?> sampleSurfaceCellY,
+        float? lockedCanalSurfaceY = null,
+        Func<RoadPoint, bool>? isOpenCanalEnd = null)
     {
         var working = new Dictionary<(int X, int Z), MultiRasterEntry>();
 
         // Share one flat horizontal waterline across all level-elevation (canal) chains in the blueprint.
-        float? flatCanalY = null;
-        var minCanalY = float.MaxValue;
-        for (var i = 0; i < planned.Count; i++)
+        // If connecting into an existing flooded canal/water body, lock directly onto its exact waterline!
+        float? flatCanalY = lockedCanalSurfaceY;
+        if (!flatCanalY.HasValue)
         {
-            var pc = planned[i];
-            if (!pc.Profile.LevelElevation || pc.Chain.Points.Count < 2) continue;
-            foreach (var pt in pc.Chain.Points)
-                if (sampleSurfaceCellY(pt.CellX, pt.CellZ) is { } sy && sy < minCanalY)
-                    minCanalY = sy;
+            var minCanalY = float.MaxValue;
+            for (var i = 0; i < planned.Count; i++)
+            {
+                var pc = planned[i];
+                if (!pc.Profile.LevelElevation || pc.Chain.Points.Count < 2) continue;
+                foreach (var pt in pc.Chain.Points)
+                    if (sampleSurfaceCellY(pt.CellX, pt.CellZ) is { } sy && sy < minCanalY)
+                        minCanalY = sy;
+            }
+            if (minCanalY < float.MaxValue)
+                flatCanalY = minCanalY;
         }
-        if (minCanalY < float.MaxValue)
-            flatCanalY = minCanalY;
 
         var roadSegs = 0;
         var canalSegs = 0;
@@ -658,9 +665,11 @@ internal static class RoadGeometry
                 var yA = wpY[i] ?? wpY[i + 1];
                 var yB = wpY[i + 1] ?? wpY[i];
                 // Roads and Bridges ALWAYS clip flat at their ends so wide road endcaps never spill into canals or bridge entrances.
-                // Canals honor SealEnds (ON = wrapped quay basin endcap, OFF = open join into lakes/rivers/other canals).
-                var clipStart = (!isCanalProfile || !profile.SealEnds) && i == 0;
-                var clipEnd = (!isCanalProfile || !profile.SealEnds) && i == pts.Count - 2;
+                // Canals honor SealEnds, EXCEPT any end that joins an existing canal/water body auto-opens so water flows freely!
+                var openStart = isCanalProfile && isOpenCanalEnd is not null && isOpenCanalEnd(a);
+                var openEnd = isCanalProfile && isOpenCanalEnd is not null && isOpenCanalEnd(b);
+                var clipStart = (!isCanalProfile || !profile.SealEnds || openStart) && i == 0;
+                var clipEnd = (!isCanalProfile || !profile.SealEnds || openEnd) && i == pts.Count - 2;
                 var chainArcBase = segStartArc is not null ? segStartArc[i] : 0f;
 
                 if (ctrl is { } c)
