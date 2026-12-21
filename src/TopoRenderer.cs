@@ -364,6 +364,24 @@ internal static class TopoRenderer
                     tr = 242; tg = 94; tb = 74;
                     mix = isEdge ? 0.90f : 0.65f;
                 }
+                else if (cell.IsBridgeDeck)
+                {
+                    if (cell.IsBridgePier)
+                    {
+                        tr = 248; tg = 216; tb = 152;
+                        mix = 0.88f;
+                    }
+                    else if (cell.Zone == RoadZone.Wall)
+                    {
+                        tr = 232; tg = 164; tb = 112;
+                        mix = isEdge ? 0.94f : 0.82f;
+                    }
+                    else
+                    {
+                        tr = 224; tg = 148; tb = 92;
+                        mix = isEdge ? 0.92f : 0.72f;
+                    }
+                }
                 else if (f.HasFlag(TopoFlags.Water))
                 {
                     tr = 112; tg = 214; tb = 244;

@@ -147,7 +147,89 @@ public sealed record CrossSectionBox(
 }
 
 /// <summary>
-/// Freeform road cross-section composed of 1..16 editable <see cref="CrossSectionBox"/> rectangles.
+/// Longitudinal bridge structure settings attached to a <see cref="RoadProfile"/> when it represents a Bridge.
+/// Controls deck clearance, parabolic arch rise, vaulted underside arches, and support piers dropping to terrain/bed.
+/// </summary>
+public sealed record BridgeSpec(
+    int DeckClearanceCells = 2,
+    int ArchRiseCells = 4,
+    int PierSpacingCells = 16,
+    int PierWidthCells = 2,
+    byte PierMaterialId = 0,
+    bool VaultedUnderside = true)
+{
+    public const int MinClearanceCells = 0;
+    public const int MaxClearanceCells = 8;
+    public const int MinArchCells = 0;
+    public const int MaxArchCells = 8;
+    public const int MinPierSpacingCells = 6;
+    public const int MaxPierSpacingCells = 24;
+    public const int MinPierWidthCells = 1;
+    public const int MaxPierWidthCells = 4;
+
+    public float DeckClearanceMetres => DeckClearanceCells * 0.5f;
+    public float ArchRiseMetres => ArchRiseCells * 0.5f;
+    public float PierSpacingMetres => PierSpacingCells * 0.5f;
+    public float PierWidthMetres => PierWidthCells * 0.5f;
+
+    public BridgeSpec Clamped() => new(
+        Math.Clamp(DeckClearanceCells, MinClearanceCells, MaxClearanceCells),
+        Math.Clamp(ArchRiseCells, MinArchCells, MaxArchCells),
+        PierSpacingCells <= 0 ? 0 : Math.Clamp(PierSpacingCells, MinPierSpacingCells, MaxPierSpacingCells),
+        Math.Clamp(PierWidthCells, MinPierWidthCells, MaxPierWidthCells),
+        PierMaterialId,
+        VaultedUnderside);
+
+    public string Format()
+    {
+        var c = Clamped();
+        return string.Join("|",
+            "BRIDGE",
+            c.DeckClearanceCells.ToString(CultureInfo.InvariantCulture),
+            c.ArchRiseCells.ToString(CultureInfo.InvariantCulture),
+            c.PierSpacingCells.ToString(CultureInfo.InvariantCulture),
+            c.PierWidthCells.ToString(CultureInfo.InvariantCulture),
+            c.PierMaterialId.ToString(CultureInfo.InvariantCulture),
+            c.VaultedUnderside ? "1" : "0");
+    }
+
+    public static bool TryParse(string raw, out BridgeSpec? spec)
+    {
+        spec = null;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        var p = raw.Split('|');
+        if (p.Length < 7 || !p[0].Equals("BRIDGE", StringComparison.OrdinalIgnoreCase)) return false;
+        if (!int.TryParse(p[1], CultureInfo.InvariantCulture, out var clr)) return false;
+        if (!int.TryParse(p[2], CultureInfo.InvariantCulture, out var arch)) return false;
+        if (!int.TryParse(p[3], CultureInfo.InvariantCulture, out var sp)) return false;
+        if (!int.TryParse(p[4], CultureInfo.InvariantCulture, out var pw)) return false;
+        if (!byte.TryParse(p[5], CultureInfo.InvariantCulture, out var pm)) return false;
+        spec = new BridgeSpec(clr, arch, sp, pw, pm, p[6] == "1").Clamped();
+        return true;
+    }
+
+    public static BridgeSpec FromConfig(PlannerClientConfig s) => new BridgeSpec(
+        s.BridgeDeckClearanceCells,
+        s.BridgeArchRiseCells,
+        s.BridgePierSpacingCells,
+        s.BridgePierWidthCells,
+        (byte)Math.Clamp(s.BridgePierMaterialId, 0, 255),
+        s.BridgeVaultedUnderside).Clamped();
+
+    public void SaveToConfig(PlannerClientConfig s)
+    {
+        var c = Clamped();
+        s.BridgeDeckClearanceCells = c.DeckClearanceCells;
+        s.BridgeArchRiseCells = c.ArchRiseCells;
+        s.BridgePierSpacingCells = c.PierSpacingCells;
+        s.BridgePierWidthCells = c.PierWidthCells;
+        s.BridgePierMaterialId = c.PierMaterialId;
+        s.BridgeVaultedUnderside = c.VaultedUnderside;
+    }
+}
+
+/// <summary>
+/// Freeform road, canal, or bridge cross-section composed of 1..16 editable <see cref="CrossSectionBox"/> rectangles.
 /// Shared by client cutaway editor, map preview, and server multi-material builder.
 /// </summary>
 public sealed class RoadProfile
@@ -158,14 +240,18 @@ public sealed class RoadProfile
     public List<CrossSectionBox> Boxes { get; }
     public bool LevelElevation { get; }
     public bool SealEnds { get; }
+    public BridgeSpec? Bridge { get; }
 
-    public RoadProfile(byte fallbackMaterial, List<CrossSectionBox> boxes, bool levelElevation = false, bool sealEnds = true)
+    public RoadProfile(byte fallbackMaterial, List<CrossSectionBox> boxes, bool levelElevation = false, bool sealEnds = true, BridgeSpec? bridge = null)
     {
         FallbackMaterial = fallbackMaterial;
         Boxes = boxes;
         LevelElevation = levelElevation;
         SealEnds = sealEnds;
+        Bridge = bridge?.Clamped();
     }
+
+    public bool IsBridge => Bridge is not null;
 
     public bool HasWater
     {
@@ -181,7 +267,7 @@ public sealed class RoadProfile
     {
         get
         {
-            if (LevelElevation || HasWater) return true;
+            if (LevelElevation || HasWater || IsBridge) return true;
             if (Boxes.Count == 0) return false;
             if (Boxes.Count > 1) return true;
             var b = Boxes[0];
@@ -242,6 +328,77 @@ public sealed class RoadProfile
 
     public byte EffectiveMaterial(CrossSectionBox box) => box.MaterialId != 0 ? box.MaterialId : FallbackMaterial;
 
+    /// <summary>Effective voxel material for bridge support piers and underside vault arches.</summary>
+    public byte EffectivePierMaterial()
+    {
+        if (Bridge is { PierMaterialId: not 0 } b) return b.PierMaterialId;
+        for (var i = 0; i < Boxes.Count; i++)
+            if (Boxes[i].Kind is RoadBoxKind.Foundation or RoadBoxKind.Wall && Boxes[i].MaterialId != 0)
+                return Boxes[i].MaterialId;
+        for (var i = 0; i < Boxes.Count; i++)
+            if (!Boxes[i].IsFluidOrAir && Boxes[i].MaterialId != 0)
+                return Boxes[i].MaterialId;
+        return FallbackMaterial;
+    }
+
+    /// <summary>Half-width of the roadway (or deck) in 0.5 m cells, used for auto-matching bridge width to roads.</summary>
+    public int RoadwayHalfCells()
+    {
+        var maxHalf = 0;
+        for (var i = 0; i < Boxes.Count; i++)
+        {
+            var b = Boxes[i];
+            if (b.Kind != RoadBoxKind.Roadway) continue;
+            var h = Math.Max(Math.Abs(b.MinX), Math.Abs(b.MaxX));
+            if (h > maxHalf) maxHalf = h;
+        }
+        return maxHalf > 0 ? maxHalf : Math.Max(1, (int)MathF.Round(MaxOuterCells));
+    }
+
+    /// <summary>
+    /// Returns a cloned bridge profile whose deck/roadway half-width is adjusted to match <paramref name="targetRoadHalfCells"/>
+    /// while preserving parapet, railing, sidewalk, and underside trim thicknesses.
+    /// </summary>
+    public RoadProfile WithAutoWidth(int targetRoadHalfCells)
+    {
+        var clampedTarget = Math.Clamp(targetRoadHalfCells, 1, 14);
+        var origHalf = RoadwayHalfCells();
+        var delta = clampedTarget - origHalf;
+        if (delta == 0) return Clone();
+
+        var adjusted = new List<CrossSectionBox>(Boxes.Count);
+        for (var i = 0; i < Boxes.Count; i++)
+        {
+            var b = Boxes[i];
+            if (b.MinX < 0 && b.MaxX > 0)
+            {
+                // Symmetric deck / roadway / underside beam spanning across centerline.
+                var nextMin = Math.Min(-1, b.MinX - delta);
+                var nextMax = Math.Max(1, b.MaxX + delta);
+                adjusted.Add((b with { MinX = nextMin, MaxX = nextMax }).Clamped());
+            }
+            else if (b.MinX >= 0)
+            {
+                // Right-side (usually mirrored) sidewalk, curb, parapet, or railing.
+                var nextMin = Math.Max(0, b.MinX + delta);
+                var width = Math.Max(1, b.MaxX - b.MinX);
+                adjusted.Add((b with { MinX = nextMin, MaxX = nextMin + width }).Clamped());
+            }
+            else if (b.MaxX <= 0)
+            {
+                // Left-only asymmetric trim.
+                var nextMax = Math.Min(0, b.MaxX - delta);
+                var width = Math.Max(1, b.MaxX - b.MinX);
+                adjusted.Add((b with { MinX = nextMax - width, MaxX = nextMax }).Clamped());
+            }
+            else
+            {
+                adjusted.Add(b with { });
+            }
+        }
+        return new RoadProfile(FallbackMaterial, adjusted, LevelElevation, SealEnds, Bridge);
+    }
+
     /// <summary>Primary roadway box index (or 0 if none explicitly marked Roadway).</summary>
     public int PrimaryRoadIndex()
     {
@@ -300,7 +457,29 @@ public sealed class RoadProfile
             : $"{TotalWidthMetres:0.#} m · {Boxes.Count} box{(Boxes.Count == 1 ? "" : "es")}";
     }
 
-    public RoadProfile Clone() => new(FallbackMaterial, Boxes.Select(b => b with { }).ToList(), LevelElevation, SealEnds);
+    public RoadProfile Clone() => new(FallbackMaterial, Boxes.Select(b => b with { }).ToList(), LevelElevation, SealEnds, Bridge is not null ? Bridge with { } : null);
+
+    public static RoadProfile BridgeFromConfig(PlannerClientConfig s)
+    {
+        var fallback = (byte)Math.Clamp(s.SelectedMaterial, 0, 255);
+        var boxes = new List<CrossSectionBox>();
+        if (s.CurrentBridgeBoxes is { Count: > 0 })
+        {
+            foreach (var raw in s.CurrentBridgeBoxes)
+                if (CrossSectionBox.TryParse(raw, out var b) && b is not null && boxes.Count < MaxBoxes)
+                    boxes.Add(b);
+        }
+
+        if (boxes.Count == 0)
+        {
+            boxes.Add(new CrossSectionBox("Bridge Deck", RoadBoxKind.Roadway, -3, 3, 0, 1, fallback, Mirror: false, FillToGround: false, CarveAbove: true));
+            boxes.Add(new CrossSectionBox("Deck Beam", RoadBoxKind.Foundation, -4, 4, -1, 0, fallback, Mirror: false, FillToGround: false, CarveAbove: false));
+            boxes.Add(new CrossSectionBox("Walkway", RoadBoxKind.Sidewalk, 3, 4, 0, 1, fallback, Mirror: true, FillToGround: false, CarveAbove: true));
+            boxes.Add(new CrossSectionBox("Parapet", RoadBoxKind.Wall, 4, 5, 0, 3, fallback, Mirror: true, FillToGround: false, CarveAbove: false));
+        }
+
+        return new RoadProfile(fallback, boxes, levelElevation: false, sealEnds: false, bridge: BridgeSpec.FromConfig(s));
+    }
 
     public static RoadProfile FromConfig(PlannerClientConfig s)
     {
@@ -349,6 +528,15 @@ public sealed class RoadProfile
 
     public void SaveToConfig(PlannerClientConfig s)
     {
+        if (IsBridge)
+        {
+            s.CurrentBridgeBoxes.Clear();
+            for (var i = 0; i < Math.Min(Boxes.Count, MaxBoxes); i++)
+                s.CurrentBridgeBoxes.Add(Boxes[i].Clamped().Format());
+            Bridge!.SaveToConfig(s);
+            return;
+        }
+
         if (LevelElevation)
         {
             s.CurrentCanalBoxes.Clear();
@@ -406,10 +594,10 @@ public sealed class RoadProfile
     }
 }
 
-/// <summary>Named road cross-section preset (built-in with curated materials or player-saved custom preset).</summary>
-internal sealed record RoadPreset(string Name, List<CrossSectionBox> Boxes, bool BuiltIn)
+/// <summary>Named road, canal, or bridge cross-section preset (built-in or player-saved custom preset).</summary>
+internal sealed record RoadPreset(string Name, List<CrossSectionBox> Boxes, bool BuiltIn, BridgeSpec? Bridge = null)
 {
-    public readonly record struct BuiltInSpec(string Name, string Description, Func<Func<string[], bool, byte>, List<CrossSectionBox>> Build);
+    public readonly record struct BuiltInSpec(string Name, string Description, Func<Func<string[], bool, byte>, List<CrossSectionBox>> Build, BridgeSpec? Bridge = null);
 
     public static readonly BuiltInSpec[] BuiltInSpecs =
     [
@@ -535,6 +723,63 @@ internal sealed record RoadPreset(string Name, List<CrossSectionBox> Boxes, bool
         }),
     ];
 
+    public static readonly BuiltInSpec[] BridgeBuiltInSpecs =
+    [
+        new("Timber Footbridge", "2 m wooden deck + timber railings, gentle clear-span arch", pick =>
+        {
+            var woodDeck = pick(["Refined Wood Block", "Rough Wood Block", "Half-Timbered Block", "Wood"], false);
+            var woodRail = pick(["Rough Wood Block", "Refined Wood Block", "Half-Timbered Block"], false);
+            return
+            [
+                new("Timber Deck", RoadBoxKind.Roadway, -2, 2, 0, 1, woodDeck, Mirror: false, FillToGround: false, CarveAbove: true),
+                new("Railing", RoadBoxKind.Wall, 2, 3, 0, 2, woodRail, Mirror: true, FillToGround: false, CarveAbove: false),
+            ];
+        }, new BridgeSpec(DeckClearanceCells: 1, ArchRiseCells: 2, PierSpacingCells: 0, PierWidthCells: 2, PierMaterialId: 0, VaultedUnderside: false)),
+
+        new("Venetian Canal Bridge", "3 m cobble arch + low stone parapets, vaulted underside", pick =>
+        {
+            var deckMat = pick(["Smooth Stone Road", "Rocky Stone Road", "Refined Stone Block"], true);
+            var stoneMat = pick(["Refined Stone Block", "Weathered Stone Block", "Rough Stone Block"], false);
+            var railMat = pick(["Fancy Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
+            return
+            [
+                new("Bridge Deck", RoadBoxKind.Roadway, -3, 3, 0, 1, deckMat, Mirror: false, FillToGround: false, CarveAbove: true),
+                new("Arch Rib", RoadBoxKind.Foundation, -3, 3, -1, 0, stoneMat, Mirror: false, FillToGround: false, CarveAbove: false),
+                new("Parapet", RoadBoxKind.Wall, 3, 4, 0, 2, railMat, Mirror: true, FillToGround: false, CarveAbove: false),
+            ];
+        }, new BridgeSpec(DeckClearanceCells: 1, ArchRiseCells: 3, PierSpacingCells: 0, PierWidthCells: 2, PierMaterialId: 0, VaultedUnderside: true)),
+
+        new("Stone Arch Bridge", "3 m roadway + sidewalks + stone parapets + vaulted piers", pick =>
+        {
+            var deckMat = pick(["Rocky Stone Road", "Smooth Stone Road", "Refined Stone Block"], true);
+            var beamMat = pick(["Rough Stone Block", "Castle Wall Block", "Refined Stone Block"], false);
+            var walkMat = pick(["Weathered Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
+            var railMat = pick(["Fancy Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
+            return
+            [
+                new("Bridge Deck", RoadBoxKind.Roadway, -3, 3, 0, 1, deckMat, Mirror: false, FillToGround: false, CarveAbove: true),
+                new("Deck Beam", RoadBoxKind.Foundation, -4, 4, -1, 0, beamMat, Mirror: false, FillToGround: false, CarveAbove: false),
+                new("Sidewalk", RoadBoxKind.Sidewalk, 3, 4, 0, 1, walkMat, Mirror: true, FillToGround: false, CarveAbove: true),
+                new("Parapet", RoadBoxKind.Wall, 4, 5, 0, 3, railMat, Mirror: true, FillToGround: false, CarveAbove: false),
+            ];
+        }, new BridgeSpec(DeckClearanceCells: 2, ArchRiseCells: 4, PierSpacingCells: 16, PierWidthCells: 2, PierMaterialId: 0, VaultedUnderside: true)),
+
+        new("Grand Viaduct", "4 m avenue deck + deep vaulted stone masonry + frequent tall piers", pick =>
+        {
+            var deckMat = pick(["Smooth Stone Road", "Limestone Road", "Rocky Stone Road"], true);
+            var beamMat = pick(["Castle Wall Block", "Citywall Block", "Rough Stone Block"], false);
+            var walkMat = pick(["Refined Stone Block", "Weathered Stone Block", "Rough Stone Block"], false);
+            var railMat = pick(["Fancy Stone Block", "Refined Stone Block", "Castle Wall Block"], false);
+            return
+            [
+                new("Viaduct Deck", RoadBoxKind.Roadway, -4, 4, 0, 1, deckMat, Mirror: false, FillToGround: false, CarveAbove: true),
+                new("Arch Masonry", RoadBoxKind.Foundation, -5, 5, -2, 0, beamMat, Mirror: false, FillToGround: false, CarveAbove: false),
+                new("Sidewalk", RoadBoxKind.Sidewalk, 4, 5, 0, 1, walkMat, Mirror: true, FillToGround: false, CarveAbove: true),
+                new("Battlement", RoadBoxKind.Wall, 5, 6, 0, 3, railMat, Mirror: true, FillToGround: false, CarveAbove: false),
+            ];
+        }, new BridgeSpec(DeckClearanceCells: 4, ArchRiseCells: 3, PierSpacingCells: 12, PierWidthCells: 2, PierMaterialId: 0, VaultedUnderside: true)),
+    ];
+
     /// <summary>Builds a built-in preset by resolving preferred materials from the loaded catalog (respecting survival unlocks).</summary>
     public static List<CrossSectionBox> ResolveBuiltIn(
         BuiltInSpec spec,
@@ -578,7 +823,9 @@ internal sealed record RoadPreset(string Name, List<CrossSectionBox> Boxes, bool
     {
         var safeName = Name.Replace("::", ":").Replace('\n', ' ').Trim();
         var serializedBoxes = string.Join(";", Boxes.Take(RoadProfile.MaxBoxes).Select(b => b.Clamped().Format()));
-        return $"{safeName}::{serializedBoxes}";
+        return Bridge is not null
+            ? $"{safeName}::{serializedBoxes}::{Bridge.Format()}"
+            : $"{safeName}::{serializedBoxes}";
     }
 
     public static bool TryParse(string raw, out RoadPreset? preset)
@@ -590,7 +837,18 @@ internal sealed record RoadPreset(string Name, List<CrossSectionBox> Boxes, bool
         var name = raw[..sep].Trim();
         if (name.Length == 0) return false;
 
-        var boxTokens = raw[(sep + 2)..].Split(';', StringSplitOptions.RemoveEmptyEntries);
+        var rest = raw[(sep + 2)..];
+        BridgeSpec? bridge = null;
+        var bridgeSep = rest.IndexOf("::", StringComparison.Ordinal);
+        if (bridgeSep > 0)
+        {
+            var bridgeRaw = rest[(bridgeSep + 2)..];
+            if (BridgeSpec.TryParse(bridgeRaw, out var parsedBridge))
+                bridge = parsedBridge;
+            rest = rest[..bridgeSep];
+        }
+
+        var boxTokens = rest.Split(';', StringSplitOptions.RemoveEmptyEntries);
         var boxes = new List<CrossSectionBox>(boxTokens.Length);
         foreach (var tok in boxTokens)
         {
@@ -599,7 +857,7 @@ internal sealed record RoadPreset(string Name, List<CrossSectionBox> Boxes, bool
         }
         if (boxes.Count == 0) return false;
 
-        preset = new RoadPreset(name, boxes, BuiltIn: false);
+        preset = new RoadPreset(name, boxes, BuiltIn: false, Bridge: bridge);
         return true;
     }
 }

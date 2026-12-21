@@ -29,24 +29,29 @@ public sealed class RoadChain
     public RoadChain Clone() => new([.. Points], [.. Controls]);
 }
 
-/// <summary>One planned road or canal chain paired with its own profile snapshot so mixed styles intersect cleanly.</summary>
-public sealed class PlannedChain(RoadProfile profile, bool hugTerrain, RoadChain chain, string styleName = "")
+/// <summary>One planned road, canal, or bridge chain paired with its own profile snapshot so mixed styles intersect cleanly.</summary>
+public sealed class PlannedChain(RoadProfile profile, bool hugTerrain, RoadChain chain, string styleName = "", long replacingEntryId = 0)
 {
     public RoadProfile Profile { get; set; } = profile;
     public bool HugTerrain { get; set; } = hugTerrain;
     public RoadChain Chain { get; } = chain;
     public string StyleName { get; set; } = styleName;
+    /// <summary>When non-zero, building this chain updates/replaces an existing built Network entry cleanly.</summary>
+    public long ReplacingEntryId { get; set; } = replacingEntryId;
 
-    public PlannedChain Clone() => new(Profile.Clone(), HugTerrain, Chain.Clone(), StyleName);
+    public PlannedChain Clone() => new(Profile.Clone(), HugTerrain, Chain.Clone(), StyleName, ReplacingEntryId);
 }
 
-/// <summary>One rasterized horizontal column belonging to a planned road or canal cross-section.</summary>
+/// <summary>One rasterized horizontal column belonging to a planned road, canal, or bridge cross-section.</summary>
 public readonly record struct RoadCell(
     float SurfaceY,
     float SignedLateralCells,
     RoadZone Zone,
     bool IntersectedByRoadway,
-    int ChainIndex = 0);
+    int ChainIndex = 0,
+    bool IsBridgePier = false,
+    int BridgeVaultDrop = 0,
+    bool IsBridgeDeck = false);
 
 /// <summary>A column in a multi-style blueprint that can hold both a surface/overpass layer and an underpass channel (e.g. bridge over canal).</summary>
 public readonly record struct MultiRoadCell(
@@ -71,11 +76,12 @@ internal static class RoadGeometry
         float TotalLengthMetres,
         float MaxSlopePercent);
 
-    /// <summary>Result of rasterizing mixed-style chains (different road/canal presets + floating overpasses) together.</summary>
+    /// <summary>Result of rasterizing mixed-style chains (roads, canals, bridges) together.</summary>
     public readonly record struct MultiFootprint(
         Dictionary<(int X, int Z), MultiRoadCell> Columns,
         int RoadSegments,
         int CanalSegments,
+        int BridgeSegments,
         float TotalLengthMetres,
         float MaxSlopePercent);
 
@@ -420,6 +426,7 @@ internal static class RoadGeometry
 
     private static bool IsFloatingProfile(RoadProfile p)
     {
+        if (p.IsBridge) return true;
         if (p.Boxes.Count == 0 || p.HasWater) return false;
         var minBoxY = int.MaxValue;
         for (var i = 0; i < p.Boxes.Count; i++)
@@ -428,6 +435,52 @@ internal static class RoadGeometry
             if (p.Boxes[i].MinY < minBoxY) minBoxY = p.Boxes[i].MinY;
         }
         return minBoxY >= 2;
+    }
+
+    private static (float ExtraY, bool IsPier, int VaultDrop) EvalBridgeLongitudinal(
+        BridgeSpec spec, float spanT, float totalSpanCells)
+    {
+        var t = Math.Clamp(spanT, 0f, 1f);
+        var distFromEnd = MathF.Min(t, 1f - t);
+
+        // Smooth S-curve approach ramp so bridge deck meets bank roads gently without a sudden step.
+        var rampU = Math.Clamp(distFromEnd / 0.22f, 0f, 1f);
+        var ramp = rampU * rampU * (3f - 2f * rampU);
+        var arch = 4f * t * (1f - t) * spec.ArchRiseCells;
+        var extraY = ramp * spec.DeckClearanceCells + arch;
+
+        var arcPos = t * totalSpanCells;
+        var isAbutment = arcPos <= 1.25f || (totalSpanCells - arcPos) <= 1.25f;
+
+        var numBays = 1;
+        var isPier = isAbutment;
+        if (spec.PierSpacingCells > 0 && totalSpanCells >= spec.PierSpacingCells * 1.15f)
+        {
+            numBays = Math.Max(2, (int)MathF.Round(totalSpanCells / spec.PierSpacingCells));
+            var halfPier = MathF.Max(0.5f, spec.PierWidthCells * 0.5f);
+            for (var k = 1; k < numBays; k++)
+            {
+                var center = totalSpanCells * (k / (float)numBays);
+                if (MathF.Abs(arcPos - center) <= halfPier)
+                {
+                    isPier = true;
+                    break;
+                }
+            }
+        }
+
+        var vaultDrop = 0;
+        if (spec.VaultedUnderside && !isAbutment)
+        {
+            var bayPos = t * numBays;
+            var bayT = bayPos - MathF.Floor(bayPos);
+            if (t >= 0.9999f) bayT = 1f;
+            var u = 2f * bayT - 1f;
+            var maxVault = Math.Clamp(spec.ArchRiseCells + 2, 2, 7);
+            vaultDrop = (int)MathF.Round(u * u * maxVault);
+        }
+
+        return (extraY, isPier, vaultDrop);
     }
 
     /// <summary>Computes horizontal cell bounds enclosing all mixed-style chains expanded by each chain's own profile width.</summary>
@@ -492,6 +545,7 @@ internal static class RoadGeometry
 
         var roadSegs = 0;
         var canalSegs = 0;
+        var bridgeSegs = 0;
         var totalLengthM = 0f;
         var maxSlope = 0f;
 
@@ -513,6 +567,37 @@ internal static class RoadGeometry
             for (var i = 0; i < pts.Count; i++)
                 wpY[i] = profile.LevelElevation ? flatCanalY : sampleSurfaceCellY(pts[i].CellX, pts[i].CellZ);
 
+            // For multi-segment bridges, compute total chain arc length so arch & piers span the whole bridge smoothly.
+            float totalChainArc = 0f;
+            float[]? segStartArc = null;
+            if (profile.IsBridge)
+            {
+                segStartArc = new float[pts.Count];
+                for (var si = 0; si < pts.Count - 1; si++)
+                {
+                    segStartArc[si] = totalChainArc;
+                    var pa = pts[si];
+                    var pb = pts[si + 1];
+                    if (chain.ControlAt(si) is { } cc)
+                    {
+                        var st = CurveSubdivisions(pa, cc, pb);
+                        float px0 = pa.CellX, pz0 = pa.CellZ;
+                        for (var k = 1; k <= st; k++)
+                        {
+                            var (nx, nz) = EvalQuad(pa, cc, pb, k / (float)st);
+                            totalChainArc += Hypot(nx - px0, nz - pz0);
+                            px0 = nx;
+                            pz0 = nz;
+                        }
+                    }
+                    else
+                    {
+                        totalChainArc += Hypot(pb.CellX - pa.CellX, pb.CellZ - pa.CellZ);
+                    }
+                }
+                segStartArc[pts.Count - 1] = totalChainArc;
+            }
+
             for (var i = 0; i < pts.Count - 1; i++)
             {
                 var a = pts[i];
@@ -520,8 +605,9 @@ internal static class RoadGeometry
                 var ctrl = chain.ControlAt(i);
                 var yA = wpY[i] ?? wpY[i + 1];
                 var yB = wpY[i + 1] ?? wpY[i];
-                var clipStart = !profile.SealEnds && i == 0;
-                var clipEnd = !profile.SealEnds && i == pts.Count - 2;
+                var clipStart = (!profile.SealEnds || profile.IsBridge) && i == 0;
+                var clipEnd = (!profile.SealEnds || profile.IsBridge) && i == pts.Count - 2;
+                var chainArcBase = segStartArc is not null ? segStartArc[i] : 0f;
 
                 if (ctrl is { } c)
                 {
@@ -541,7 +627,8 @@ internal static class RoadGeometry
                     var arcCells = cumLen[steps];
                     if (arcCells < 0.01f) continue;
 
-                    if (profile.LevelElevation || profile.HasWater) canalSegs++;
+                    if (profile.IsBridge) bridgeSegs++;
+                    else if (profile.LevelElevation || profile.HasWater) canalSegs++;
                     else roadSegs++;
                     var lenM = arcCells * 0.5f;
                     totalLengthM += lenM;
@@ -554,8 +641,11 @@ internal static class RoadGeometry
                     {
                         var sy0 = yA.Value + (yB.Value - yA.Value) * (cumLen[s] / arcCells);
                         var sy1 = yA.Value + (yB.Value - yA.Value) * (cumLen[s + 1] / arcCells);
+                        var spanT0 = totalChainArc > 0.01f ? (chainArcBase + cumLen[s]) / totalChainArc : 0f;
+                        var spanT1 = totalChainArc > 0.01f ? (chainArcBase + cumLen[s + 1]) / totalChainArc : 1f;
                         RasterizeCapsuleMulti(working, chainIdx, subX[s], subZ[s], sy0, subX[s + 1], subZ[s + 1], sy1,
-                            profile, maxRadiusSq, pad, effectiveHug, isFloating, clipStart && s == 0, clipEnd && s == steps - 1, sampleSurfaceCellY);
+                            profile, maxRadiusSq, pad, effectiveHug, isFloating, clipStart && s == 0, clipEnd && s == steps - 1,
+                            spanT0, spanT1, totalChainArc, sampleSurfaceCellY);
                     }
                 }
                 else
@@ -563,7 +653,8 @@ internal static class RoadGeometry
                     var lenCells = Hypot(b.CellX - a.CellX, b.CellZ - a.CellZ);
                     if (lenCells < 0.01f) continue;
 
-                    if (profile.LevelElevation || profile.HasWater) canalSegs++;
+                    if (profile.IsBridge) bridgeSegs++;
+                    else if (profile.LevelElevation || profile.HasWater) canalSegs++;
                     else roadSegs++;
                     var lenM = lenCells * 0.5f;
                     totalLengthM += lenM;
@@ -572,8 +663,11 @@ internal static class RoadGeometry
                     var slope = MathF.Abs((yB.Value - yA.Value) * 0.5f) / MathF.Max(0.5f, lenM) * 100f;
                     if (!profile.LevelElevation && slope > maxSlope) maxSlope = slope;
 
+                    var spanT0 = totalChainArc > 0.01f ? chainArcBase / totalChainArc : 0f;
+                    var spanT1 = totalChainArc > 0.01f ? (chainArcBase + lenCells) / totalChainArc : 1f;
                     RasterizeCapsuleMulti(working, chainIdx, a.CellX, a.CellZ, yA.Value, b.CellX, b.CellZ, yB.Value,
-                        profile, maxRadiusSq, pad, effectiveHug, isFloating, clipStart, clipEnd, sampleSurfaceCellY);
+                        profile, maxRadiusSq, pad, effectiveHug, isFloating, clipStart, clipEnd,
+                        spanT0, spanT1, totalChainArc, sampleSurfaceCellY);
                 }
             }
         }
@@ -581,7 +675,7 @@ internal static class RoadGeometry
         var cols = new Dictionary<(int X, int Z), MultiRoadCell>(working.Count);
         foreach (var (key, entry) in working)
             cols[key] = entry.Multi;
-        return new MultiFootprint(cols, roadSegs, canalSegs, totalLengthM, maxSlope);
+        return new MultiFootprint(cols, roadSegs, canalSegs, bridgeSegs, totalLengthM, maxSlope);
     }
 
     private static void RasterizeCapsuleMulti(
@@ -592,6 +686,7 @@ internal static class RoadGeometry
         RoadProfile profile,
         float maxRadiusSq, int pad, bool hugTerrain, bool isFloating,
         bool clipStart, bool clipEnd,
+        float spanT0, float spanT1, float totalSpanCells,
         Func<int, int, float?> sampleSurfaceCellY)
     {
         var abx = bx - ax;
@@ -602,6 +697,7 @@ internal static class RoadGeometry
         var invLen = 1f / MathF.Sqrt(lenSq);
         var rx = abz * invLen;
         var rz = -abx * invLen;
+        var bridgeSpec = profile.Bridge;
 
         var minX = (int)MathF.Floor(MathF.Min(ax, bx)) - pad;
         var maxX = (int)MathF.Ceiling(MathF.Max(ax, bx)) + pad;
@@ -634,7 +730,24 @@ internal static class RoadGeometry
                     continue;
 
                 var targetY = hugTerrain ? (sampleSurfaceCellY(cx, cz) ?? (yA + (yB - yA) * t)) : (yA + (yB - yA) * t);
-                var candCell = new RoadCell(targetY, signedLat, zone, IntersectedByRoadway: false, ChainIndex: chainIdx);
+                var isPier = false;
+                var vaultDrop = 0;
+                if (bridgeSpec is not null)
+                {
+                    var spanT = spanT0 + (spanT1 - spanT0) * t;
+                    var (extraY, pier, vault) = EvalBridgeLongitudinal(bridgeSpec, spanT, totalSpanCells);
+                    targetY += extraY;
+                    isPier = pier;
+                    vaultDrop = vault;
+                }
+
+                var candCell = new RoadCell(
+                    targetY, signedLat, zone,
+                    IntersectedByRoadway: false,
+                    ChainIndex: chainIdx,
+                    IsBridgePier: isPier,
+                    BridgeVaultDrop: vaultDrop,
+                    IsBridgeDeck: bridgeSpec is not null);
                 var candidate = new MultiRasterEntry(new MultiRoadCell(candCell), dist, isFloating);
                 var key = (cx, cz);
 

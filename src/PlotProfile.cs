@@ -36,13 +36,15 @@ public sealed class PlotShape
 }
 
 /// <summary>One planned building plot paired with its own profile snapshot so mixed plot styles can coexist in one blueprint.</summary>
-public sealed class PlannedPlot(PlotProfile profile, PlotShape shape, string styleName = "")
+public sealed class PlannedPlot(PlotProfile profile, PlotShape shape, string styleName = "", long replacingEntryId = 0)
 {
     public PlotProfile Profile { get; set; } = profile;
     public PlotShape Shape { get; } = shape;
     public string StyleName { get; set; } = styleName;
+    /// <summary>When non-zero, building this plot updates/replaces an existing built Network entry cleanly.</summary>
+    public long ReplacingEntryId { get; set; } = replacingEntryId;
 
-    public PlannedPlot Clone() => new(Profile.Clone(), Shape.Clone(), StyleName);
+    public PlannedPlot Clone() => new(Profile.Clone(), Shape.Clone(), StyleName, ReplacingEntryId);
 }
 
 /// <summary>

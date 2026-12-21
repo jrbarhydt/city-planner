@@ -244,8 +244,18 @@ internal static class RoadWire
     public static void WriteProfile(NetWriter w, RoadProfile p)
     {
         w.Byte(p.FallbackMaterial);
-        byte profileFlags = (byte)((p.LevelElevation ? 1 : 0) | (p.SealEnds ? 2 : 0));
+        byte profileFlags = (byte)((p.LevelElevation ? 1 : 0) | (p.SealEnds ? 2 : 0) | (p.Bridge is not null ? 4 : 0));
         w.Byte(profileFlags);
+        if (p.Bridge is { } br)
+        {
+            var c = br.Clamped();
+            w.Int32(c.DeckClearanceCells)
+             .Int32(c.ArchRiseCells)
+             .Int32(c.PierSpacingCells)
+             .Int32(c.PierWidthCells)
+             .Byte(c.PierMaterialId)
+             .Bool(c.VaultedUnderside);
+        }
         var count = Math.Min(p.Boxes.Count, RoadProfile.MaxBoxes);
         w.Byte((byte)count);
         for (var i = 0; i < count; i++)
@@ -269,6 +279,17 @@ internal static class RoadWire
         var profileFlags = r.Byte();
         var levelElev = (profileFlags & 1) != 0;
         var sealEnds = (profileFlags & 2) != 0;
+        BridgeSpec? bridge = null;
+        if ((profileFlags & 4) != 0)
+        {
+            bridge = new BridgeSpec(
+                r.Int32(),
+                r.Int32(),
+                r.Int32(),
+                r.Int32(),
+                r.Byte(),
+                r.Bool()).Clamped();
+        }
         var count = Math.Min((int)r.Byte(), RoadProfile.MaxBoxes);
         var boxes = new List<CrossSectionBox>(count);
         for (var i = 0; i < count; i++)
@@ -287,7 +308,7 @@ internal static class RoadWire
                 (flags & 2) != 0,
                 (flags & 4) != 0).Clamped());
         }
-        return new RoadProfile(fallback, boxes, levelElev, sealEnds);
+        return new RoadProfile(fallback, boxes, levelElev, sealEnds, bridge);
     }
 }
 
@@ -615,7 +636,7 @@ internal static class BlueprintWire
         {
             var pc = list[i];
             RoadWire.WriteProfile(w, pc.Profile);
-            w.Bool(pc.HugTerrain).String(pc.StyleName);
+            w.Bool(pc.HugTerrain).String(pc.StyleName).Int64(pc.ReplacingEntryId);
             var ptCount = Math.Min(pc.Chain.Points.Count, RoadWire.MaxPointsPerChain);
             w.UInt16((ushort)ptCount);
             for (var j = 0; j < ptCount; j++)
@@ -640,6 +661,7 @@ internal static class BlueprintWire
             var prof = RoadWire.ReadProfile(ref r);
             var hug = r.Bool();
             var style = r.String(64);
+            var replacingId = r.Int64();
             var ptCount = Math.Min((int)r.UInt16(), RoadWire.MaxPointsPerChain);
             var pts = new List<RoadPoint>(ptCount);
             for (var j = 0; j < ptCount; j++)
@@ -648,7 +670,7 @@ internal static class BlueprintWire
             var ctrls = new List<RoadPoint?>(segCount);
             for (var j = 0; j < segCount; j++)
                 ctrls.Add(r.Bool() ? new RoadPoint(r.Int32(), r.Int32()) : null);
-            list.Add(new PlannedChain(prof, hug, new RoadChain(pts, ctrls), style));
+            list.Add(new PlannedChain(prof, hug, new RoadChain(pts, ctrls), style, replacingId));
         }
         return list;
     }
@@ -661,7 +683,7 @@ internal static class BlueprintWire
         {
             var pp = list[i];
             PlotWire.WriteProfile(w, pp.Profile);
-            w.String(pp.StyleName).Bool(pp.Shape.IsRectangle).Int32(pp.Shape.GateEdgeIndex);
+            w.String(pp.StyleName).Int64(pp.ReplacingEntryId).Bool(pp.Shape.IsRectangle).Int32(pp.Shape.GateEdgeIndex);
             var ptCount = Math.Min(pp.Shape.Points.Count, PlotWire.MaxPointsPerPlot);
             w.UInt16((ushort)ptCount);
             for (var j = 0; j < ptCount; j++)
@@ -677,13 +699,14 @@ internal static class BlueprintWire
         {
             var prof = PlotWire.ReadProfile(ref r);
             var style = r.String(64);
+            var replacingId = r.Int64();
             var isRect = r.Bool();
             var gateEdge = r.Int32();
             var ptCount = Math.Min((int)r.UInt16(), PlotWire.MaxPointsPerPlot);
             var pts = new List<RoadPoint>(ptCount);
             for (var j = 0; j < ptCount; j++)
                 pts.Add(new RoadPoint(r.Int32(), r.Int32()));
-            list.Add(new PlannedPlot(prof, new PlotShape(isRect, pts, gateEdge), style));
+            list.Add(new PlannedPlot(prof, new PlotShape(isRect, pts, gateEdge), style, replacingId));
         }
         return list;
     }
@@ -722,6 +745,69 @@ public sealed record BlueprintBuildRequest(
 
     public static BlueprintBuildRequest Decode(ref NetReader r) =>
         new(r.UInt32(), r.Bool(), BlueprintWire.ReadPlannedChains(ref r), BlueprintWire.ReadPlannedPlots(ref r));
+}
+
+/// <summary>One previously built City Planner item sent to the client for the editable Network map overlay.</summary>
+public sealed record BuiltNetworkItem(
+    long EntryId,
+    PlannedChain? Chain,
+    PlannedPlot? Plot)
+{
+    public bool IsPlot => Plot is not null;
+    public string StyleName => Plot?.StyleName ?? Chain?.StyleName ?? "Built";
+}
+
+/// <summary>Server to player: all persisted City Planner network items inside the active Flame Altar base.</summary>
+public sealed record NetworkSnapshot(List<BuiltNetworkItem> Items) : INetMessage<NetworkSnapshot>
+{
+    public const int MaxItems = 256;
+
+    public void Encode(NetWriter w)
+    {
+        var count = Math.Min(Items.Count, MaxItems);
+        w.UInt16((ushort)count);
+        for (var i = 0; i < count; i++)
+        {
+            var it = Items[i];
+            w.Int64(it.EntryId).Bool(it.IsPlot);
+            if (it.Plot is { } pp)
+                BlueprintWire.WritePlannedPlots(w, [pp]);
+            else if (it.Chain is { } pc)
+                BlueprintWire.WritePlannedChains(w, [pc]);
+        }
+    }
+
+    public static NetworkSnapshot Decode(ref NetReader r)
+    {
+        var count = Math.Min((int)r.UInt16(), MaxItems);
+        var items = new List<BuiltNetworkItem>(count);
+        for (var i = 0; i < count; i++)
+        {
+            var id = r.Int64();
+            var isPlot = r.Bool();
+            if (isPlot)
+            {
+                var plots = BlueprintWire.ReadPlannedPlots(ref r);
+                if (plots.Count > 0) items.Add(new BuiltNetworkItem(id, null, plots[0]));
+            }
+            else
+            {
+                var chains = BlueprintWire.ReadPlannedChains(ref r);
+                if (chains.Count > 0) items.Add(new BuiltNetworkItem(id, chains[0], null));
+            }
+        }
+        return new NetworkSnapshot(items);
+    }
+}
+
+/// <summary>Player to server: safely remove/revert one previously built Network item (preserving newer player builds).</summary>
+public sealed record NetworkRemoveRequest(
+    uint Seq,
+    long EntryId,
+    bool GiveBackToChests) : INetMessage<NetworkRemoveRequest>
+{
+    public void Encode(NetWriter w) => w.UInt32(Seq).Int64(EntryId).Bool(GiveBackToChests);
+    public static NetworkRemoveRequest Decode(ref NetReader r) => new(r.UInt32(), r.Int64(), r.Bool());
 }
 
 /// <summary>Server to player: a short message for the menu or toast.</summary>

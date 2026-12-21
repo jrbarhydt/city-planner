@@ -5,7 +5,8 @@ namespace CityPlanner;
 
 internal sealed partial class PlannerMode
 {
-    private enum PlannerTab : byte { Map = 0, RoadDetails = 1, CanalDetails = 2, PlotDetails = 3 }
+    private enum PlannerTab : byte { Map = 0, RoadDetails = 1, CanalDetails = 2, BridgeDetails = 3, PlotDetails = 4 }
+    private enum DetailsKind : byte { Road = 0, Canal = 1, Bridge = 2 }
 
     private enum CutDragMode : byte
     {
@@ -63,28 +64,43 @@ internal sealed partial class PlannerMode
         _cutPanning = false;
     }
 
-    private void DrawDetailsTab(UiDraw ui, PlannerClientConfig s, float sideX, float sideW, float rightX, float rightW, float bodyTop, float bodyH, float u, bool creative, bool isCanal)
+    private void DrawDetailsTab(UiDraw ui, PlannerClientConfig s, float sideX, float sideW, float rightX, float rightW, float bodyTop, float bodyH, float u, bool creative, DetailsKind kind)
     {
-        var profile = isCanal ? RoadProfile.CanalFromConfig(s) : RoadProfile.FromConfig(s);
+        var profile = kind switch
+        {
+            DetailsKind.Canal => RoadProfile.CanalFromConfig(s),
+            DetailsKind.Bridge => RoadProfile.BridgeFromConfig(s),
+            _ => RoadProfile.FromConfig(s),
+        };
         if (profile.Boxes.Count == 0)
             return;
         _selectedBoxIdx = Math.Clamp(_selectedBoxIdx, 0, profile.Boxes.Count - 1);
 
         // Left column: Material picker wired to the currently selected cross-section box.
-        DrawBoxMaterialPicker(ui, s, profile, sideX, bodyTop, sideW, bodyH, u, creative, isCanal);
+        DrawBoxMaterialPicker(ui, s, profile, sideX, bodyTop, sideW, bodyH, u, creative, kind);
 
-        // Right column: Top = Interactive Draggable/Resizable Cutaway Canvas, Bottom = Box Controls & Presets.
-        var cutawayH = Math.Clamp(bodyH * 0.50f, 0.30f * u, 0.48f * u);
+        // Right column: Top = Interactive Cutaway (+ Live Bridge Side-Profile when Bridge), Bottom = Controls & Presets.
+        var cutawayH = Math.Clamp(bodyH * 0.46f, 0.28f * u, 0.44f * u);
         var gap = 0.012f * u;
-        DrawCutawayCard(ui, s, profile, rightX, bodyTop, rightW, cutawayH, u, isCanal);
+        if (kind == DetailsKind.Bridge)
+        {
+            var crossW = (rightW - gap) * 0.60f;
+            var sideProfW = rightW - gap - crossW;
+            DrawCutawayCard(ui, s, profile, rightX, bodyTop, crossW, cutawayH, u, kind);
+            DrawBridgeSideProfileCard(ui, s, profile, rightX + crossW + gap, bodyTop, sideProfW, cutawayH, u);
+        }
+        else
+        {
+            DrawCutawayCard(ui, s, profile, rightX, bodyTop, rightW, cutawayH, u, kind);
+        }
 
         var bottomY = bodyTop + cutawayH + gap;
         var bottomH = bodyH - cutawayH - gap;
-        var ctrlW = (rightW - gap) * 0.57f;
+        var ctrlW = (rightW - gap) * 0.58f;
         var presetW = rightW - gap - ctrlW;
 
-        DrawSelectedBoxControlsCard(ui, s, profile, rightX, bottomY, ctrlW, bottomH, u, isCanal);
-        DrawPresetsCard(ui, s, profile, rightX + ctrlW + gap, bottomY, presetW, bottomH, u, creative, isCanal);
+        DrawSelectedBoxControlsCard(ui, s, profile, rightX, bottomY, ctrlW, bottomH, u, kind);
+        DrawPresetsCard(ui, s, profile, rightX + ctrlW + gap, bottomY, presetW, bottomH, u, creative, kind);
 
         // Keep mouse button edge tracking fresh while on the Details tab (HandleMapInput does this on the Map tab).
         _leftButtonWasDown = ui.ButtonHeld(UiMouseButton.Left);
@@ -92,8 +108,209 @@ internal sealed partial class PlannerMode
         _middleButtonWasDown = ui.ButtonHeld(UiMouseButton.Middle);
     }
 
-    private void DrawBoxMaterialPicker(UiDraw ui, PlannerClientConfig s, RoadProfile profile, float x, float y, float w, float h, float u, bool creative, bool isCanal)
+    private void DrawBridgeSideProfileCard(UiDraw ui, PlannerClientConfig s, RoadProfile p, float x, float y, float w, float h, float u)
     {
+        var right = x + w;
+        var bottom = y + h;
+        ui.DrawRect(UiLayer.Window, x, y, right, bottom, CutawayBg, 0.006f * u, 0);
+        ui.DrawRect(UiLayer.Window, x, y, right, bottom, GoldSoft, 0.006f * u, 1.2f);
+
+        var pad = 0.011f * u;
+        var ix = x + pad;
+        var iw = w - 2 * pad;
+        var curY = y + pad;
+        var spec = p.Bridge ?? new BridgeSpec();
+
+        ui.DrawText(UiLayer.Window, ix, curY, "BRIDGE SIDE PROFILE", Gold, 0.0145f * u);
+        var spanLabel = spec.PierSpacingCells > 0 ? $"Piers {spec.PierSpacingMetres:0.#}m" : "Clear Span";
+        var slw = ui.MeasureText(spanLabel, 0.013f * u).Width;
+        ui.DrawText(UiLayer.Window, ix + iw - slw, curY, spanLabel, AccentBlue, 0.013f * u);
+        curY += 0.022f * u;
+
+        // Live 2D side-elevation diagram showing banks, canal water, arched bridge deck, parapets, vaults, and piers!
+        var diagH = Math.Max(0.11f * u, h * 0.44f);
+        var dx0 = ix;
+        var dy0 = curY;
+        var dx1 = ix + iw;
+        var dy1 = dy0 + diagH;
+        ui.DrawRect(UiLayer.Window, dx0, dy0, dx1, dy1, new Color(8, 12, 20, 255), 0.004f * u, 0);
+        ui.DrawRect(UiLayer.Window, dx0, dy0, dx1, dy1, new Color(255, 255, 255, 22), 0.004f * u, 1f);
+
+        // Simulate a 16 m (32 cell) crossing over a canal to visualize clearance, arch rise, vaults, and piers.
+        const float sampleSpanCells = 32f;
+        var baseGroundY = dy0 + diagH * 0.64f;
+        var pxPerCellY = Math.Clamp(diagH / 16f, 4f, 12f);
+        var bankW = iw * 0.14f;
+        var waterX0 = dx0 + bankW;
+        var waterX1 = dx1 - bankW;
+        var waterTopY = baseGroundY + pxPerCellY * 0.6f;
+        var bedTopY = Math.Min(dy1 - 4f, baseGroundY + pxPerCellY * 4.5f);
+
+        // Water & canal bed + banks.
+        ui.DrawRect(UiLayer.Window, waterX0, waterTopY, waterX1, bedTopY, ZoneWaterFill, 0, 0);
+        ui.DrawRect(UiLayer.Window, waterX0, waterTopY, waterX1, waterTopY + 2f, ZoneWaterTop, 0, 0);
+        ui.DrawRect(UiLayer.Window, dx0 + 1f, baseGroundY, waterX0, dy1 - 1f, GroundFill, 0, 0);
+        ui.DrawRect(UiLayer.Window, waterX1, baseGroundY, dx1 - 1f, dy1 - 1f, GroundFill, 0, 0);
+        ui.DrawRect(UiLayer.Window, dx0 + 1f, bedTopY, dx1 - 1f, dy1 - 1f, ZoneFoundFill, 0, 0);
+        ui.DrawRect(UiLayer.Window, dx0 + 1f, baseGroundY, waterX0, baseGroundY + 2f, GroundGrass, 0, 0);
+        ui.DrawRect(UiLayer.Window, waterX1, baseGroundY, dx1 - 1f, baseGroundY + 2f, GroundGrass, 0, 0);
+
+        // Draw bridge profile slices across span.
+        var spanX0 = dx0 + bankW * 0.55f;
+        var spanX1 = dx1 - bankW * 0.55f;
+        var spanPx = spanX1 - spanX0;
+        var slices = 48;
+        var sliceW = spanPx / slices;
+        var minBoxY = p.Boxes.Count > 0 ? p.Boxes.Min(b => b.MinY) : 0;
+        var maxBoxY = p.Boxes.Count > 0 ? p.Boxes.Max(b => b.MaxY) : 2;
+        var deckHCells = Math.Max(1, 1 - minBoxY);
+        var railHCells = Math.Max(0, maxBoxY - 1);
+
+        var numBays = spec.PierSpacingCells > 0 && sampleSpanCells >= spec.PierSpacingCells * 1.15f
+            ? Math.Max(2, (int)MathF.Round(sampleSpanCells / spec.PierSpacingCells))
+            : 1;
+
+        for (var i = 0; i < slices; i++)
+        {
+            var t = (i + 0.5f) / slices;
+            var distEnd = MathF.Min(t, 1f - t);
+            var rampU = Math.Clamp(distEnd / 0.22f, 0f, 1f);
+            var ramp = rampU * rampU * (3f - 2f * rampU);
+            var extraY = ramp * spec.DeckClearanceCells + 4f * t * (1f - t) * spec.ArchRiseCells;
+
+            var sx0 = spanX0 + i * sliceW;
+            var sx1 = sx0 + sliceW + 0.6f;
+            var deckTopY = Math.Max(dy0 + 6f, baseGroundY - (extraY + 1f) * pxPerCellY);
+            var deckBotY = Math.Min(dy1 - 2f, deckTopY + deckHCells * pxPerCellY);
+
+            // Vaulted underside arch.
+            var arcPos = t * sampleSpanCells;
+            var isAbut = arcPos <= 1.5f || (sampleSpanCells - arcPos) <= 1.5f;
+            var isPier = isAbut;
+            if (numBays > 1)
+            {
+                var halfPier = MathF.Max(0.6f, spec.PierWidthCells * 0.5f);
+                for (var k = 1; k < numBays; k++)
+                {
+                    if (MathF.Abs(arcPos - sampleSpanCells * (k / (float)numBays)) <= halfPier)
+                    {
+                        isPier = true;
+                        break;
+                    }
+                }
+            }
+
+            if (isPier)
+            {
+                ui.DrawRect(UiLayer.Window, sx0, deckBotY, sx1, bedTopY, ZoneFoundFill, 0, 0);
+            }
+            else if (spec.VaultedUnderside)
+            {
+                var bayPos = t * numBays;
+                var bayT = bayPos - MathF.Floor(bayPos);
+                var uu = 2f * bayT - 1f;
+                var maxV = Math.Clamp(spec.ArchRiseCells + 2, 2, 7);
+                var vDrop = uu * uu * maxV * pxPerCellY;
+                if (vDrop > 1f)
+                    ui.DrawRect(UiLayer.Window, sx0, deckBotY, sx1, Math.Min(bedTopY, deckBotY + vDrop), ZoneFoundFill, 0, 0);
+            }
+
+            // Parapet / railing above deck.
+            if (railHCells > 0)
+            {
+                var railTop = Math.Max(dy0 + 3f, deckTopY - railHCells * pxPerCellY);
+                ui.DrawRect(UiLayer.Window, sx0, railTop, sx1, deckTopY, ZoneWallFill, 0, 0);
+            }
+            // Bridge deck slab.
+            ui.DrawRect(UiLayer.Window, sx0, deckTopY, sx1, deckBotY, ZoneRoadFill, 0, 0);
+        }
+
+        curY = dy1 + 0.009f * u;
+
+        // Compact longitudinal structure steppers right below the diagram.
+        var gap = 0.005f * u;
+        var btnH = 0.025f * u;
+        var stepW = 0.025f * u;
+        var halfW = (iw - gap) / 2f;
+
+        void UpdateSpec(BridgeSpec nextSpec)
+        {
+            var nextProf = new RoadProfile(p.FallbackMaterial, p.Boxes, levelElevation: false, sealEnds: false, bridge: nextSpec);
+            ApplyProfileChange(s, nextProf, immediatePreview: true, presetName: "", kind: DetailsKind.Bridge);
+        }
+
+        // Row 1: Clearance (- / +) | Arch Rise (- / +)
+        var valW = Math.Max(36f, halfW - 2 * stepW - 2 * gap);
+        if (DrawButton(ui, "br_clr_dec", "-", ix, curY, stepW, btnH, u, false, enabled: spec.DeckClearanceCells > BridgeSpec.MinClearanceCells))
+            UpdateSpec(spec with { DeckClearanceCells = spec.DeckClearanceCells - 1 });
+        DrawButton(ui, "br_clr_val", $"Clear +{spec.DeckClearanceMetres:0.#}m", ix + stepW + gap, curY, valW, btnH, u, spec.DeckClearanceCells > 0);
+        if (DrawButton(ui, "br_clr_inc", "+", ix + stepW + gap + valW + gap, curY, stepW, btnH, u, false, enabled: spec.DeckClearanceCells < BridgeSpec.MaxClearanceCells))
+            UpdateSpec(spec with { DeckClearanceCells = spec.DeckClearanceCells + 1 });
+
+        var col2X = ix + halfW + gap;
+        if (DrawButton(ui, "br_arch_dec", "-", col2X, curY, stepW, btnH, u, false, enabled: spec.ArchRiseCells > BridgeSpec.MinArchCells))
+            UpdateSpec(spec with { ArchRiseCells = spec.ArchRiseCells - 1 });
+        DrawButton(ui, "br_arch_val", spec.ArchRiseCells > 0 ? $"Arch +{spec.ArchRiseMetres:0.#}m" : "Flat Deck", col2X + stepW + gap, curY, valW, btnH, u, spec.ArchRiseCells > 0);
+        if (DrawButton(ui, "br_arch_inc", "+", col2X + stepW + gap + valW + gap, curY, stepW, btnH, u, false, enabled: spec.ArchRiseCells < BridgeSpec.MaxArchCells))
+            UpdateSpec(spec with { ArchRiseCells = spec.ArchRiseCells + 1 });
+        curY += btnH + gap;
+
+        // Row 2: Pier Spacing (- / +) | Vaulted Underside toggle
+        if (DrawButton(ui, "br_pier_dec", "-", ix, curY, stepW, btnH, u, false, enabled: spec.PierSpacingCells > 0))
+            UpdateSpec(spec with { PierSpacingCells = spec.PierSpacingCells <= BridgeSpec.MinPierSpacingCells ? 0 : spec.PierSpacingCells - 2 });
+        DrawButton(ui, "br_pier_val", spec.PierSpacingCells > 0 ? $"Piers {spec.PierSpacingMetres:0.#}m" : "Piers: Off", ix + stepW + gap, curY, valW, btnH, u, spec.PierSpacingCells > 0);
+        if (DrawButton(ui, "br_pier_inc", "+", ix + stepW + gap + valW + gap, curY, stepW, btnH, u, false, enabled: spec.PierSpacingCells < BridgeSpec.MaxPierSpacingCells))
+            UpdateSpec(spec with { PierSpacingCells = spec.PierSpacingCells == 0 ? BridgeSpec.MinPierSpacingCells : spec.PierSpacingCells + 2 });
+
+        if (DrawButton(ui, "br_vault", spec.VaultedUnderside ? "Arch Vault: ON" : "Arch Vault: OFF", col2X, curY, halfW, btnH, u, spec.VaultedUnderside))
+            UpdateSpec(spec with { VaultedUnderside = !spec.VaultedUnderside });
+        ui.Tooltip("Shapes curved stone arch vaults under each bridge span between piers and abutments.");
+        curY += btnH + gap;
+
+        // Row 3: Auto-Width & Ravine Auto-Bridge options right in Bridge Builder too!
+        if (DrawButton(ui, "br_det_autow", s.AutoBridgeMatchWidth ? "Auto-Width: ON" : "Auto-Width: OFF", ix, curY, halfW, btnH, u, s.AutoBridgeMatchWidth))
+        {
+            s.AutoBridgeMatchWidth = !s.AutoBridgeMatchWidth;
+            SaveConfigLater();
+        }
+        ui.Tooltip("Automatically adjusts auto-bridge deck width to match the crossing road while keeping bridge railings/arch.");
+
+        var ravW = halfW;
+        if (!s.AutoBridgeRavines)
+        {
+            if (DrawButton(ui, "br_det_rav", "Ravines: OFF", col2X, curY, ravW, btnH, u, false))
+            {
+                s.AutoBridgeRavines = true;
+                SaveConfigLater();
+            }
+            ui.Tooltip("Enable to also auto-bridge across deep dry ravines and terrain drops.");
+        }
+        else
+        {
+            var rValW = Math.Max(34f, ravW - 2 * stepW - 2 * gap);
+            if (DrawButton(ui, "br_det_rav_dec", "-", col2X, curY, stepW, btnH, u, false, enabled: s.AutoBridgeRavineDepthMetres > 1.5f))
+            {
+                s.AutoBridgeRavineDepthMetres = MathF.Max(1.5f, s.AutoBridgeRavineDepthMetres - 0.5f);
+                SaveConfigLater();
+            }
+            if (DrawButton(ui, "br_det_rav_on", $"Rav >={s.AutoBridgeRavineDepthMetres:0.#}m", col2X + stepW + gap, curY, rValW, btnH, u, true))
+            {
+                s.AutoBridgeRavines = false;
+                SaveConfigLater();
+            }
+            ui.Tooltip("Click to disable ravine auto-bridging. Use -/+ to set trigger drop height.");
+            if (DrawButton(ui, "br_det_rav_inc", "+", col2X + stepW + gap + rValW + gap, curY, stepW, btnH, u, false, enabled: s.AutoBridgeRavineDepthMetres < 12f))
+            {
+                s.AutoBridgeRavineDepthMetres = MathF.Min(12f, s.AutoBridgeRavineDepthMetres + 0.5f);
+                SaveConfigLater();
+            }
+        }
+    }
+
+    private void DrawBoxMaterialPicker(UiDraw ui, PlannerClientConfig s, RoadProfile profile, float x, float y, float w, float h, float u, bool creative, DetailsKind kind)
+    {
+        var isCanal = kind == DetailsKind.Canal;
+        var isBridge = kind == DetailsKind.Bridge;
         var right = x + w;
         var curY = y;
         var gap = 0.006f * u;
@@ -103,14 +320,14 @@ internal sealed partial class PlannerMode
         var primaryIdx = profile.PrimaryRoadIndex();
         ui.DrawText(UiLayer.Window, x, curY, $"BOX MATERIAL: {box.Name.ToUpperInvariant()}", Gold, 0.015f * u, w - 0.10f * u);
 
-        if (!box.IsFluidOrAir && (isCanal || _selectedBoxIdx != primaryIdx) && box.MaterialId != 0)
+        if (!box.IsFluidOrAir && (isCanal || isBridge || _selectedBoxIdx != primaryIdx) && box.MaterialId != 0)
         {
             var resetW = 0.095f * u;
-            var resetLabel = isCanal ? "Use Default" : "Match Road";
+            var resetLabel = isCanal || isBridge ? "Use Default" : "Match Road";
             if (DrawButton(ui, "box_match_road", resetLabel, right - resetW, curY - 0.003f * u, resetW, 0.023f * u, u, false))
             {
                 profile.Boxes[_selectedBoxIdx] = box with { MaterialId = 0 };
-                ApplyProfileChange(s, profile, immediatePreview: true, isCanal: isCanal);
+                ApplyProfileChange(s, profile, immediatePreview: true, kind: kind);
             }
         }
         curY += 0.024f * u;
@@ -150,7 +367,7 @@ internal sealed partial class PlannerMode
         var effMat = profile.EffectiveMaterial(box);
         var effItem = FindMaterialItemId(effMat);
         var effName = effItem != 0 ? Items.DisplayName(new ItemId(effItem)) ?? $"Material {effMat}" : "None selected";
-        var subLabel = (isCanal || _selectedBoxIdx != primaryIdx) && box.MaterialId == 0
+        var subLabel = (isCanal || isBridge || _selectedBoxIdx != primaryIdx) && box.MaterialId == 0
             ? $"Default: {effName}"
             : effName;
 
@@ -193,13 +410,13 @@ internal sealed partial class PlannerMode
         DrawMaterialListBox(ui, "det_mat_list", x, curY, w, listH, u, creative, effMat, picked =>
         {
             profile.Boxes[_selectedBoxIdx] = profile.Boxes[_selectedBoxIdx] with { MaterialId = picked.MaterialId };
-            ApplyProfileChange(s, profile, immediatePreview: true, isCanal: isCanal);
+            ApplyProfileChange(s, profile, immediatePreview: true, kind: kind);
             var label = Items.DisplayName(new ItemId(picked.ItemId)) ?? $"Material {picked.MaterialId}";
             log.Info($"selected box '{box.Name}' material: {picked.MaterialId} ({label})");
         });
     }
 
-    private void DrawCutawayCard(UiDraw ui, PlannerClientConfig s, RoadProfile p, float x, float y, float w, float h, float u, bool isCanal)
+    private void DrawCutawayCard(UiDraw ui, PlannerClientConfig s, RoadProfile p, float x, float y, float w, float h, float u, DetailsKind kind)
     {
         var right = x + w;
         var bottom = y + h;
@@ -208,11 +425,12 @@ internal sealed partial class PlannerMode
 
         var pad = 0.012f * u;
         var headerY = y + pad;
-        var cutTitle = isCanal ? "CANAL CROSS-SECTION EDITOR" : "CROSS-SECTION EDITOR";
+        var cutTitle = kind == DetailsKind.Canal ? "CANAL CROSS-SECTION" : kind == DetailsKind.Bridge ? "BRIDGE CROSS-SECTION" : "CROSS-SECTION EDITOR";
         ui.DrawText(UiLayer.Window, x + pad, headerY + 0.002f * u, cutTitle, Gold, 0.015f * u);
         var hdrW = ui.MeasureText(cutTitle, 0.015f * u).Width;
-        ui.DrawText(UiLayer.Window, x + pad + hdrW + 0.012f * u, headerY + 0.003f * u,
-            "Drag box to move · Edges to resize · Corners to scale (0.5 m grid)", Soft, 0.0138f * u);
+        if (kind != DetailsKind.Bridge)
+            ui.DrawText(UiLayer.Window, x + pad + hdrW + 0.012f * u, headerY + 0.003f * u,
+                "Drag box to move · Edges to resize · Corners to scale (0.5 m grid)", Soft, 0.0138f * u);
 
         // Zoom & Fit buttons on top-right of cutaway card.
         var zBtnH = 0.023f * u;
@@ -357,7 +575,7 @@ internal sealed partial class PlannerMode
                 if (updated != p.Boxes[_cutDragBoxIdx])
                 {
                     p.Boxes[_cutDragBoxIdx] = updated;
-                    ApplyProfileChange(s, p, immediatePreview: false, isCanal: isCanal);
+                    ApplyProfileChange(s, p, immediatePreview: false, kind: kind);
                 }
             }
             if (leftJustReleased || !leftDown)
@@ -679,8 +897,10 @@ internal sealed partial class PlannerMode
         return (orig with { MinX = x0, MaxX = x1, MinY = y0, MaxY = y1 }).Clamped();
     }
 
-    private void DrawSelectedBoxControlsCard(UiDraw ui, PlannerClientConfig s, RoadProfile p, float x, float y, float w, float h, float u, bool isCanal)
+    private void DrawSelectedBoxControlsCard(UiDraw ui, PlannerClientConfig s, RoadProfile p, float x, float y, float w, float h, float u, DetailsKind kind)
     {
+        var isCanal = kind == DetailsKind.Canal;
+        var isBridge = kind == DetailsKind.Bridge;
         var right = x + w;
         ui.DrawRect(UiLayer.Window, x, y, right, y + h, CardBg, 0.006f * u, 0);
         ui.DrawRect(UiLayer.Window, x, y, right, y + h, GoldSoft, 0.006f * u, 1f);
@@ -695,9 +915,11 @@ internal sealed partial class PlannerMode
         ui.DrawText(UiLayer.Window, ix, curY, "ADD BOX", Gold, 0.014f * u);
         var slopeHint = isCanal
             ? "Flat waterline · keeps water level"
-            : p.HasDetails ? "Detailed roads use Graded Slope" : "Plain road";
+            : isBridge
+                ? "Floating span · pairs cleanly over canals"
+                : p.HasDetails ? "Detailed roads use Graded Slope" : "Plain road";
         var shw = ui.MeasureText(slopeHint, 0.013f * u).Width;
-        ui.DrawText(UiLayer.Window, ix + iw - shw, curY, slopeHint, isCanal ? AccentBlue : Soft, 0.013f * u);
+        ui.DrawText(UiLayer.Window, ix + iw - shw, curY, slopeHint, isCanal || isBridge ? AccentBlue : Soft, 0.013f * u);
         curY += 0.020f * u;
 
         if (isCanal)
@@ -708,7 +930,7 @@ internal sealed partial class PlannerMode
                 if (!p.SealEnds)
                 {
                     var next = new RoadProfile(p.FallbackMaterial, p.Boxes, levelElevation: true, sealEnds: true);
-                    ApplyProfileChange(s, next, immediatePreview: true, presetName: null, isCanal: true);
+                    ApplyProfileChange(s, next, immediatePreview: true, presetName: null, kind: DetailsKind.Canal);
                 }
             }
             ui.Tooltip("Wraps quay walls around canal ends so water stays sealed inside a closed basin.");
@@ -717,12 +939,13 @@ internal sealed partial class PlannerMode
                 if (p.SealEnds)
                 {
                     var next = new RoadProfile(p.FallbackMaterial, p.Boxes, levelElevation: true, sealEnds: false);
-                    ApplyProfileChange(s, next, immediatePreview: true, presetName: null, isCanal: true);
+                    ApplyProfileChange(s, next, immediatePreview: true, presetName: null, kind: DetailsKind.Canal);
                 }
             }
             ui.Tooltip("Leaves canal ends open flat to connect cleanly into lakes, rivers, or existing canals.");
+            curY += btnH + 0.008f * u;
         }
-        else
+        else if (!isBridge)
         {
             // Grade mode lives here in Road Details (kept off the Map tab to avoid clutter).
             var effectiveHug = s.HugTerrain && !p.HasDetails;
@@ -747,10 +970,10 @@ internal sealed partial class PlannerMode
             }
             if (p.HasDetails)
                 ui.Tooltip("Detailed roads (multi-box or floating) always use Graded Slope.");
+            curY += btnH + 0.008f * u;
         }
-        curY += btnH + 0.008f * u;
 
-        // Quick-add buttons for common road / canal elements.
+        // Quick-add buttons for common road / canal / bridge elements.
         var canAdd = p.Boxes.Count < RoadProfile.MaxBoxes;
         (string Label, RoadBoxKind Kind)[] addKinds = isCanal
             ? [
@@ -761,24 +984,33 @@ internal sealed partial class PlannerMode
                 ("+ Walk", RoadBoxKind.Sidewalk),
                 ("+ Bed", RoadBoxKind.Foundation),
             ]
-            : [
-                ("+ Road", RoadBoxKind.Roadway),
-                ("+ Curb", RoadBoxKind.Curb),
-                ("+ Walk", RoadBoxKind.Sidewalk),
-                ("+ Median", RoadBoxKind.Median),
-                ("+ Wall", RoadBoxKind.Wall),
-                ("+ Found.", RoadBoxKind.Foundation),
-            ];
+            : isBridge
+                ? [
+                    ("+ Deck", RoadBoxKind.Roadway),
+                    ("+ Beam", RoadBoxKind.Foundation),
+                    ("+ Curb", RoadBoxKind.Curb),
+                    ("+ Walk", RoadBoxKind.Sidewalk),
+                    ("+ Parapet", RoadBoxKind.Wall),
+                    ("+ Median", RoadBoxKind.Median),
+                ]
+                : [
+                    ("+ Road", RoadBoxKind.Roadway),
+                    ("+ Curb", RoadBoxKind.Curb),
+                    ("+ Walk", RoadBoxKind.Sidewalk),
+                    ("+ Median", RoadBoxKind.Median),
+                    ("+ Wall", RoadBoxKind.Wall),
+                    ("+ Found.", RoadBoxKind.Foundation),
+                ];
         var addW = (iw - (addKinds.Length - 1) * gap) / addKinds.Length;
         for (var i = 0; i < addKinds.Length; i++)
         {
-            var (lbl, kind) = addKinds[i];
+            var (lbl, bKind) = addKinds[i];
             if (DrawButton(ui, $"add_box_{i}", lbl, ix + i * (addW + gap), curY, addW, btnH, u, false, enabled: canAdd))
             {
-                var created = isCanal ? CreateDefaultCanalBox(p, kind) : CreateDefaultBox(p, kind);
+                var created = isCanal ? CreateDefaultCanalBox(p, bKind) : isBridge ? CreateDefaultBridgeBox(p, bKind) : CreateDefaultBox(p, bKind);
                 p.Boxes.Add(created);
                 _selectedBoxIdx = p.Boxes.Count - 1;
-                ApplyProfileChange(s, p, immediatePreview: true, isCanal: isCanal);
+                ApplyProfileChange(s, p, immediatePreview: true, kind: kind);
             }
         }
         curY += btnH + 0.009f * u;
@@ -795,19 +1027,19 @@ internal sealed partial class PlannerMode
         if (DrawButton(ui, "sel_mirror", sel.Mirror ? "Mirror: ON" : "Mirror: OFF", ix, curY, triW, btnH, u, sel.Mirror))
         {
             p.Boxes[_selectedBoxIdx] = sel with { Mirror = !sel.Mirror };
-            ApplyProfileChange(s, p, immediatePreview: true, isCanal: isCanal);
+            ApplyProfileChange(s, p, immediatePreview: true, kind: kind);
         }
         var fillEnabled = !sel.IsFluidOrAir;
         var fillLabel = sel.IsFluidOrAir ? "Fluid / Air" : sel.FillToGround ? "Fill Ground: ON" : "Floating";
         if (DrawButton(ui, "sel_fill", fillLabel, ix + triW + gap, curY, triW, btnH, u, fillEnabled && sel.FillToGround, enabled: fillEnabled))
         {
             p.Boxes[_selectedBoxIdx] = sel with { FillToGround = !sel.FillToGround };
-            ApplyProfileChange(s, p, immediatePreview: true, isCanal: isCanal);
+            ApplyProfileChange(s, p, immediatePreview: true, kind: kind);
         }
         if (DrawButton(ui, "sel_carve", sel.CarveAbove ? "Clear Headroom" : "Keep Above", ix + 2 * (triW + gap), curY, triW, btnH, u, sel.CarveAbove))
         {
             p.Boxes[_selectedBoxIdx] = sel with { CarveAbove = !sel.CarveAbove };
-            ApplyProfileChange(s, p, immediatePreview: true, isCanal: isCanal);
+            ApplyProfileChange(s, p, immediatePreview: true, kind: kind);
         }
         curY += btnH + 0.006f * u;
 
@@ -818,39 +1050,39 @@ internal sealed partial class PlannerMode
             var half = Math.Max(1, sel.WidthCells / 2);
             var wCells = sel.WidthCells;
             p.Boxes[_selectedBoxIdx] = (sel with { MinX = -half, MaxX = -half + wCells }).Clamped();
-            ApplyProfileChange(s, p, immediatePreview: true, isCanal: isCanal);
+            ApplyProfileChange(s, p, immediatePreview: true, kind: kind);
         }
         if (DrawButton(ui, "sel_ground", "Y = 0", ix + (actW + gap), curY, actW, btnH * 0.90f, u, false))
         {
             var hCells = sel.HeightCells;
             p.Boxes[_selectedBoxIdx] = (sel with { MinY = 0, MaxY = hCells }).Clamped();
-            ApplyProfileChange(s, p, immediatePreview: true, isCanal: isCanal);
+            ApplyProfileChange(s, p, immediatePreview: true, kind: kind);
         }
         if (DrawButton(ui, "sel_dup", "Copy", ix + 2 * (actW + gap), curY, actW, btnH * 0.90f, u, false, enabled: canAdd))
         {
             var copy = (sel with { Name = sel.Name + " 2", MinY = sel.MaxY, MaxY = sel.MaxY + sel.HeightCells }).Clamped();
             p.Boxes.Add(copy);
             _selectedBoxIdx = p.Boxes.Count - 1;
-            ApplyProfileChange(s, p, immediatePreview: true, isCanal: isCanal);
+            ApplyProfileChange(s, p, immediatePreview: true, kind: kind);
         }
         if (DrawButton(ui, "sel_up", "Back", ix + 3 * (actW + gap), curY, actW, btnH * 0.90f, u, false, enabled: _selectedBoxIdx > 0))
         {
             (p.Boxes[_selectedBoxIdx - 1], p.Boxes[_selectedBoxIdx]) = (p.Boxes[_selectedBoxIdx], p.Boxes[_selectedBoxIdx - 1]);
             _selectedBoxIdx--;
-            ApplyProfileChange(s, p, immediatePreview: true, isCanal: isCanal);
+            ApplyProfileChange(s, p, immediatePreview: true, kind: kind);
         }
         if (DrawButton(ui, "sel_down", "Front", ix + 4 * (actW + gap), curY, actW, btnH * 0.90f, u, false, enabled: _selectedBoxIdx + 1 < p.Boxes.Count))
         {
             (p.Boxes[_selectedBoxIdx + 1], p.Boxes[_selectedBoxIdx]) = (p.Boxes[_selectedBoxIdx], p.Boxes[_selectedBoxIdx + 1]);
             _selectedBoxIdx++;
-            ApplyProfileChange(s, p, immediatePreview: true, isCanal: isCanal);
+            ApplyProfileChange(s, p, immediatePreview: true, kind: kind);
         }
         if (DrawButton(ui, "sel_del", "Delete", ix + 5 * (actW + gap), curY, actW, btnH * 0.90f, u, false, enabled: p.Boxes.Count > 1))
         {
             p.Boxes.RemoveAt(_selectedBoxIdx);
             _selectedBoxIdx = Math.Clamp(_selectedBoxIdx, 0, p.Boxes.Count - 1);
             CancelCutawayDrag();
-            ApplyProfileChange(s, p, immediatePreview: true, isCanal: isCanal);
+            ApplyProfileChange(s, p, immediatePreview: true, kind: kind);
         }
         curY += btnH * 0.90f + 0.008f * u;
 
@@ -951,8 +1183,26 @@ internal sealed partial class PlannerMode
         };
     }
 
-    private void DrawPresetsCard(UiDraw ui, PlannerClientConfig s, RoadProfile p, float x, float y, float w, float h, float u, bool creative, bool isCanal)
+    private static CrossSectionBox CreateDefaultBridgeBox(RoadProfile p, RoadBoxKind kind)
     {
+        var outer = (int)MathF.Ceiling(p.RightOuterCells);
+        var mat = p.FallbackMaterial;
+        return kind switch
+        {
+            RoadBoxKind.Roadway => new CrossSectionBox("Bridge Deck", kind, -3, 3, 0, 1, mat, Mirror: false, FillToGround: false, CarveAbove: true),
+            RoadBoxKind.Foundation => new CrossSectionBox("Deck Beam", kind, -outer, outer, -1, 0, 0, Mirror: false, FillToGround: false, CarveAbove: false).Clamped(),
+            RoadBoxKind.Curb => new CrossSectionBox("Curb", kind, outer, outer + 1, 0, 1, 0, Mirror: true, FillToGround: false, CarveAbove: true).Clamped(),
+            RoadBoxKind.Sidewalk => new CrossSectionBox("Walkway", kind, outer, outer + 2, 0, 1, 0, Mirror: true, FillToGround: false, CarveAbove: true).Clamped(),
+            RoadBoxKind.Wall => new CrossSectionBox("Parapet", kind, outer, outer + 1, 0, 3, 0, Mirror: true, FillToGround: false, CarveAbove: false).Clamped(),
+            RoadBoxKind.Median => new CrossSectionBox("Center Divider", kind, -1, 1, 0, 2, 0, Mirror: false, FillToGround: false, CarveAbove: true),
+            _ => new CrossSectionBox("Trim", RoadBoxKind.Custom, outer, outer + 1, 1, 2, 0, Mirror: true, FillToGround: false, CarveAbove: false).Clamped(),
+        };
+    }
+
+    private void DrawPresetsCard(UiDraw ui, PlannerClientConfig s, RoadProfile p, float x, float y, float w, float h, float u, bool creative, DetailsKind kind)
+    {
+        var isCanal = kind == DetailsKind.Canal;
+        var isBridge = kind == DetailsKind.Bridge;
         var right = x + w;
         ui.DrawRect(UiLayer.Window, x, y, right, y + h, CardBg, 0.006f * u, 0);
         ui.DrawRect(UiLayer.Window, x, y, right, y + h, GoldSoft, 0.006f * u, 1f);
@@ -964,11 +1214,12 @@ internal sealed partial class PlannerMode
         var gap = 0.006f * u;
         var btnH = 0.027f * u;
 
-        var activeName = isCanal ? s.ActiveCanalPreset : s.ActivePreset;
-        var customList = isCanal ? s.CustomCanalPresets : s.CustomPresets;
-        var specs = isCanal ? RoadPreset.CanalBuiltInSpecs : RoadPreset.BuiltInSpecs;
+        var activeName = isCanal ? s.ActiveCanalPreset : isBridge ? s.ActiveBridgePreset : s.ActivePreset;
+        var customList = isCanal ? s.CustomCanalPresets : isBridge ? s.CustomBridgePresets : s.CustomPresets;
+        var specs = isCanal ? RoadPreset.CanalBuiltInSpecs : isBridge ? RoadPreset.BridgeBuiltInSpecs : RoadPreset.BuiltInSpecs;
 
-        ui.DrawText(UiLayer.Window, ix, curY, isCanal ? "CANAL PRESETS (WITH MATERIALS)" : "ROAD PRESETS (WITH MATERIALS)", Gold, 0.0145f * u);
+        var title = isCanal ? "CANAL PRESETS (WITH MATERIALS)" : isBridge ? "BRIDGE PRESETS (WITH ARCH & PIERS)" : "ROAD PRESETS (WITH MATERIALS)";
+        ui.DrawText(UiLayer.Window, ix, curY, title, Gold, 0.0145f * u);
         curY += 0.022f * u;
 
         // Built-in presets (2-column grid, odd last preset spans full width).
@@ -983,7 +1234,7 @@ internal sealed partial class PlannerMode
             var bw = isLastOdd ? iw : halfW;
             var by = curY + row * (btnH + gap);
             if (DrawButton(ui, $"preset_bi_{i}", spec.Name, bx, by, bw, btnH, u, activeName.Equals(spec.Name, StringComparison.OrdinalIgnoreCase)))
-                ApplyBuiltInPreset(s, spec, creative, isCanal);
+                ApplyBuiltInPreset(s, spec, creative, kind);
             ui.Tooltip(spec.Description);
         }
         var builtInRows = (specs.Length + 1) / 2;
@@ -1016,12 +1267,13 @@ internal sealed partial class PlannerMode
             var trimmed = _presetName.Trim();
             // Bake effective materials into each solid saved box so loading the preset reproduces the exact palette.
             var bakedBoxes = p.Boxes.Select(b => b with { MaterialId = b.IsFluidOrAir ? (byte)0 : p.EffectiveMaterial(b) }).ToList();
-            var formatted = new RoadPreset(trimmed, bakedBoxes, BuiltIn: false).Format();
+            var formatted = new RoadPreset(trimmed, bakedBoxes, BuiltIn: false, Bridge: isBridge ? p.Bridge : null).Format();
             var existingIdx = customList.FindIndex(raw =>
                 RoadPreset.TryParse(raw, out var ep) && ep is not null && ep.Name.Equals(trimmed, StringComparison.OrdinalIgnoreCase));
             if (existingIdx >= 0) customList[existingIdx] = formatted;
             else customList.Add(formatted);
             if (isCanal) s.ActiveCanalPreset = trimmed;
+            else if (isBridge) s.ActiveBridgePreset = trimmed;
             else s.ActivePreset = trimmed;
             _presetName = "";
             SaveConfigLater();
@@ -1063,7 +1315,7 @@ internal sealed partial class PlannerMode
                     ui.DrawRect(UiLayer.Window, ar.MinX, ar.MinY, ar.MaxX, ar.MaxY,
                         ar.Hovered ? new Color(62, 76, 108, 220) : ButtonFill, 0.004f * u, 0);
                     ui.DrawRect(UiLayer.Window, ar.MinX, ar.MinY, ar.MaxX, ar.MaxY, GoldSoft, 0.004f * u, 1f);
-                    var tmpProf = new RoadProfile((byte)Math.Clamp(s.SelectedMaterial, 0, 255), cp.Boxes, levelElevation: isCanal);
+                    var tmpProf = new RoadProfile((byte)Math.Clamp(s.SelectedMaterial, 0, 255), cp.Boxes, levelElevation: isCanal, bridge: isBridge ? (cp.Bridge ?? new BridgeSpec()) : null);
                     ui.DrawText(UiLayer.Window, ar.MinX + 8, ar.MinY + (rowH - 0.0145f * u) / 2f,
                         $"{cp.Name} ({tmpProf.TotalWidthMetres:0.#}m · {cp.Boxes.Count})", White, 0.0145f * u, applyW - 14);
 
@@ -1078,7 +1330,7 @@ internal sealed partial class PlannerMode
                     nextRowY = afterApplyY + 2;
 
                     if (applyClicked)
-                        ApplyCustomPreset(s, cp, isCanal);
+                        ApplyCustomPreset(s, cp, kind);
                     else if (delClicked)
                     {
                         delIdx = i;
@@ -1100,8 +1352,10 @@ internal sealed partial class PlannerMode
         }
     }
 
-    private void ApplyBuiltInPreset(PlannerClientConfig s, RoadPreset.BuiltInSpec spec, bool creative, bool isCanal = false)
+    private void ApplyBuiltInPreset(PlannerClientConfig s, RoadPreset.BuiltInSpec spec, bool creative, DetailsKind kind = DetailsKind.Road)
     {
+        var isCanal = kind == DetailsKind.Canal;
+        var isBridge = kind == DetailsKind.Bridge;
         var boxes = RoadPreset.ResolveBuiltIn(
             spec,
             _materials,
@@ -1109,28 +1363,41 @@ internal sealed partial class PlannerMode
             (byte)Math.Clamp(s.SelectedMaterial, 0, 255));
         var fallback = boxes.FirstOrDefault(b => !b.IsFluidOrAir && b.MaterialId != 0)?.MaterialId
             ?? (byte)Math.Clamp(s.SelectedMaterial, 0, 255);
-        var nextProfile = new RoadProfile(fallback, boxes, levelElevation: isCanal, sealEnds: !isCanal || s.SealCanalEnds);
+        var nextProfile = new RoadProfile(
+            fallback,
+            boxes,
+            levelElevation: isCanal,
+            sealEnds: !isCanal || s.SealCanalEnds,
+            bridge: isBridge ? (spec.Bridge ?? new BridgeSpec()) : null);
         _selectedBoxIdx = 0;
         CancelCutawayDrag();
-        ApplyProfileChange(s, nextProfile, immediatePreview: true, presetName: spec.Name, isCanal: isCanal);
+        ApplyProfileChange(s, nextProfile, immediatePreview: true, presetName: spec.Name, kind: kind);
     }
 
-    private void ApplyCustomPreset(PlannerClientConfig s, RoadPreset cp, bool isCanal = false)
+    private void ApplyCustomPreset(PlannerClientConfig s, RoadPreset cp, DetailsKind kind = DetailsKind.Road)
     {
+        var isCanal = kind == DetailsKind.Canal;
+        var isBridge = kind == DetailsKind.Bridge;
         var fallback = cp.Boxes.FirstOrDefault(b => !b.IsFluidOrAir && b.MaterialId != 0)?.MaterialId
             ?? (byte)Math.Clamp(s.SelectedMaterial, 0, 255);
-        var loaded = new RoadProfile(fallback, cp.Boxes.Select(b => b with { }).ToList(), levelElevation: isCanal, sealEnds: !isCanal || s.SealCanalEnds);
+        var loaded = new RoadProfile(
+            fallback,
+            cp.Boxes.Select(b => b with { }).ToList(),
+            levelElevation: isCanal,
+            sealEnds: !isCanal || s.SealCanalEnds,
+            bridge: isBridge ? (cp.Bridge ?? BridgeSpec.FromConfig(s)) : null);
         _selectedBoxIdx = 0;
         CancelCutawayDrag();
-        ApplyProfileChange(s, loaded, immediatePreview: true, presetName: cp.Name, isCanal: isCanal);
+        ApplyProfileChange(s, loaded, immediatePreview: true, presetName: cp.Name, kind: kind);
         EnsureSelectedMaterialAllowed();
     }
 
-    private void ApplyProfileChange(PlannerClientConfig s, RoadProfile profile, bool immediatePreview, string? presetName = "", bool isCanal = false)
+    private void ApplyProfileChange(PlannerClientConfig s, RoadProfile profile, bool immediatePreview, string? presetName = "", DetailsKind kind = DetailsKind.Road)
     {
         if (presetName is not null)
         {
-            if (isCanal) s.ActiveCanalPreset = presetName;
+            if (kind == DetailsKind.Canal) s.ActiveCanalPreset = presetName;
+            else if (kind == DetailsKind.Bridge) s.ActiveBridgePreset = presetName;
             else s.ActivePreset = presetName;
         }
         profile.SaveToConfig(s);

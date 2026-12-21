@@ -35,6 +35,9 @@ public sealed class PlannerClientConfig
     [Comment("Highlight lava and shroud lava hazard zones on the map.")]
     public bool ShowHazards { get; set; } = true;
 
+    [Comment("Show previously built City Planner roads, canals, bridges, and plots as editable network edges on the map.")]
+    public bool ShowNetwork { get; set; } = true;
+
     [Comment("Default road width in metres (1 to 8).")]
     public int RoadWidthMetres { get; set; } = 3;
 
@@ -67,6 +70,45 @@ public sealed class PlannerClientConfig
 
     [Comment("Seal open canal ends with waterproof quay walls so water stays inside (turn off to join a lake or river).")]
     public bool SealCanalEnds { get; set; } = true;
+
+    [Comment("Name of the last selected bridge preset (empty if customized).")]
+    public string ActiveBridgePreset { get; set; } = "Stone Arch Bridge";
+
+    [Comment("Active bridge cross-section boxes edited in Bridge Details.")]
+    public List<string> CurrentBridgeBoxes { get; set; } = [];
+
+    [Comment("Saved custom bridge presets (including cross-section boxes, arch, clearance, and piers).")]
+    public List<string> CustomBridgePresets { get; set; } = [];
+
+    [Comment("Bridge deck clearance above bank/water elevation in 0.5 m voxel cells (0 to 8).")]
+    public int BridgeDeckClearanceCells { get; set; } = 2;
+
+    [Comment("Bridge mid-span parabolic arch rise in 0.5 m voxel cells (0 = flat deck, up to 8).")]
+    public int BridgeArchRiseCells { get; set; } = 4;
+
+    [Comment("Spacing between bridge support piers in 0.5 m cells (0 = clear span / no piers, 6 to 24).")]
+    public int BridgePierSpacingCells { get; set; } = 16;
+
+    [Comment("Longitudinal thickness of bridge support piers in 0.5 m cells (1 to 4).")]
+    public int BridgePierWidthCells { get; set; } = 2;
+
+    [Comment("Override voxel material id for bridge piers & underside vault (0 = match bridge deck/wall).")]
+    public int BridgePierMaterialId { get; set; }
+
+    [Comment("Shape curved stone vaults underneath bridge spans between piers and abutments.")]
+    public bool BridgeVaultedUnderside { get; set; } = true;
+
+    [Comment("Automatically split roads crossing planned canals or existing water into Road -> Bridge -> Road.")]
+    public bool AutoBridgeEnabled { get; set; } = true;
+
+    [Comment("Automatically adjust auto-bridge deck width to match the crossing road's roadway width.")]
+    public bool AutoBridgeMatchWidth { get; set; } = true;
+
+    [Comment("Also auto-bridge when a road crosses a deep dry ravine or terrain drop.")]
+    public bool AutoBridgeRavines { get; set; }
+
+    [Comment("Minimum terrain drop below graded road line (in metres) that triggers a ravine auto-bridge.")]
+    public float AutoBridgeRavineDepthMetres { get; set; } = 3.5f;
 
     [Comment("Draw freeform multi-corner polygon plots instead of axis-aligned rectangles.")]
     public bool PolygonPlots { get; set; }

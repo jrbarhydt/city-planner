@@ -45,16 +45,17 @@ public sealed class CityPlannerMod : Mod
         if (Ui.Available)
         {
             _clientConfig = Config.Register<PlannerClientConfig>(ConfigKind.Client);
-            _mode = new PlannerMode(Log, _clientConfig, SendToServer, SendToServer, SendToServer, SendToServer, Context.Scheduler.Post);
+            _mode = new PlannerMode(Log, _clientConfig, SendToServer, SendToServer, SendToServer, SendToServer, SendToServer, Context.Scheduler.Post);
         }
 
         // Register in the same order on both sides; raise the version whenever a message changes.
-        _channel = Network.Channel(ChannelName, "13", maxMessageBytes: 512 * 1024)
+        _channel = Network.Channel(ChannelName, "14", maxMessageBytes: 512 * 1024)
             .Register<PlannerState>((m, _) => _mode?.OnState(m), NetDirection.ToClient)
             .Register<MaterialList>((m, _) => _mode?.OnMaterials(m), NetDirection.ToClient)
             .Register<LearnedMaterials>((m, _) => _mode?.OnLearnedMaterials(m), NetDirection.ToClient)
             .Register<MapRequest>((m, ctx) => Context.Scheduler.Post(() => _ = HandleMapRequest(ctx.Player, m)), NetDirection.ToServer)
             .Register<MapSnapshot>((m, _) => _mode?.OnMapSnapshot(m), NetDirection.ToClient)
+            .Register<NetworkSnapshot>((m, _) => _mode?.OnNetworkSnapshot(m), NetDirection.ToClient)
             .Register<RoadPreviewRequest>((m, ctx) => Context.Scheduler.Post(() => _ = HandlePreviewRequest(ctx.Player, m)), NetDirection.ToServer)
             .Register<PlotPreviewRequest>((m, ctx) => Context.Scheduler.Post(() => _ = HandlePreviewRequest(ctx.Player, m)), NetDirection.ToServer)
             .Register<BlueprintPreviewRequest>((m, ctx) => Context.Scheduler.Post(() => _ = HandlePreviewRequest(ctx.Player, m)), NetDirection.ToServer)
@@ -62,6 +63,7 @@ public sealed class CityPlannerMod : Mod
             .Register<RoadBuildRequest>((m, ctx) => Context.Scheduler.Post(() => _ = HandleRoadBuildRequest(ctx.Player, m)), NetDirection.ToServer)
             .Register<PlotBuildRequest>((m, ctx) => Context.Scheduler.Post(() => _ = HandlePlotBuildRequest(ctx.Player, m)), NetDirection.ToServer)
             .Register<BlueprintBuildRequest>((m, ctx) => Context.Scheduler.Post(() => _ = HandleBlueprintBuildRequest(ctx.Player, m)), NetDirection.ToServer)
+            .Register<NetworkRemoveRequest>((m, ctx) => Context.Scheduler.Post(() => _ = HandleNetworkRemoveRequest(ctx.Player, m)), NetDirection.ToServer)
             .Register<RoadBuildResult>((m, _) => _mode?.OnRoadBuild(m), NetDirection.ToClient)
             .Register<RoadUndoRequest>((m, ctx) => Context.Scheduler.Post(() => _ = HandleRoadUndoRequest(ctx.Player, m)), NetDirection.ToServer)
             .Register<RoadUndoResult>((m, _) => _mode?.OnRoadUndo(m), NetDirection.ToClient)
@@ -161,6 +163,8 @@ public sealed class CityPlannerMod : Mod
 
             var snapshot = await _scanner!.ScanAsync(player, request.Seq);
             _channel!.SendTo(playerId, snapshot);
+            if (snapshot.Ok)
+                _channel!.SendTo(playerId, _planner!.GetNetworkForPlayer(player));
         }
         catch (Exception e)
         {
@@ -274,11 +278,39 @@ public sealed class CityPlannerMod : Mod
             if (Players.Find(playerId) is not { } player) return;
             var result = await _planner!.BuildBlueprintAsync(player, request);
             _channel!.SendTo(playerId, result);
+            if (result.Ok)
+                _channel!.SendTo(playerId, _planner!.GetNetworkForPlayer(player));
         }
         catch (Exception e)
         {
             Log.Warn($"blueprint build failed for player {playerId.Value}: {e}");
             _channel!.SendTo(playerId, new RoadBuildResult(request.Seq, false, "Build failed. See kiln.log.", 0, 0, 0, _planner!.UndoCount(playerId)));
+        }
+        finally
+        {
+            _acting.Remove(playerId);
+        }
+    }
+
+    private async Task HandleNetworkRemoveRequest(EntityId playerId, NetworkRemoveRequest request)
+    {
+        if (!_acting.Add(playerId))
+        {
+            _channel!.SendTo(playerId, new RoadBuildResult(request.Seq, false, "Another build or undo is still finishing.", 0, 0, 0, _planner!.UndoCount(playerId)));
+            return;
+        }
+        try
+        {
+            if (Players.Find(playerId) is not { } player) return;
+            var result = await _planner!.RemoveNetworkItemAsync(player, request);
+            _channel!.SendTo(playerId, result);
+            if (result.Ok)
+                _channel!.SendTo(playerId, _planner!.GetNetworkForPlayer(player));
+        }
+        catch (Exception e)
+        {
+            Log.Warn($"network remove failed for player {playerId.Value}: {e}");
+            _channel!.SendTo(playerId, new RoadBuildResult(request.Seq, false, "Remove failed. See kiln.log.", 0, 0, 0, _planner!.UndoCount(playerId)));
         }
         finally
         {
@@ -298,6 +330,8 @@ public sealed class CityPlannerMod : Mod
             if (Players.Find(playerId) is not { } player) return;
             var result = await _planner!.UndoAsync(player, request);
             _channel!.SendTo(playerId, result);
+            if (result.Ok)
+                _channel!.SendTo(playerId, _planner!.GetNetworkForPlayer(player));
         }
         catch (Exception e)
         {

@@ -13,6 +13,7 @@ internal sealed partial class PlannerMode(
     Action<MapRequest> requestMap,
     Action<BlueprintPreviewRequest> requestPreview,
     Action<BlueprintBuildRequest> requestBuild,
+    Action<NetworkRemoveRequest> requestNetworkRemove,
     Action<RoadUndoRequest> requestUndo,
     Action<Action> onTick) : IDisposable
 {
@@ -37,8 +38,8 @@ internal sealed partial class PlannerMode(
     private readonly Queue<(UiImage Image, ulong FreeAtFrame)> _retiredImages = [];
     private bool _renderedContours;
 
-    private enum PlannerTool : byte { Roads = 0, Canals = 1, Plots = 2 }
-    private enum SelectedPlanKind : byte { None = 0, Chain = 1, Plot = 2 }
+    private enum PlannerTool : byte { Roads = 0, Canals = 1, Bridges = 2, Plots = 3 }
+    private enum SelectedPlanKind : byte { None = 0, Chain = 1, Plot = 2, BuiltNetwork = 3 }
 
     // Unified multi-style blueprint plan state (mutated on the render thread inside DrawMenu).
     private PlannerTool _tool = PlannerTool.Roads;
@@ -52,6 +53,9 @@ internal sealed partial class PlannerMode(
     private Dictionary<(int X, int Z), RoadCell>? _combinedOverlay;
     private SelectedPlanKind _selPlanKind;
     private int _selPlanIdx = -1;
+    private long _selNetworkEntryId;
+    private long _hoverNetworkEntryId;
+    private volatile List<BuiltNetworkItem> _networkItems = [];
     private volatile RoadPreviewResult? _preview;
     private volatile bool _previewLoading;
     private int _previewSeq;
@@ -245,6 +249,41 @@ internal sealed partial class PlannerMode(
             }
         }
 
+        // Seed default Stone Arch Bridge preset on first load, or sanitize Survival unlocks.
+        if (s.CurrentBridgeBoxes.Count == 0)
+        {
+            var defaultBrSpec = RoadPreset.BridgeBuiltInSpecs.Length > 2 ? RoadPreset.BridgeBuiltInSpecs[2] : RoadPreset.BridgeBuiltInSpecs[0];
+            var brBoxes = RoadPreset.ResolveBuiltIn(defaultBrSpec, all, IsMaterialAllowed, (byte)Math.Clamp(s.SelectedMaterial, 0, 255));
+            var brProfile = new RoadProfile((byte)Math.Clamp(s.SelectedMaterial, 0, 255), brBoxes, levelElevation: false, sealEnds: false, bridge: defaultBrSpec.Bridge ?? new BridgeSpec());
+            brProfile.SaveToConfig(s);
+            s.ActiveBridgePreset = defaultBrSpec.Name;
+            changed = true;
+        }
+        else
+        {
+            var brProfile = RoadProfile.BridgeFromConfig(s);
+            var brChanged = false;
+            for (var i = 0; i < brProfile.Boxes.Count; i++)
+            {
+                var b = brProfile.Boxes[i];
+                if (!b.IsFluidOrAir && b.MaterialId != 0 && !IsMaterialAllowed(b.MaterialId))
+                {
+                    brProfile.Boxes[i] = b with { MaterialId = 0 };
+                    brChanged = true;
+                }
+            }
+            if (brProfile.Bridge is { PierMaterialId: not 0 } brSpec && !IsMaterialAllowed(brSpec.PierMaterialId))
+            {
+                s.BridgePierMaterialId = 0;
+                brChanged = true;
+            }
+            if (brChanged)
+            {
+                brProfile.SaveToConfig(s);
+                changed = true;
+            }
+        }
+
         // Seed default Walled Estate plot preset with unlocked materials on first load, or sanitize Survival unlocks.
         if (string.IsNullOrWhiteSpace(s.CurrentPlotProfile))
         {
@@ -335,6 +374,13 @@ internal sealed partial class PlannerMode(
         _pendingPng = TopoRenderer.EncodeWithOverlay(decoded, _basePixels, overlayCols, log, logTiming: true);
         if (sameBase && !_clearPlanOnNextFrame && HasAnyActivePlan())
             SchedulePreview(immediate: true);
+    }
+
+    public void OnNetworkSnapshot(NetworkSnapshot snapshot)
+    {
+        _networkItems = snapshot.Items;
+        if (_selPlanKind == SelectedPlanKind.BuiltNetwork && !snapshot.Items.Any(i => i.EntryId == _selNetworkEntryId))
+            ClearPlanSelection();
     }
 
     public void OnRoadPreview(RoadPreviewResult result)
@@ -529,15 +575,58 @@ internal sealed partial class PlannerMode(
     private IReadOnlyDictionary<(int X, int Z), RoadCell>? CurrentOverlayColumns() =>
         _combinedOverlay is { Count: > 0 } ? _combinedOverlay : null;
 
-    private RoadProfile ActiveProfile(PlannerClientConfig s) =>
-        _tool == PlannerTool.Canals ? RoadProfile.CanalFromConfig(s) : RoadProfile.FromConfig(s);
+    private RoadProfile ActiveProfile(PlannerClientConfig s) => _tool switch
+    {
+        PlannerTool.Canals => RoadProfile.CanalFromConfig(s),
+        PlannerTool.Bridges => RoadProfile.BridgeFromConfig(s),
+        _ => RoadProfile.FromConfig(s),
+    };
 
     private string ActiveStyleLabel(PlannerClientConfig s) => _tool switch
     {
         PlannerTool.Canals => string.IsNullOrWhiteSpace(s.ActiveCanalPreset) ? "Custom Canal" : s.ActiveCanalPreset,
+        PlannerTool.Bridges => string.IsNullOrWhiteSpace(s.ActiveBridgePreset) ? "Custom Bridge" : s.ActiveBridgePreset,
         PlannerTool.Plots => string.IsNullOrWhiteSpace(s.ActivePlotPreset) ? "Custom Plot" : s.ActivePlotPreset,
         _ => string.IsNullOrWhiteSpace(s.ActivePreset) ? "Custom Road" : s.ActivePreset,
     };
+
+    private static string ActiveBridgeStyleLabel(PlannerClientConfig s) =>
+        string.IsNullOrWhiteSpace(s.ActiveBridgePreset) ? "Custom Bridge" : s.ActiveBridgePreset;
+
+    private bool HasAnyReplacement()
+    {
+        foreach (var pc in _chains)
+            if (pc.ReplacingEntryId != 0) return true;
+        foreach (var pp in _plots)
+            if (pp.ReplacingEntryId != 0) return true;
+        return false;
+    }
+
+    private bool IsEntryBeingEdited(long entryId)
+    {
+        if (entryId == 0) return false;
+        foreach (var pc in _chains)
+            if (pc.ReplacingEntryId == entryId) return true;
+        foreach (var pp in _plots)
+            if (pp.ReplacingEntryId == entryId) return true;
+        return false;
+    }
+
+    private BuiltNetworkItem? FindNetworkItem(long entryId)
+    {
+        if (entryId == 0) return null;
+        var items = _networkItems;
+        for (var i = 0; i < items.Count; i++)
+            if (items[i].EntryId == entryId) return items[i];
+        return null;
+    }
+
+    private void SelectBuiltNetworkItem(long entryId)
+    {
+        _selPlanKind = SelectedPlanKind.BuiltNetwork;
+        _selPlanIdx = -1;
+        _selNetworkEntryId = entryId;
+    }
 
     private void SetActiveTool(PlannerTool next)
     {
@@ -555,12 +644,14 @@ internal sealed partial class PlannerMode(
     {
         _selPlanKind = kind;
         _selPlanIdx = idx;
+        _selNetworkEntryId = 0;
     }
 
     private void ClearPlanSelection()
     {
         _selPlanKind = SelectedPlanKind.None;
         _selPlanIdx = -1;
+        _selNetworkEntryId = 0;
     }
 
     private void RestyleSelectedPlanItem(PlannerClientConfig s)
@@ -568,12 +659,25 @@ internal sealed partial class PlannerMode(
         if (_selPlanKind == SelectedPlanKind.Chain && _selPlanIdx >= 0 && _selPlanIdx < _chains.Count)
         {
             var pc = _chains[_selPlanIdx];
-            var isCanal = _tool == PlannerTool.Canals || (_tool == PlannerTool.Plots && (pc.Profile.LevelElevation || pc.Profile.HasWater));
-            pc.Profile = (isCanal ? RoadProfile.CanalFromConfig(s) : RoadProfile.FromConfig(s)).Clone();
-            pc.HugTerrain = !isCanal && s.HugTerrain;
-            pc.StyleName = isCanal
-                ? (string.IsNullOrWhiteSpace(s.ActiveCanalPreset) ? "Custom Canal" : s.ActiveCanalPreset)
-                : (string.IsNullOrWhiteSpace(s.ActivePreset) ? "Custom Road" : s.ActivePreset);
+            var isBridge = _tool == PlannerTool.Bridges || pc.Profile.IsBridge;
+            var isCanal = !isBridge && (_tool == PlannerTool.Canals || (_tool == PlannerTool.Plots && (pc.Profile.LevelElevation || pc.Profile.HasWater)));
+            if (isBridge)
+            {
+                var nextBr = RoadProfile.BridgeFromConfig(s);
+                if (s.AutoBridgeMatchWidth)
+                    nextBr = nextBr.WithAutoWidth(pc.Profile.RoadwayHalfCells());
+                pc.Profile = nextBr.Clone();
+                pc.HugTerrain = false;
+                pc.StyleName = ActiveBridgeStyleLabel(s);
+            }
+            else
+            {
+                pc.Profile = (isCanal ? RoadProfile.CanalFromConfig(s) : RoadProfile.FromConfig(s)).Clone();
+                pc.HugTerrain = !isCanal && s.HugTerrain;
+                pc.StyleName = isCanal
+                    ? (string.IsNullOrWhiteSpace(s.ActiveCanalPreset) ? "Custom Canal" : s.ActiveCanalPreset)
+                    : (string.IsNullOrWhiteSpace(s.ActivePreset) ? "Custom Road" : s.ActivePreset);
+            }
             OnPlanEdited(immediatePreview: true);
         }
         else if (_selPlanKind == SelectedPlanKind.Plot && _selPlanIdx >= 0 && _selPlanIdx < _plots.Count)
@@ -581,6 +685,71 @@ internal sealed partial class PlannerMode(
             var pp = _plots[_selPlanIdx];
             pp.Profile = PlotProfile.FromConfig(s).Clone();
             pp.StyleName = string.IsNullOrWhiteSpace(s.ActivePlotPreset) ? "Custom Plot" : s.ActivePlotPreset;
+            OnPlanEdited(immediatePreview: true);
+        }
+        else if (_selPlanKind == SelectedPlanKind.BuiltNetwork && FindNetworkItem(_selNetworkEntryId) is { } built)
+        {
+            LoadBuiltNetworkItemForEdit(s, built, restyleImmediately: true);
+        }
+    }
+
+    private void LoadBuiltNetworkItemForEdit(PlannerClientConfig s, BuiltNetworkItem built, bool restyleImmediately)
+    {
+        if (_building || IsEntryBeingEdited(built.EntryId)) return;
+        FinishActiveChain();
+        FinishActivePlot();
+
+        if (built.Plot is { } pp)
+        {
+            var clone = pp.Clone();
+            clone.ReplacingEntryId = built.EntryId;
+            if (restyleImmediately)
+            {
+                clone.Profile = PlotProfile.FromConfig(s).Clone();
+                clone.StyleName = string.IsNullOrWhiteSpace(s.ActivePlotPreset) ? "Custom Plot" : s.ActivePlotPreset;
+            }
+            _plots.Add(clone);
+            _tool = PlannerTool.Plots;
+            SelectPlanItem(SelectedPlanKind.Plot, _plots.Count - 1);
+            OnPlanEdited(immediatePreview: true);
+        }
+        else if (built.Chain is { } pc)
+        {
+            var clone = pc.Clone();
+            clone.ReplacingEntryId = built.EntryId;
+            if (clone.Profile.IsBridge)
+            {
+                _tool = PlannerTool.Bridges;
+                if (restyleImmediately)
+                {
+                    var nextBr = RoadProfile.BridgeFromConfig(s);
+                    if (s.AutoBridgeMatchWidth)
+                        nextBr = nextBr.WithAutoWidth(clone.Profile.RoadwayHalfCells());
+                    clone.Profile = nextBr.Clone();
+                    clone.StyleName = ActiveBridgeStyleLabel(s);
+                }
+            }
+            else if (clone.Profile.LevelElevation || clone.Profile.HasWater)
+            {
+                _tool = PlannerTool.Canals;
+                if (restyleImmediately)
+                {
+                    clone.Profile = RoadProfile.CanalFromConfig(s).Clone();
+                    clone.StyleName = string.IsNullOrWhiteSpace(s.ActiveCanalPreset) ? "Custom Canal" : s.ActiveCanalPreset;
+                }
+            }
+            else
+            {
+                _tool = PlannerTool.Roads;
+                if (restyleImmediately)
+                {
+                    clone.Profile = RoadProfile.FromConfig(s).Clone();
+                    clone.HugTerrain = s.HugTerrain && !clone.Profile.HasDetails;
+                    clone.StyleName = string.IsNullOrWhiteSpace(s.ActivePreset) ? "Custom Road" : s.ActivePreset;
+                }
+            }
+            _chains.Add(clone);
+            SelectPlanItem(SelectedPlanKind.Chain, _chains.Count - 1);
             OnPlanEdited(immediatePreview: true);
         }
     }
@@ -605,6 +774,42 @@ internal sealed partial class PlannerMode(
             ClearPlanSelection();
             OnPlanEdited(immediatePreview: true);
         }
+        else if (_selPlanKind == SelectedPlanKind.BuiltNetwork && _selNetworkEntryId != 0 && !_building)
+        {
+            var entryId = _selNetworkEntryId;
+            var name = FindNetworkItem(entryId)?.StyleName ?? "built item";
+            ClearPlanSelection();
+            var seq = (uint)Interlocked.Increment(ref _buildSeq);
+            _building = true;
+            SetFeedback($"Removing {name}...", isError: false);
+            var req = new NetworkRemoveRequest(seq, entryId, config.Value.GiveBackToChests);
+            Client.Post(() => requestNetworkRemove(req));
+        }
+    }
+
+    private bool MoveChainAnchorWithWelds(int chainIdx, int ptIdx, RoadPoint moved)
+    {
+        if (chainIdx < 0 || chainIdx >= _chains.Count) return false;
+        var chain = _chains[chainIdx].Chain;
+        if (ptIdx < 0 || ptIdx >= chain.Points.Count) return false;
+        var oldPt = chain.Points[ptIdx];
+        if (oldPt == moved) return false;
+        chain.Points[ptIdx] = moved;
+
+        // If dragging an endpoint where a Bridge meets a Road (or two chains share an abutment), keep them welded together!
+        var isEndpoint = ptIdx == 0 || ptIdx == chain.Points.Count - 1;
+        if (isEndpoint)
+        {
+            for (var ci = 0; ci < _chains.Count; ci++)
+            {
+                if (ci == chainIdx) continue;
+                var other = _chains[ci].Chain;
+                if (other.Points.Count == 0) continue;
+                if (other.Points[0] == oldPt) other.Points[0] = moved;
+                if (other.Points.Count > 1 && other.Points[^1] == oldPt) other.Points[^1] = moved;
+            }
+        }
+        return true;
     }
 
     private bool CanBuildNow()
@@ -640,11 +845,13 @@ internal sealed partial class PlannerMode(
 
         var seq = (uint)Interlocked.Increment(ref _buildSeq);
         _building = true;
-        var hasRoads = chainCopy.Any(c => !c.Profile.HasWater && !c.Profile.LevelElevation);
+        var hasRoads = chainCopy.Any(c => !c.Profile.HasWater && !c.Profile.LevelElevation && !c.Profile.IsBridge);
         var hasCanals = chainCopy.Any(c => c.Profile.HasWater || c.Profile.LevelElevation);
+        var hasBridges = chainCopy.Any(c => c.Profile.IsBridge);
         var hasPlots = plotCopy.Count > 0;
-        var kinds = (hasRoads ? 1 : 0) + (hasCanals ? 1 : 0) + (hasPlots ? 1 : 0);
-        SetFeedback(kinds > 1 ? "Building city plan..." : hasCanals ? "Building canal..." : hasPlots ? "Building plot..." : "Building road...", isError: false);
+        var kinds = (hasRoads ? 1 : 0) + (hasCanals ? 1 : 0) + (hasBridges ? 1 : 0) + (hasPlots ? 1 : 0);
+        var verb = HasAnyReplacement() ? "Updating" : "Building";
+        SetFeedback(kinds > 1 ? $"{verb} city plan..." : hasBridges ? $"{verb} bridge..." : hasCanals ? $"{verb} canal..." : hasPlots ? $"{verb} plot..." : $"{verb} road...", isError: false);
 
         var req = new BlueprintBuildRequest(seq, s.GiveBackToChests, chainCopy, plotCopy);
         Client.Post(() => requestBuild(req));
@@ -689,6 +896,7 @@ internal sealed partial class PlannerMode(
         var active = _activeChain.Chain;
         if (active.Points[^1] == pt) return;
 
+        RoadPoint? segControl = null;
         if (s.CurvedRoads)
         {
             if (_pendingBend is null)
@@ -696,20 +904,85 @@ internal sealed partial class PlannerMode(
                 _pendingBend = pt;
                 return;
             }
-            if (active.Points.Count >= RoadPreviewRequest.MaxPointsPerChain) return;
-            active.Points.Add(pt);
-            active.Controls.Add(_pendingBend.Value);
+            segControl = _pendingBend.Value;
             _pendingBend = null;
-            OnPlanEdited(immediatePreview: true);
         }
         else
         {
             _pendingBend = null;
-            if (active.Points.Count >= RoadPreviewRequest.MaxPointsPerChain) return;
-            active.Points.Add(pt);
-            active.Controls.Add(null);
-            OnPlanEdited(immediatePreview: true);
         }
+
+        // Auto-Bridge 3-way split (Road -> Bridge -> Road) when a road segment crosses planned canals, existing water, or deep ravines.
+        if (_tool == PlannerTool.Roads && !_activeChain.Profile.IsBridge && _map is { } map && s.AutoBridgeEnabled)
+        {
+            var tail = active.Points[^1];
+            var pieces = BridgeAutoSplit.Analyze(
+                tail, segControl, pt, map, _footprint,
+                s.AutoBridgeEnabled, s.AutoBridgeRavines, s.AutoBridgeRavineDepthMetres);
+
+            if (pieces.Count > 1 || (pieces.Count == 1 && pieces[0].IsBridge))
+            {
+                var roadProf = _activeChain.Profile;
+                var roadHug = _activeChain.HugTerrain;
+                var roadStyle = _activeChain.StyleName;
+                var bridgeProfBase = RoadProfile.BridgeFromConfig(s);
+                if (s.AutoBridgeMatchWidth)
+                    bridgeProfBase = bridgeProfBase.WithAutoWidth(roadProf.RoadwayHalfCells());
+                var bridgeStyle = ActiveBridgeStyleLabel(s);
+
+                var currentRoad = _activeChain;
+                var firstBridgeIdx = -1;
+
+                for (var pi = 0; pi < pieces.Count; pi++)
+                {
+                    var piece = pieces[pi];
+                    if (!piece.IsBridge)
+                    {
+                        if (pi == 0 && currentRoad is not null && currentRoad.Chain.Points.Count < RoadPreviewRequest.MaxPointsPerChain)
+                        {
+                            currentRoad.Chain.Points.Add(piece.B);
+                            currentRoad.Chain.Controls.Add(piece.Control);
+                        }
+                        else if (_chains.Count < RoadPreviewRequest.MaxChains)
+                        {
+                            var rc = new RoadChain([piece.A, piece.B], [piece.Control]);
+                            currentRoad = new PlannedChain(roadProf.Clone(), roadHug, rc, roadStyle);
+                            _chains.Add(currentRoad);
+                        }
+                    }
+                    else
+                    {
+                        // If the active road only had 1 anchor point (bridge started immediately at tail), drop the empty 1-pt stub.
+                        if (pi == 0 && currentRoad is not null && currentRoad.Chain.Points.Count < 2)
+                            _chains.Remove(currentRoad);
+                        currentRoad = null;
+
+                        if (_chains.Count < RoadPreviewRequest.MaxChains)
+                        {
+                            var bc = new RoadChain([piece.A, piece.B], [piece.Control]);
+                            var bridgeChain = new PlannedChain(bridgeProfBase.Clone(), hugTerrain: false, bc, bridgeStyle);
+                            _chains.Add(bridgeChain);
+                            if (firstBridgeIdx < 0) firstBridgeIdx = _chains.Count - 1;
+                        }
+                    }
+                }
+
+                // Keep the trailing Road chain active so the player can seamlessly keep clicking past the bridge!
+                _activeChain = currentRoad;
+                if (firstBridgeIdx >= 0)
+                    SelectPlanItem(SelectedPlanKind.Chain, firstBridgeIdx);
+                else if (_chains.Count > 0)
+                    SelectPlanItem(SelectedPlanKind.Chain, _chains.Count - 1);
+
+                OnPlanEdited(immediatePreview: true);
+                return;
+            }
+        }
+
+        if (active.Points.Count >= RoadPreviewRequest.MaxPointsPerChain) return;
+        active.Points.Add(pt);
+        active.Controls.Add(segControl);
+        OnPlanEdited(immediatePreview: true);
     }
 
     private bool FinishActiveChain()
