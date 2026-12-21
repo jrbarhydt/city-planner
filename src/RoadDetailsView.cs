@@ -166,51 +166,23 @@ internal sealed partial class PlannerMode
         var deckHCells = Math.Max(1, 1 - minBoxY);
         var railHCells = Math.Max(0, maxBoxY - 1);
 
-        var numBays = spec.PierSpacingCells > 0 && sampleSpanCells >= spec.PierSpacingCells * 1.15f
-            ? Math.Max(2, (int)MathF.Round(sampleSpanCells / spec.PierSpacingCells))
-            : 1;
-
         for (var i = 0; i < slices; i++)
         {
             var t = (i + 0.5f) / slices;
-            var distEnd = MathF.Min(t, 1f - t);
-            var rampU = Math.Clamp(distEnd / 0.22f, 0f, 1f);
-            var ramp = rampU * rampU * (3f - 2f * rampU);
-            var extraY = ramp * spec.DeckClearanceCells + 4f * t * (1f - t) * spec.ArchRiseCells;
+            var (extraY, isPier, vaultDrop) = RoadGeometry.EvalBridgeLongitudinal(spec, t, sampleSpanCells);
 
             var sx0 = spanX0 + i * sliceW;
             var sx1 = sx0 + sliceW + 0.6f;
             var deckTopY = Math.Max(dy0 + 6f, baseGroundY - (extraY + 1f) * pxPerCellY);
             var deckBotY = Math.Min(dy1 - 2f, deckTopY + deckHCells * pxPerCellY);
 
-            // Vaulted underside arch.
-            var arcPos = t * sampleSpanCells;
-            var isAbut = arcPos <= 1.5f || (sampleSpanCells - arcPos) <= 1.5f;
-            var isPier = isAbut;
-            if (numBays > 1)
-            {
-                var halfPier = MathF.Max(0.6f, spec.PierWidthCells * 0.5f);
-                for (var k = 1; k < numBays; k++)
-                {
-                    if (MathF.Abs(arcPos - sampleSpanCells * (k / (float)numBays)) <= halfPier)
-                    {
-                        isPier = true;
-                        break;
-                    }
-                }
-            }
-
             if (isPier)
             {
                 ui.DrawRect(UiLayer.Window, sx0, deckBotY, sx1, bedTopY, ZoneFoundFill, 0, 0);
             }
-            else if (spec.VaultedUnderside)
+            else if (vaultDrop > 0)
             {
-                var bayPos = t * numBays;
-                var bayT = bayPos - MathF.Floor(bayPos);
-                var uu = 2f * bayT - 1f;
-                var maxV = Math.Clamp(spec.ArchRiseCells + 2, 2, 7);
-                var vDrop = uu * uu * maxV * pxPerCellY;
+                var vDrop = vaultDrop * pxPerCellY;
                 if (vDrop > 1f)
                     ui.DrawRect(UiLayer.Window, sx0, deckBotY, sx1, Math.Min(bedTopY, deckBotY + vDrop), ZoneFoundFill, 0, 0);
             }
@@ -1280,10 +1252,14 @@ internal sealed partial class PlannerMode
         }
         curY += inputH + 0.007f * u;
 
-        // Bottom "Back to Map" button pinned to bottom of card.
+        // Bottom "Back to Map" button (+ big green "Apply Style" button above it whenever the selected item's style changed!).
         var backBtnH = 0.031f * u;
         var backBtnY = y + h - pad - backBtnH;
-        var listH = Math.Max(0.04f * u, backBtnY - curY - 0.007f * u);
+        var applyName = "";
+        var showApply = SelectedMatchesKind(kind) && IsSelectedStyleChanged(s, out applyName);
+        var applyBtnH = showApply ? 0.031f * u : 0f;
+        var applyBtnY = backBtnY - (showApply ? applyBtnH + gap : 0f);
+        var listH = Math.Max(0.04f * u, applyBtnY - curY - 0.007f * u);
 
         ui.DrawRect(UiLayer.Window, ix, curY, ix + iw, curY + listH, PanelBg, 0.004f * u, 0);
         Place(ui, ix + 4, curY + 4);
@@ -1344,6 +1320,17 @@ internal sealed partial class PlannerMode
             }
         }
         ui.EndChild();
+
+        if (showApply)
+        {
+            if (DrawApplyStyleButton(ui, "det_apply_style", $"Apply Style ({applyName})", ix, applyBtnY, iw, applyBtnH, u, enabled: !_building))
+            {
+                RestyleSelectedPlanItem(s);
+                CancelCutawayDrag();
+                _tab = PlannerTab.Map;
+            }
+            ui.Tooltip("Apply this style to the selected item on the map and return to the Map.");
+        }
 
         if (DrawPrimaryButton(ui, "back_to_map", "Back to Map", ix, backBtnY, iw, backBtnH, u, enabled: true))
         {

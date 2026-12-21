@@ -160,6 +160,9 @@ public sealed class PlotProfile
         return found;
     }
 
+    public bool ContentEquals(PlotProfile other) =>
+        FallbackMaterial == other.FallbackMaterial && FormatData() == other.FormatData();
+
     public PlotProfile Clone() => new(
         FallbackMaterial,
         PadMaterial,

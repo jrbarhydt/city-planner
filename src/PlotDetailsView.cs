@@ -842,7 +842,11 @@ internal sealed partial class PlannerMode
 
         var backBtnH = 0.031f * u;
         var backBtnY = y + h - pad - backBtnH;
-        var listH = Math.Max(0.04f * u, backBtnY - curY - 0.007f * u);
+        var applyName = "";
+        var showApply = _selPlanKind == SelectedPlanKind.Plot && IsSelectedStyleChanged(s, out applyName);
+        var applyBtnH = showApply ? 0.031f * u : 0f;
+        var applyBtnY = backBtnY - (showApply ? applyBtnH + gap : 0f);
+        var listH = Math.Max(0.04f * u, applyBtnY - curY - 0.007f * u);
 
         ui.DrawRect(UiLayer.Window, ix, curY, ix + iw, curY + listH, PanelBg, 0.004f * u, 0);
         Place(ui, ix + 4, curY + 4);
@@ -901,6 +905,17 @@ internal sealed partial class PlannerMode
             }
         }
         ui.EndChild();
+
+        if (showApply)
+        {
+            if (DrawApplyStyleButton(ui, "plot_det_apply_style", $"Apply Style ({applyName})", ix, applyBtnY, iw, applyBtnH, u, enabled: !_building))
+            {
+                RestyleSelectedPlanItem(s);
+                CancelCutawayDrag();
+                _tab = PlannerTab.Map;
+            }
+            ui.Tooltip("Apply this plot style to the selected plot on the map and return to the Map.");
+        }
 
         if (DrawPrimaryButton(ui, "plot_back_to_map", "Back to Map", ix, backBtnY, iw, backBtnH, u, enabled: true))
         {

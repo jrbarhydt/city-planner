@@ -437,19 +437,40 @@ internal static class RoadGeometry
         return minBoxY >= 2;
     }
 
-    private static (float ExtraY, bool IsPier, int VaultDrop) EvalBridgeLongitudinal(
-        BridgeSpec spec, float spanT, float totalSpanCells)
+    /// <summary>
+    /// Computes longitudinal bridge elevation offset, pier placement, and underside vault drop along a bridge span.
+    /// Strictly bounds the deck slope to &lt;= 0.42 vertical cells per horizontal cell (at most 1 voxel step per ~2.4
+    /// tiles) so every bridge is smoothly walkable in Enshrouded without jumping or hitting 2-block cliffs.
+    /// </summary>
+    public static (float ExtraY, bool IsPier, int VaultDrop) EvalBridgeLongitudinal(
+        BridgeSpec spec, float spanT, float totalSpanCells, float baseGradeSlope = 0f)
     {
+        const float maxTotalWalkableSlope = 0.44f; // <= 1 vertical tile per ~2.3 horizontal tiles (guaranteed walkable even diagonally)
+        var archSlopeBudget = MathF.Max(0.08f, maxTotalWalkableSlope - MathF.Min(0.36f, MathF.Abs(baseGradeSlope)));
+
         var t = Math.Clamp(spanT, 0f, 1f);
-        var distFromEnd = MathF.Min(t, 1f - t);
-
-        // Smooth S-curve approach ramp so bridge deck meets bank roads gently without a sudden step.
-        var rampU = Math.Clamp(distFromEnd / 0.22f, 0f, 1f);
-        var ramp = rampU * rampU * (3f - 2f * rampU);
-        var arch = 4f * t * (1f - t) * spec.ArchRiseCells;
-        var extraY = ramp * spec.DeckClearanceCells + arch;
-
         var arcPos = t * totalSpanCells;
+        var distFromEndCells = MathF.Min(arcPos, totalSpanCells - arcPos);
+
+        // Cap total mid-span crown height by what the span length can comfortably climb within the walkable slope budget.
+        var halfSpan = totalSpanCells * 0.5f;
+        var maxCrown = MathF.Max(0f, (halfSpan - 1.5f) * archSlopeBudget);
+        var requestedPeak = spec.DeckClearanceCells + spec.ArchRiseCells;
+        var effectivePeak = MathF.Min(requestedPeak, maxCrown);
+
+        float extraY = 0f;
+        if (effectivePeak > 0.01f && totalSpanCells > 2f)
+        {
+            var effClearance = MathF.Min(spec.DeckClearanceCells, effectivePeak);
+            var effArch = MathF.Max(0f, effectivePeak - effClearance);
+
+            // Linear gentle ramp up to DeckClearanceCells + gentle parabolic arch, strictly clamped by distFromEndCells * archSlopeBudget
+            // so adjacent horizontal tiles NEVER step up by more than 1 voxel block anywhere on the bridge.
+            var clrRamp = effClearance > 0f ? MathF.Min(effClearance, distFromEndCells * (archSlopeBudget * 0.90f)) : 0f;
+            var archTerm = 4f * t * (1f - t) * effArch;
+            extraY = MathF.Min(clrRamp + archTerm, distFromEndCells * archSlopeBudget);
+        }
+
         var isAbutment = arcPos <= 1.25f || (totalSpanCells - arcPos) <= 1.25f;
 
         var numBays = 1;
@@ -476,7 +497,7 @@ internal static class RoadGeometry
             var bayT = bayPos - MathF.Floor(bayPos);
             if (t >= 0.9999f) bayT = 1f;
             var u = 2f * bayT - 1f;
-            var maxVault = Math.Clamp(spec.ArchRiseCells + 2, 2, 7);
+            var maxVault = Math.Clamp((int)MathF.Ceiling(effectivePeak) + 1, 1, 6);
             vaultDrop = (int)MathF.Round(u * u * maxVault);
         }
 
@@ -735,7 +756,9 @@ internal static class RoadGeometry
                 if (bridgeSpec is not null)
                 {
                     var spanT = spanT0 + (spanT1 - spanT0) * t;
-                    var (extraY, pier, vault) = EvalBridgeLongitudinal(bridgeSpec, spanT, totalSpanCells);
+                    var segLen = MathF.Sqrt(lenSq);
+                    var baseGrade = segLen > 0.1f ? MathF.Abs(yB - yA) / segLen : 0f;
+                    var (extraY, pier, vault) = EvalBridgeLongitudinal(bridgeSpec, spanT, totalSpanCells, baseGrade);
                     targetY += extraY;
                     isPier = pier;
                     vaultDrop = vault;

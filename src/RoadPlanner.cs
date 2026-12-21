@@ -1909,7 +1909,7 @@ internal sealed class RoadPlanner(
                         if (mat == 0) continue;
                         if (yLo < minSolidDeckY) minSolidDeckY = yLo;
                         var isBlock = mat >= 128;
-                        var smoothTerrainTop = !isBlock && box.Kind == RoadBoxKind.Roadway && box.MinY == 0 && box.MaxY == 1;
+                        var smoothTerrainTop = !isBlock && !profile.IsBridge && box.Kind == RoadBoxKind.Roadway && box.MinY == 0 && box.MaxY == 1;
                         var topFill = smoothTerrainTop ? (byte)Math.Clamp((int)MathF.Round(frac * 255f), 64, 255) : (isBlock ? (byte)0 : (byte)255);
 
                         for (var wy = yLo; wy <= yHi; wy++)
@@ -1954,7 +1954,7 @@ internal sealed class RoadPlanner(
                     }
                 }
 
-                // Bridge longitudinal structure: vaulted underside arches + support piers & abutments dropping to solid ground/bed.
+                // Bridge longitudinal structure: vaulted underside arches + support piers & abutments dropping solidly into terrain/canal bed.
                 if (profile.IsBridge && minSolidDeckY < int.MaxValue && !rCell.IntersectedByRoadway)
                 {
                     var pierMat = profile.EffectivePierMaterial();
@@ -1977,14 +1977,28 @@ internal sealed class RoadPlanner(
 
                         if (rCell.IsBridgePier)
                         {
-                            var pierBottom = Math.Max(minY, minSolidDeckY - 32); // up to 16 m tall piers into deep canals/ravines
+                            var pierBottom = Math.Max(minY, minSolidDeckY - 36); // up to 18 m tall piers into deep canals/ravines
+                            var solidDepth = 0;
                             for (var wy = minSolidDeckY - 1; wy >= pierBottom; wy--)
                             {
                                 if (wy > maxY) continue;
                                 if (colWrites.TryGetValue(wy, out var ex) && ex.Voxel.Material != 0)
-                                    break; // met solid canal bed / foundation written in this same pass
+                                {
+                                    // Continue right past our own vault/beam cells; only stop when meeting an underpass layer's solid canal bed!
+                                    if (ex.OwnerSlot == ownerSlot) continue;
+                                    break;
+                                }
                                 var old = voxels[colOffset + (wy - minY) * spanX];
-                                if (IsSolid(old) || old.IsBuilding) break;
+                                if (old.IsBuilding && !registry.IsPlannerOwned(cx, wy, cz)) break;
+                                if (IsSolid(old))
+                                {
+                                    // Sink 2 cells into solid ground/bed so piers anchor cleanly into sloped terrain with zero air gaps.
+                                    colWrites[wy] = (pierVox, ownerSlot);
+                                    if (wy < checkLo) checkLo = wy;
+                                    solidDepth++;
+                                    if (solidDepth >= 2) break;
+                                    continue;
+                                }
                                 colWrites[wy] = (pierVox, ownerSlot);
                                 if (wy < checkLo) checkLo = wy;
                             }

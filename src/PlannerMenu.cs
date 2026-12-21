@@ -533,8 +533,9 @@ internal sealed partial class PlannerMode
         }
         curY += btnH + 0.008f * u;
 
-        // Reserve bottom space for the Plan Summary & Build/Undo card.
-        var planCardH = 0.278f * u;
+        // Reserve bottom space for the Plan Summary & Build/Undo card (expands cleanly when Apply Style is shown).
+        var showApplyStyleBtn = IsSelectedStyleChanged(s, out _);
+        var planCardH = showApplyStyleBtn ? 0.306f * u : 0.274f * u;
         var listBottom = y + h - planCardH - 0.010f * u;
 
         if (isPlot)
@@ -1198,65 +1199,78 @@ internal sealed partial class PlannerMode
         }
 
         // Action buttons pinned to bottom of card:
-        // Optional selected item micro-bar: Selected Style | Restyle | Del
+        // Optional selected item strip: [Editing: Name | Cancel | Remove] or [Name | Del]
+        // Optional BIG GREEN Apply Style button (ONLY shown when the active style differs from the selected item!)
         // Row 1: Undo Point | Clear | Undo Build (N)
-        // Row 2: Build Plan / Build Road / Build Canal / Build Plot / Craft & Build
+        // Row 2: Build / Update Plan (primary accent button)
         var btnH = 0.030f * u;
         var gap = 0.007f * u;
         var row2Y = y + h - pad - btnH;
         var row1Y = row2Y - gap - btnH;
         var triW = (iw - 2 * gap) / 3f;
 
-        string? selLabel = null;
-        var isBuiltSel = false;
-        if (_selPlanKind == SelectedPlanKind.Chain && _selPlanIdx >= 0 && _selPlanIdx < _chains.Count)
-            selLabel = _chains[_selPlanIdx].ReplacingEntryId != 0 ? $"Edit: {_chains[_selPlanIdx].StyleName}" : _chains[_selPlanIdx].StyleName;
-        else if (_selPlanKind == SelectedPlanKind.Plot && _selPlanIdx >= 0 && _selPlanIdx < _plots.Count)
-            selLabel = _plots[_selPlanIdx].ReplacingEntryId != 0 ? $"Edit: {_plots[_selPlanIdx].StyleName}" : _plots[_selPlanIdx].StyleName;
-        else if (_selPlanKind == SelectedPlanKind.BuiltNetwork && FindNetworkItem(_selNetworkEntryId) is { } builtSel)
+        var stackTopY = row1Y;
+        var styleChanged = IsSelectedStyleChanged(s, out var nextStyleName);
+        if (styleChanged)
         {
-            selLabel = $"Built: {builtSel.StyleName}";
-            isBuiltSel = true;
+            var applyH = 0.029f * u;
+            stackTopY -= gap + applyH;
+            var applyLbl = $"Apply Style: {nextStyleName}";
+            if (DrawApplyStyleButton(ui, "map_apply_style", applyLbl, ix, stackTopY, iw, applyH, u, enabled: !_building))
+                RestyleSelectedPlanItem(s);
+            ui.Tooltip("Apply the newly selected style to this item on the map.");
+        }
+
+        string? selLabel = null;
+        var isEditingBuilt = false;
+        if (_selPlanKind == SelectedPlanKind.Chain && _selPlanIdx >= 0 && _selPlanIdx < _chains.Count)
+        {
+            isEditingBuilt = _chains[_selPlanIdx].ReplacingEntryId != 0;
+            selLabel = isEditingBuilt ? $"Editing: {_chains[_selPlanIdx].StyleName}" : _chains[_selPlanIdx].StyleName;
+        }
+        else if (_selPlanKind == SelectedPlanKind.Plot && _selPlanIdx >= 0 && _selPlanIdx < _plots.Count)
+        {
+            isEditingBuilt = _plots[_selPlanIdx].ReplacingEntryId != 0;
+            selLabel = isEditingBuilt ? $"Editing: {_plots[_selPlanIdx].StyleName}" : _plots[_selPlanIdx].StyleName;
         }
 
         if (selLabel is not null)
         {
-            var selBarH = 0.025f * u;
-            var selBarY = row1Y - gap - selBarH;
-            var delW = 0.038f * u;
-            var restyleW = 0.064f * u;
-            var editW = isBuiltSel ? 0.044f * u : 0f;
-            var lblW = Math.Max(40f, iw - delW - restyleW - editW - (isBuiltSel ? 3 : 2) * gap);
-
-            ui.DrawRect(UiLayer.Window, ix, selBarY, ix + lblW, selBarY + selBarH, PanelBg, 0.004f * u, 0);
-            ui.DrawRect(UiLayer.Window, ix, selBarY, ix + lblW, selBarY + selBarH, isBuiltSel ? AccentBlue : GoldSoft, 0.004f * u, 1f);
-            var (_, sth) = ui.MeasureText(selLabel, 0.013f * u);
-            ui.DrawText(UiLayer.Window, ix + 6f, selBarY + (selBarH - sth) / 2f, selLabel, isBuiltSel ? AccentBlue : Gold, 0.013f * u, lblW - 10f);
-
-            var bx = ix + lblW + gap;
-            if (isBuiltSel)
+            var selBarH = 0.024f * u;
+            var selBarY = stackTopY - gap - selBarH;
+            if (isEditingBuilt)
             {
-                if (DrawButton(ui, "sel_edit_built", "Edit", bx, selBarY, editW, selBarH, u, false, enabled: !_building))
-                {
-                    if (FindNetworkItem(_selNetworkEntryId) is { } bItem)
-                        LoadBuiltNetworkItemForEdit(s, bItem, restyleImmediately: false);
-                }
-                ui.Tooltip("Pull this built item into your active blueprint so you can drag nodes, restyle, and rebuild it.");
-                bx += editW + gap;
+                var remW = 0.062f * u;
+                var cancelW = 0.056f * u;
+                var lblW = Math.Max(40f, iw - remW - cancelW - 2 * gap);
+
+                ui.DrawRect(UiLayer.Window, ix, selBarY, ix + lblW, selBarY + selBarH, PanelBg, 0.004f * u, 0);
+                ui.DrawRect(UiLayer.Window, ix, selBarY, ix + lblW, selBarY + selBarH, AccentBlue, 0.004f * u, 1f);
+                var (_, sth) = ui.MeasureText(selLabel, 0.013f * u);
+                ui.DrawText(UiLayer.Window, ix + 6f, selBarY + (selBarH - sth) / 2f, selLabel, AccentBlue, 0.013f * u, lblW - 10f);
+
+                if (DrawButton(ui, "sel_cancel_edit", "Cancel", ix + lblW + gap, selBarY, cancelW, selBarH, u, false, enabled: !_building))
+                    DeleteSelectedPlanItem();
+                ui.Tooltip("Stop editing and leave the built item unchanged.");
+
+                if (DrawButton(ui, "sel_remove_built", "Remove", ix + lblW + gap + cancelW + gap, selBarY, remW, selBarH, u, false, enabled: !_building))
+                    RemoveSelectedBuiltItemFromWorld();
+                ui.Tooltip("Safely remove this built item from the world (newer player builds are preserved).");
             }
+            else
+            {
+                var delW = 0.044f * u;
+                var lblW = Math.Max(40f, iw - delW - gap);
 
-            if (DrawButton(ui, "sel_restyle", "Restyle", bx, selBarY, restyleW, selBarH, u, false, enabled: !_building))
-                RestyleSelectedPlanItem(s);
-            ui.Tooltip(isBuiltSel
-                ? "Stage a style swap for this built item using your currently selected preset (then click Update)."
-                : "Apply the currently selected style preset to this item.");
-            bx += restyleW + gap;
+                ui.DrawRect(UiLayer.Window, ix, selBarY, ix + lblW, selBarY + selBarH, PanelBg, 0.004f * u, 0);
+                ui.DrawRect(UiLayer.Window, ix, selBarY, ix + lblW, selBarY + selBarH, GoldSoft, 0.004f * u, 1f);
+                var (_, sth) = ui.MeasureText(selLabel, 0.013f * u);
+                ui.DrawText(UiLayer.Window, ix + 6f, selBarY + (selBarH - sth) / 2f, selLabel, Gold, 0.013f * u, lblW - 10f);
 
-            if (DrawButton(ui, "sel_delete", "Del", bx, selBarY, delW, selBarH, u, false, enabled: !_building))
-                DeleteSelectedPlanItem();
-            ui.Tooltip(isBuiltSel
-                ? "Safely remove this built item from the world (newer player builds are preserved)."
-                : "Remove only this selected item from the blueprint.");
+                if (DrawButton(ui, "sel_delete", "Del", ix + lblW + gap, selBarY, delW, selBarH, u, false, enabled: !_building))
+                    DeleteSelectedPlanItem();
+                ui.Tooltip("Remove only this selected item from the blueprint.");
+            }
         }
 
         if (DrawButton(ui, "undo_pt", "Undo Pt", ix, row1Y, triW, btnH, u, false, enabled: !_building && pts > 0))
@@ -1420,7 +1434,10 @@ internal sealed partial class PlannerMode
                 {
                     var moved = new RoadPoint(dragCell.WorldX, dragCell.WorldZ);
                     if (DragPlotCorner(_dragChainIdx, _dragIndex, moved))
+                    {
+                        MarkSelectedEditTouched();
                         OnPlanEdited(immediatePreview: false, recompositePng: false);
+                    }
                 }
             }
             else if (_dragChainIdx < _chains.Count)
@@ -1439,6 +1456,7 @@ internal sealed partial class PlannerMode
                         if (draggedChain.Controls[_dragIndex] != moved)
                         {
                             draggedChain.Controls[_dragIndex] = moved;
+                            MarkSelectedEditTouched();
                             OnPlanEdited(immediatePreview: false, recompositePng: false);
                         }
                     }
@@ -2694,6 +2712,7 @@ internal sealed partial class PlannerMode
                 {
                     _plots[_hoverChainIdx].Shape.GateEdgeIndex = _hoverIndex;
                     SelectPlanItem(SelectedPlanKind.Plot, _hoverChainIdx);
+                    MarkSelectedEditTouched();
                     OnPlanEdited(immediatePreview: true);
                 }
                 else if (_hoverKind != DragKind.None)
@@ -2705,7 +2724,7 @@ internal sealed partial class PlannerMode
                 }
                 else if (_hoverNetworkEntryId != 0)
                 {
-                    SelectBuiltNetworkItem(_hoverNetworkEntryId);
+                    SelectBuiltNetworkItem(s, _hoverNetworkEntryId);
                 }
                 else
                 {
@@ -3258,6 +3277,26 @@ internal sealed partial class PlannerMode
         var (tw, th) = ui.MeasureText(label, size);
         var textColor = !enabled ? new Color(180, 184, 196, 120) : active ? White : new Color(235, 235, 240, 235);
         ui.DrawText(UiLayer.Window, r.MinX + (w - tw) / 2f, r.MinY + (h - th) / 2f, label, textColor, size);
+        return clicked;
+    }
+
+    private static bool DrawApplyStyleButton(UiDraw ui, string id, string label, float x, float y, float w, float h, float u, bool enabled = true)
+    {
+        Place(ui, x, y);
+        var clicked = ui.Selectable($"##{id}", false, w, h) && enabled;
+        var r = ui.LastItem;
+        var bg = !enabled ? ButtonDisabled
+            : r.Hovered || r.Focused ? new Color(56, 162, 92, 255)
+            : new Color(40, 128, 72, 245);
+        var edge = !enabled ? new Color(160, 160, 175, 45)
+            : r.Hovered || r.Focused ? White
+            : CreativeGreen;
+        ui.DrawRect(UiLayer.Window, r.MinX, r.MinY, r.MaxX, r.MaxY, bg, 0.004f * u, 0);
+        ui.DrawRect(UiLayer.Window, r.MinX, r.MinY, r.MaxX, r.MaxY, edge, 0.004f * u, enabled ? 1.6f : 1f);
+        var size = 0.016f * u;
+        var (tw, th) = ui.MeasureText(label, size);
+        var textColor = !enabled ? new Color(180, 184, 196, 120) : White;
+        ui.DrawText(UiLayer.Window, r.MinX + Math.Max(8f, (w - tw) / 2f), r.MinY + (h - th) / 2f, label, textColor, size, w - 14f);
         return clicked;
     }
 

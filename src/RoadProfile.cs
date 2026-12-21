@@ -457,6 +457,19 @@ public sealed class RoadProfile
             : $"{TotalWidthMetres:0.#} m · {Boxes.Count} box{(Boxes.Count == 1 ? "" : "es")}";
     }
 
+    public bool ContentEquals(RoadProfile other)
+    {
+        if (FallbackMaterial != other.FallbackMaterial ||
+            LevelElevation != other.LevelElevation ||
+            SealEnds != other.SealEnds ||
+            Bridge != other.Bridge ||
+            Boxes.Count != other.Boxes.Count)
+            return false;
+        for (var i = 0; i < Boxes.Count; i++)
+            if (Boxes[i] != other.Boxes[i]) return false;
+        return true;
+    }
+
     public RoadProfile Clone() => new(FallbackMaterial, Boxes.Select(b => b with { }).ToList(), LevelElevation, SealEnds, Bridge is not null ? Bridge with { } : null);
 
     public static RoadProfile BridgeFromConfig(PlannerClientConfig s)
@@ -734,12 +747,12 @@ internal sealed record RoadPreset(string Name, List<CrossSectionBox> Boxes, bool
                 new("Timber Deck", RoadBoxKind.Roadway, -2, 2, 0, 1, woodDeck, Mirror: false, FillToGround: false, CarveAbove: true),
                 new("Railing", RoadBoxKind.Wall, 2, 3, 0, 2, woodRail, Mirror: true, FillToGround: false, CarveAbove: false),
             ];
-        }, new BridgeSpec(DeckClearanceCells: 1, ArchRiseCells: 2, PierSpacingCells: 0, PierWidthCells: 2, PierMaterialId: 0, VaultedUnderside: false)),
+        }, new BridgeSpec(DeckClearanceCells: 0, ArchRiseCells: 2, PierSpacingCells: 0, PierWidthCells: 2, PierMaterialId: 0, VaultedUnderside: false)),
 
-        new("Venetian Canal Bridge", "3 m cobble arch + low stone parapets, vaulted underside", pick =>
+        new("Venetian Canal Bridge", "3 m stone block arch + low stone parapets, vaulted underside", pick =>
         {
-            var deckMat = pick(["Smooth Stone Road", "Rocky Stone Road", "Refined Stone Block"], true);
-            var stoneMat = pick(["Refined Stone Block", "Weathered Stone Block", "Rough Stone Block"], false);
+            var deckMat = pick(["Weathered Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
+            var stoneMat = pick(["Refined Stone Block", "Rough Stone Block", "Castle Wall Block"], false);
             var railMat = pick(["Fancy Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
             return
             [
@@ -747,13 +760,13 @@ internal sealed record RoadPreset(string Name, List<CrossSectionBox> Boxes, bool
                 new("Arch Rib", RoadBoxKind.Foundation, -3, 3, -1, 0, stoneMat, Mirror: false, FillToGround: false, CarveAbove: false),
                 new("Parapet", RoadBoxKind.Wall, 3, 4, 0, 2, railMat, Mirror: true, FillToGround: false, CarveAbove: false),
             ];
-        }, new BridgeSpec(DeckClearanceCells: 1, ArchRiseCells: 3, PierSpacingCells: 0, PierWidthCells: 2, PierMaterialId: 0, VaultedUnderside: true)),
+        }, new BridgeSpec(DeckClearanceCells: 1, ArchRiseCells: 2, PierSpacingCells: 0, PierWidthCells: 2, PierMaterialId: 0, VaultedUnderside: true)),
 
-        new("Stone Arch Bridge", "3 m roadway + sidewalks + stone parapets + vaulted piers", pick =>
+        new("Stone Arch Bridge", "3 m stone roadway + sidewalks + stone parapets + vaulted piers", pick =>
         {
-            var deckMat = pick(["Rocky Stone Road", "Smooth Stone Road", "Refined Stone Block"], true);
+            var deckMat = pick(["Weathered Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
             var beamMat = pick(["Rough Stone Block", "Castle Wall Block", "Refined Stone Block"], false);
-            var walkMat = pick(["Weathered Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
+            var walkMat = pick(["Refined Stone Block", "Weathered Stone Block", "Rough Stone Block"], false);
             var railMat = pick(["Fancy Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
             return
             [
@@ -762,13 +775,13 @@ internal sealed record RoadPreset(string Name, List<CrossSectionBox> Boxes, bool
                 new("Sidewalk", RoadBoxKind.Sidewalk, 3, 4, 0, 1, walkMat, Mirror: true, FillToGround: false, CarveAbove: true),
                 new("Parapet", RoadBoxKind.Wall, 4, 5, 0, 3, railMat, Mirror: true, FillToGround: false, CarveAbove: false),
             ];
-        }, new BridgeSpec(DeckClearanceCells: 2, ArchRiseCells: 4, PierSpacingCells: 16, PierWidthCells: 2, PierMaterialId: 0, VaultedUnderside: true)),
+        }, new BridgeSpec(DeckClearanceCells: 1, ArchRiseCells: 3, PierSpacingCells: 16, PierWidthCells: 2, PierMaterialId: 0, VaultedUnderside: true)),
 
-        new("Grand Viaduct", "4 m avenue deck + deep vaulted stone masonry + frequent tall piers", pick =>
+        new("Grand Viaduct", "4 m stone viaduct deck + deep vaulted masonry + tall support piers", pick =>
         {
-            var deckMat = pick(["Smooth Stone Road", "Limestone Road", "Rocky Stone Road"], true);
+            var deckMat = pick(["Refined Stone Block", "Weathered Stone Block", "Rough Stone Block"], false);
             var beamMat = pick(["Castle Wall Block", "Citywall Block", "Rough Stone Block"], false);
-            var walkMat = pick(["Refined Stone Block", "Weathered Stone Block", "Rough Stone Block"], false);
+            var walkMat = pick(["Weathered Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
             var railMat = pick(["Fancy Stone Block", "Refined Stone Block", "Castle Wall Block"], false);
             return
             [
@@ -777,7 +790,7 @@ internal sealed record RoadPreset(string Name, List<CrossSectionBox> Boxes, bool
                 new("Sidewalk", RoadBoxKind.Sidewalk, 4, 5, 0, 1, walkMat, Mirror: true, FillToGround: false, CarveAbove: true),
                 new("Battlement", RoadBoxKind.Wall, 5, 6, 0, 3, railMat, Mirror: true, FillToGround: false, CarveAbove: false),
             ];
-        }, new BridgeSpec(DeckClearanceCells: 4, ArchRiseCells: 3, PierSpacingCells: 12, PierWidthCells: 2, PierMaterialId: 0, VaultedUnderside: true)),
+        }, new BridgeSpec(DeckClearanceCells: 3, ArchRiseCells: 2, PierSpacingCells: 12, PierWidthCells: 2, PierMaterialId: 0, VaultedUnderside: true)),
     ];
 
     /// <summary>Builds a built-in preset by resolving preferred materials from the loaded catalog (respecting survival unlocks).</summary>
