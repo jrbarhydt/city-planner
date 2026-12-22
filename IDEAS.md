@@ -20,7 +20,16 @@
     - **Map spline preview:** Shows exact computed prop markers along planned roads/canals on the main map before clicking Build.
     - **Reusable Prop Loadouts:** Save, load, delete, and share named prop loadouts (e.g., *Lantern Avenue*, *Market Promenade*, *Harbor Mooring Quay*) independently from road/canal geometry presets so any road/canal can be paired with any prop loadout.
 - **Prop fences & gates on plot perimeters:** Support real placeable game fence/railing/gate props around plot edges in addition to voxel perimeter walls (using exact prop widths from `placementAABB` for clean edge tiling and gate centering).
-- **City decorations & stamps:** Trees, planters, circular plazas, fountains, and props placed directly from the planner screen.
+- **City decorations & stamps:** Trees, planters, fountains, and props placed directly from the planner screen.
+- **Plazas & roundabouts:** One-click circular or rectangular paved plazas and roundabouts (with optional center island, curb trim, and auto-connecting road spokes).
+- **Parallel roads & canals:** Draw one spline and automatically lay a parallel road, promenade, or twin canal at a configurable lateral offset.
+- **Marquee select, move, rotate & duplicate (Move It style):** Box-select multiple planned or built roads, canals, bridges, and plots to reposition, rotate, or stamp copies of whole blocks/courtyards.
+- **Align heights tool:** Pick a reference road, canal, or plot and match other selected items to its exact elevation for level terraces and courtyards.
+- **Terrain tools (Extra Landscaping / Surface Painter style):** Top-down map brushes to flatten, level to a sampled height, smooth slopes, and paint ground/surface materials directly onto terrain.
+- **Forest & foliage brush:** Paint natural clusters of trees, saplings, bushes, and flower beds with configurable density, radius, and mix — plus a brush to clear foliage from build sites.
+- **Building plots snapped along roads or canals:** Snap and/or auto-subdivide rows of equal-sized building plots directly along road or canal edges, with entrance gates automatically placed on the street/quay side.
+- **Auto-staircase for steep roads:** Option to automatically convert steep road segments above walkable slope into stepped grand staircases with side curbs/balustrades.
+- **Dry retaining walls (terraced hillside quays):** Single-sided stone retaining walls along hillside edges (separate from water canals) to support tiered hillside terraces cleanly.
 - **Unified popup/toast style across all mods:** Settle on one cohesive visual style for notifications and popups and apply it consistently across every mod.
 - **Optional outside-base building:** Build roads/canals/plots outside Flame Altar zones via Kiln save regions.
 - **Optional live 3D bird's-eye camera mode (`Kiln.Camera`):** Toggle between the top-down topographic map and a real overhead 3D camera.
