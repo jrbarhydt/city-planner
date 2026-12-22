@@ -125,6 +125,7 @@ internal sealed partial class PlannerMode
         {
             _cam3D.Release();
             _active3DView = null;
+            _cursor3D = null;
             _orbiting3D = false;
             Interlocked.Exchange(ref _panKeys, 0);
             _panning = false;
@@ -311,6 +312,7 @@ internal sealed partial class PlannerMode
         {
             _cam3D.Release();
             _active3DView = null;
+            _cursor3D = null;
         }
 
         var outerPad = view3D ? 0.014f * u : 0.030f * u;
@@ -339,8 +341,8 @@ internal sealed partial class PlannerMode
         }
         else
         {
-            // Floating translucent HUD strips around an open, crystal-clear 3D Enshrouded viewport!
-            var hudGlass = new Color(12, 16, 26, 224);
+            // High-opacity floating HUD strips around an open, crystal-clear 3D Enshrouded viewport.
+            var hudGlass = new Color(14, 18, 28, 246);
             var hdrBot = bodyTop - 0.006f * u;
             ui.DrawRect(UiLayer.Window, panelX, panelY, panelX + panelW, hdrBot, hudGlass, 0.006f * u, 0);
             ui.DrawRect(UiLayer.Window, panelX, panelY, panelX + panelW, hdrBot, GoldSoft, 0.006f * u, 1.2f);
@@ -390,7 +392,7 @@ internal sealed partial class PlannerMode
 
             if (view3D)
             {
-                var sideGlass = new Color(12, 16, 26, 224);
+                var sideGlass = new Color(14, 18, 28, 246);
                 ui.DrawRect(UiLayer.Window, panelX, bodyTop - 4f, sideX + sideW + 8f, bodyBottom + 4f, sideGlass, 0.006f * u, 0);
                 ui.DrawRect(UiLayer.Window, panelX, bodyTop - 4f, sideX + sideW + 8f, bodyBottom + 4f, GoldSoft, 0.006f * u, 1.2f);
             }
@@ -476,38 +478,6 @@ internal sealed partial class PlannerMode
             _roadDropdownOpen = false;
         }
 
-        // 2D Map / 3D Camera quick switcher right beside the tabs.
-        var camGap = 0.012f * u;
-        var view2dW = 0.068f * u;
-        var view3dW = 0.072f * u;
-        var vx2d = tx4 + plotTabW + camGap;
-        var vx3d = vx2d + view2dW + 0.004f * u;
-        var camAvail = BirdsEyeCamera.Available;
-        if (DrawButton(ui, "nav_view_2d", "2D Map", vx2d, tabY, view2dW, tabH, u, _tab == PlannerTab.Map && !s.View3D))
-        {
-            _tab = PlannerTab.Map;
-            if (s.View3D)
-            {
-                s.View3D = false;
-                SaveConfigLater();
-                CancelNodeDrag();
-            }
-        }
-        ui.Tooltip("Top-down 2D topographic map view (M)");
-        if (DrawButton(ui, "nav_view_3d", "3D View", vx3d, tabY, view3dW, tabH, u, _tab == PlannerTab.Map && s.View3D && camAvail, enabled: camAvail))
-        {
-            _tab = PlannerTab.Map;
-            if (!s.View3D)
-            {
-                s.View3D = true;
-                SaveConfigLater();
-                CancelNodeDrag();
-            }
-        }
-        ui.Tooltip(camAvail
-            ? "Live 3D bird's-eye camera over your base (M). WASD/RMB pan, MMB or Arrows orbit, Wheel zooms, Q flips tilt."
-            : "3D camera requires Kiln.Camera (camera.local_pose + camera.rendered_snapshot).");
-
         // Right-aligned Creative/Survival badge + Base subtitle.
         var modeText = creative ? "CREATIVE" : "SURVIVAL";
         var modeSz = 0.016f * u;
@@ -521,7 +491,7 @@ internal sealed partial class PlannerMode
             : _scanStatus ?? "No base scanned yet.";
         var subSz = 0.0155f * u;
         var (subW, subH) = ui.MeasureText(subtitle, subSz);
-        var subAvailLeft = vx3d + view3dW + 0.014f * u;
+        var subAvailLeft = tx4 + plotTabW + 0.016f * u;
         var subMaxW = modeX - 0.018f * u - subAvailLeft;
         if (subMaxW > 80f)
         {
@@ -1621,8 +1591,8 @@ internal sealed partial class PlannerMode
             cursorCell = (localX, localZ, map.Snapshot.OriginCellX + localX, map.Snapshot.OriginCellZ + localZ);
         }
 
-        if (view3D && s.GridEnabled && cursorCell is { } gcur)
-            Draw3DGridAroundCursor(ui, map, s.GridSizeMetres, gcur.WorldX, gcur.WorldZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1);
+        _cursor3D = view3D && cursorCell is { } gcur ? new CellCoord(gcur.WorldX, gcur.WorldZ) : null;
+        _cursor3DCardinal = cardinalAxis is not null;
 
         // Apply active anchor/bend/plot-corner drag (zero PNG flicker during drag), gate click, or click-to-place / finish.
         if (IsDraggingHandle)
@@ -1717,14 +1687,6 @@ internal sealed partial class PlannerMode
                 ui.DrawRect(UiLayer.Window, drawX, sy - 0.5f, drawX + drawW, sy + 0.5f, guideCol, 0, 0);
                 ui.DrawRect(UiLayer.Window, sx - 0.5f, drawY, sx + 0.5f, drawY + drawH, guideCol, 0, 0);
             }
-            else
-            {
-                // World-aligned N/S & E/W guide rays projected across the 3D terrain through the cursor cell.
-                var guideCol = cardinalAxis is not null ? new Color(246, 214, 128, 125) : new Color(190, 228, 255, 75);
-                var spanC = 24;
-                DrawGuideLine(ui, map, new RoadPoint(cur.WorldX - spanC, cur.WorldZ), new RoadPoint(cur.WorldX + spanC, cur.WorldZ), drawX, drawY, drawW, drawH, u0, v0, u1, v1, guideCol);
-                DrawGuideLine(ui, map, new RoadPoint(cur.WorldX, cur.WorldZ - spanC), new RoadPoint(cur.WorldX, cur.WorldZ + spanC), drawX, drawY, drawW, drawH, u0, v0, u1, v1, guideCol);
-            }
 
             var arm = 0.010f * u;
             var crossColor = cardinalAxis is not null ? Gold : AccentBlue;
@@ -1800,13 +1762,16 @@ internal sealed partial class PlannerMode
         var right = x + w;
         var bottom = y + h;
 
+        var view3D = Is3DViewActive(s);
+        var drawerBg = view3D ? new Color(14, 18, 28, 246) : CardBg;
+
         if (!s.MapOptionsOpen)
         {
             // Collapsed right-edge dock strip (never overlaps the map canvas).
             Place(ui, x, y);
             var expand = ui.Selectable("##opt_expand_strip", false, w, h);
             var r = ui.LastItem;
-            var bg = r.Hovered || r.Focused ? new Color(46, 56, 82, 238) : CardBg;
+            var bg = r.Hovered || r.Focused ? new Color(46, 56, 82, 246) : drawerBg;
             ui.DrawRect(UiLayer.Window, r.MinX, r.MinY, r.MaxX, r.MaxY, bg, 0.005f * u, 0);
             ui.DrawRect(UiLayer.Window, r.MinX, r.MinY, r.MaxX, r.MaxY, r.Hovered ? Gold : GoldSoft, 0.005f * u, 1.2f);
             var (aw, ah) = ui.MeasureText("<", 0.019f * u);
@@ -1832,7 +1797,7 @@ internal sealed partial class PlannerMode
         }
 
         // Expanded Cities: Skylines / SimCity style Map Options drawer.
-        ui.DrawRect(UiLayer.Window, x, y, right, bottom, CardBg, 0.006f * u, 0);
+        ui.DrawRect(UiLayer.Window, x, y, right, bottom, drawerBg, 0.006f * u, 0);
         ui.DrawRect(UiLayer.Window, x, y, right, bottom, GoldSoft, 0.006f * u, 1.2f);
 
         var pad = 0.010f * u;
@@ -1860,21 +1825,47 @@ internal sealed partial class PlannerMode
         ui.DrawText(UiLayer.Window, ix, curY, "VIEW & GRID", Soft, 0.013f * u);
         curY += 0.018f * u;
 
-        // Zoom row: - | 100% | +
+        // 2D Map | 3D View camera mode toggle.
+        var camAvail = BirdsEyeCamera.Available;
+        if (DrawButton(ui, "opt_view_2d", "2D Map", ix, curY, halfW, btnH, u, !s.View3D))
+        {
+            if (s.View3D)
+            {
+                s.View3D = false;
+                SaveConfigLater();
+                CancelNodeDrag();
+            }
+        }
+        ui.Tooltip("Top-down 2D topographic map view (M)");
+        if (DrawButton(ui, "opt_view_3d", "3D View", ix + halfW + gap, curY, halfW, btnH, u, s.View3D && camAvail, enabled: camAvail))
+        {
+            if (!s.View3D)
+            {
+                s.View3D = true;
+                SaveConfigLater();
+                CancelNodeDrag();
+            }
+        }
+        ui.Tooltip(camAvail
+            ? "Live 3D bird's-eye camera over your base (M). WASD/RMB pan, MMB or Arrows orbit, Wheel zooms, Q flips tilt."
+            : "3D camera requires Kiln.Camera (camera.local_pose + camera.rendered_snapshot).");
+        curY += btnH + gap;
+
+        // Zoom row: - | 100% (or distance in 3D) | +
         var zBtnW = 0.030f * u;
         var zPctW = Math.Max(40f, iw - 2 * zBtnW - 2 * gap);
         if (DrawButton(ui, "opt_zoom_out", "-", ix, curY, zBtnW, btnH, u, false))
             AdjustZoom(1f / 1.35f);
         ui.DrawRect(UiLayer.Window, ix + zBtnW + gap, curY, ix + zBtnW + gap + zPctW, curY + btnH, PanelBg, 0.004f * u, 0);
-        var zoomLbl = $"{_zoom * 100f:0}%";
+        var zoomLbl = view3D ? $"{_cam3D.DistanceMetres:0} m" : $"{_zoom * 100f:0}%";
         var (zlW, zlH) = ui.MeasureText(zoomLbl, 0.0155f * u);
         ui.DrawText(UiLayer.Window, ix + zBtnW + gap + (zPctW - zlW) / 2f, curY + (btnH - zlH) / 2f, zoomLbl, White, 0.0155f * u);
         if (DrawButton(ui, "opt_zoom_in", "+", iright - zBtnW, curY, zBtnW, btnH, u, false))
             AdjustZoom(1.35f);
         curY += btnH + gap;
 
-        // Fit | Refresh
-        if (DrawButton(ui, "opt_fit", "Fit Map", ix, curY, halfW, btnH, u, false) && map is not null)
+        // Fit Map / Reset Cam | Refresh
+        if (DrawButton(ui, "opt_fit", view3D ? "Reset Cam" : "Fit Map", ix, curY, halfW, btnH, u, false) && map is not null)
             ResetViewToMap(map);
         if (DrawButton(ui, "opt_refresh", _scanning ? "Scanning..." : "Refresh", ix + halfW + gap, curY, halfW, btnH, u, false))
             RequestFreshMap();
@@ -3325,25 +3316,6 @@ internal sealed partial class PlannerMode
         return action;
     }
 
-    private void Draw3DGridAroundCursor(UiDraw ui, DecodedMap map, float gridSizeMetres, int centerX, int centerZ,
-        float drawX, float drawY, float drawW, float drawH, float u0, float v0, float u1, float v1)
-    {
-        var stepCells = GridStepCells(gridSizeMetres);
-        var radiusSteps = Math.Clamp((int)Math.Round(16.0 / Math.Max(0.5, gridSizeMetres)), 4, 12);
-        var snapX = (int)MathF.Round(centerX / (float)stepCells) * stepCells;
-        var snapZ = (int)MathF.Round(centerZ / (float)stepCells) * stepCells;
-        var span = radiusSteps * stepCells;
-        var lineCol = new Color(255, 255, 255, 42);
-
-        for (var i = -radiusSteps; i <= radiusSteps; i++)
-        {
-            var gx = snapX + i * stepCells;
-            DrawGuideLine(ui, map, new RoadPoint(gx, snapZ - span), new RoadPoint(gx, snapZ + span), drawX, drawY, drawW, drawH, u0, v0, u1, v1, lineCol);
-            var gz = snapZ + i * stepCells;
-            DrawGuideLine(ui, map, new RoadPoint(snapX - span, gz), new RoadPoint(snapX + span, gz), drawX, drawY, drawW, drawH, u0, v0, u1, v1, lineCol);
-        }
-    }
-
     private Vector2 WorldCellToUnclampedScreen(DecodedMap map, int worldX, int worldZ,
         float drawX, float drawY, float drawW, float drawH, float u0, float v0, float u1, float v1)
     {
@@ -3526,7 +3498,8 @@ internal sealed partial class PlannerMode
 
     private void DrawTelemetryBar(UiDraw ui, PlannerClientConfig s, float x, float y, float w, float h, float u, DecodedMap? map, (int X, int Z)? cell)
     {
-        ui.DrawRect(UiLayer.Window, x, y, x + w, y + h, CardBg, 0.004f * u, 0);
+        var barBg = Is3DViewActive(s) ? new Color(14, 18, 28, 244) : CardBg;
+        ui.DrawRect(UiLayer.Window, x, y, x + w, y + h, barBg, 0.004f * u, 0);
         ui.DrawRect(UiLayer.Window, x, y, x + w, y + h, new Color(226, 196, 116, 48), 0.004f * u, 1f);
 
         var padX = 0.009f * u;

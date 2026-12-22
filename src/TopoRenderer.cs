@@ -493,7 +493,7 @@ internal static class TopoRenderer
         _ => SurfaceResourceKind.None,
     };
 
-    private static (byte R, byte G, byte B) SlopeColor(float slopePct)
+    internal static (byte R, byte G, byte B) SlopeColor(float slopePct)
     {
         // 0..10% = flat buildable green; 10..26% = smooth ramp amber; 26%+ = steep cliff coral-red.
         if (slopePct <= 10f)
@@ -510,7 +510,7 @@ internal static class TopoRenderer
         return (Blend(224, 188, steepT), Blend(92, 46, steepT), Blend(74, 52, steepT));
     }
 
-    private static (byte R, byte G, byte B) ElevationRamp(float t)
+    internal static (byte R, byte G, byte B) ElevationRamp(float t)
     {
         t = Math.Clamp(t, 0f, 1f);
         if (t < 0.25f)

@@ -4,13 +4,21 @@ using Kiln;
 namespace CityPlanner;
 
 /// <summary>
-/// Optional live 3D bird's-eye camera mode (Cities: Skylines style) driven by <see cref="Camera.SetLocal"/> and
-/// rendered with translucent depth-tested 3D blueprint overlays via <see cref="Render.CreateFaces"/>.
-/// Camera lease calls run on the client world thread via <see cref="Client.Post"/>; picking and projection run
-/// synchronously on the render thread against the cached <see cref="DecodedMap"/> heightfield for zero-latency aim.
+/// Optional live 3D bird's-eye camera mode (Cities: Skylines style) driven by <see cref="Camera.SetLocal"/>.
+/// Camera lease calls run on the client world thread via <see cref="Client.Post"/>; picking, projection, and
+/// 3D world-locked overlays (blueprint quads, base boundary, snap grid, and Info Views) run on the render thread
+/// against <see cref="Camera.GetVisual"/> and the cached <see cref="DecodedMap"/> heightfield so overlays stay
+/// pixel-locked during panning, orbiting, and zooming (never tied to the ground-level <see cref="Render.Camera"/>).
 /// </summary>
 internal sealed class BirdsEyeCamera : IDisposable
 {
+    public readonly record struct BlueprintQuad3D(
+        WorldPosition C0,
+        WorldPosition C1,
+        WorldPosition C2,
+        WorldPosition C3,
+        Color Color);
+
     private const double MinDistance = 10.0;
     private const double MaxDistance = 165.0;
     private const double MinPitchRad = 26.0 * Math.PI / 180.0;
@@ -41,10 +49,8 @@ internal sealed class BirdsEyeCamera : IDisposable
     private long _lastRenewMs;
     private bool _disposed;
 
-    // Depth-tested 3D blueprint overlay + base boundary ribbon.
-    private WorldFaceBatch? _blueprintBatch;
-    private WorldFaceBatch? _boundaryBatch;
-    private bool _facesVisible;
+    // Scratch buffer for 3D polylines on the render thread (avoids per-frame heap allocations).
+    private readonly Vector2[] _polyScratch = new Vector2[128];
 
     public BirdsEyeCamera(Logger log)
     {
@@ -75,32 +81,27 @@ internal sealed class BirdsEyeCamera : IDisposable
             _distance = Math.Clamp(Math.Max(map.Width, map.Depth) * 0.22, 26.0, 68.0);
         }
         _hasTarget = true;
-        RebuildBaseBoundaryFaces(map);
         if (_wantActive)
             PushPose(force: true);
     }
 
-    /// <summary>Activates the 3D bird's-eye camera and shows the 3D blueprint overlays.</summary>
+    /// <summary>Activates the 3D bird's-eye camera.</summary>
     public void Activate(DecodedMap? map)
     {
         if (_disposed || !Available) return;
         EnsureSubscribed();
         if (map is not null && !_hasTarget)
             ResetToMap(map);
-        else if (map is not null && _boundaryBatch is null)
-            RebuildBaseBoundaryFaces(map);
 
         var wasActive = _wantActive;
         _wantActive = true;
-        SetFacesVisible(true);
         if (_hasTarget)
             PushPose(force: !wasActive);
     }
 
-    /// <summary>Releases the 3D camera smoothly back to the game's normal camera and hides 3D overlays.</summary>
+    /// <summary>Releases the 3D camera smoothly back to the game's normal camera.</summary>
     public void Release()
     {
-        SetFacesVisible(false);
         lock (_gate)
         {
             if (!_wantActive && _lease is null) return;
@@ -144,7 +145,7 @@ internal sealed class BirdsEyeCamera : IDisposable
         PushPose(force: false);
     }
 
-    /// <summary>Toggles between Cities: Skylines angled overview (~58 deg) and nearly straight top-down (~84 deg).</summary>
+    /// <summary>Toggles between Cities: Skylines angled overview (~60 deg) and nearly straight top-down (~84 deg).</summary>
     public void ToggleTopDownTilt()
     {
         _pitch = _pitch > 74.0 * Math.PI / 180.0
@@ -264,7 +265,6 @@ internal sealed class BirdsEyeCamera : IDisposable
         }
         else
         {
-            // Fallback plane intersection at target height if aiming near void/cliff edge inside base bounds.
             var tPlane = (_targetY - ray.Origin.Y) / ray.Direction.Y;
             if (tPlane <= ray.NearMetres || tPlane > Math.Min(ray.FarMetres, 450.0))
                 return null;
@@ -280,162 +280,506 @@ internal sealed class BirdsEyeCamera : IDisposable
         return (hitCx, hitCz);
     }
 
-    /// <summary>Updates the depth-tested 3D translucent blueprint overlay from the active planned columns.</summary>
-    public void UpdateBlueprintFaces(DecodedMap? map, IReadOnlyDictionary<(int X, int Z), RoadCell>? overlay)
+    /// <summary>
+    /// Pre-builds coalesced world-space blueprint quads from the planned road/canal/bridge/plot cells whenever
+    /// the plan or map changes so per-frame 3D overlay rendering stays well inside the frame budget.
+    /// </summary>
+    public static BlueprintQuad3D[] BuildBlueprintQuads(DecodedMap? map, IReadOnlyDictionary<(int X, int Z), RoadCell>? overlay)
     {
-        if (_disposed) return;
         if (map is null || overlay is null || overlay.Count == 0)
-        {
-            if (_blueprintBatch is not null)
-            {
-                try { _blueprintBatch.SetFaces(ReadOnlySpan<WorldFace>.Empty); }
-                catch { }
-            }
-            return;
-        }
+            return [];
 
-        var cs = map.Snapshot.CellSize;
-        var origin = new WorldPosition(
-            map.Snapshot.GridOriginX + map.Snapshot.OriginCellX * cs,
-            map.Snapshot.GridOriginY + map.Snapshot.OriginCellY * cs,
-            map.Snapshot.GridOriginZ + map.Snapshot.OriginCellZ * cs);
+        var cs = (double)map.Snapshot.CellSize;
+        var gox = map.Snapshot.GridOriginX;
+        var goy = map.Snapshot.GridOriginY;
+        var goz = map.Snapshot.GridOriginZ;
+        var ox = map.Snapshot.OriginCellX;
+        var oz = map.Snapshot.OriginCellZ;
+        var bMinX = map.Snapshot.BaseMinCellX;
+        var bMaxX = map.Snapshot.BaseMaxCellX;
+        var bMinZ = map.Snapshot.BaseMinCellZ;
+        var bMaxZ = map.Snapshot.BaseMaxCellZ;
 
-        var maxFaces = Math.Min(overlay.Count, 32_000);
-        var faces = new List<WorldFace>(maxFaces);
-        var stride = overlay.Count > maxFaces ? (overlay.Count / maxFaces) + 1 : 1;
-        var idx = 0;
-        var cellYOrig = map.Snapshot.OriginCellY;
-        var cellXOrig = map.Snapshot.OriginCellX;
-        var cellZOrig = map.Snapshot.OriginCellZ;
-
+        // Group cells by row Z, sort by X, and merge horizontal runs of matching color & elevation (up to 4 cells).
+        var byRow = new Dictionary<int, List<(int X, RoadCell Cell, Color Color, double Y)>>();
         foreach (var ((cx, cz), cell) in overlay)
         {
-            if (stride > 1 && (idx++ % stride) != 0) continue;
-            var rx = (cx - cellXOrig) * cs;
-            var rz = (cz - cellZOrig) * cs;
-            // Lift face slightly above the planned elevation (or terrain) so it never z-fights the ground.
-            var surfCellY = cell.SurfaceY;
-            var groundCellY = map.SampleWorldSurfaceCellY(cx, cz) ?? surfCellY;
-            var drawCellY = cell.Zone == RoadZone.Water
-                ? MathF.Min(surfCellY, groundCellY + 0.15f)
-                : MathF.Max(surfCellY, groundCellY) + 0.12f;
-            var ry = (drawCellY - cellYOrig) * cs;
+            var lx = cx - ox;
+            var lz = cz - oz;
+            if (lx < 0 || lz < 0 || lx >= map.Width || lz >= map.Depth) continue;
 
-            var col = ZoneFaceColor(cell.Zone);
-            faces.Add(new WorldFace(
-                new Vector3(rx, ry, rz),
-                new Vector3(0f, 0f, cs),
-                new Vector3(cs, 0f, 0f),
-                col));
+            var flags = map.Flags[lz * map.Width + lx];
+            var outside = cx < bMinX || cx > bMaxX || cz < bMinZ || cz > bMaxZ;
+            var isEdge =
+                !overlay.ContainsKey((cx - 1, cz)) ||
+                !overlay.ContainsKey((cx + 1, cz)) ||
+                !overlay.ContainsKey((cx, cz - 1)) ||
+                !overlay.ContainsKey((cx, cz + 1));
+
+            var col = BlueprintCellColor(cell, flags, outside, isEdge);
+            var groundY = map.SampleWorldSurfaceMetres(cx, cz) ?? (goy + cell.SurfaceY * cs);
+            var plannedY = goy + cell.SurfaceY * cs;
+            // Bridges rise in 3D to their elevated deck height; roads/canals/plots drape cleanly on the visible ground.
+            var drawY = cell.IsBridgeDeck
+                ? Math.Max(plannedY, groundY) + 0.14
+                : groundY + 0.12;
+
+            if (!byRow.TryGetValue(cz, out var row))
+            {
+                row = [];
+                byRow[cz] = row;
+            }
+            row.Add((cx, cell, col, drawY));
         }
 
-        var opts = new WorldFaceOptions
-        {
-            Origin = origin,
-            Depth = WorldFaceDepth.TestedOrPlain,
-            OccludedAlpha = 0.22f,
-            DepthBias = 0.08f,
-            DepthBiasPerMetre = 0.002f,
-            CullBackFaces = false,
-            Hidden = !_facesVisible,
-            Priority = 10,
-        };
+        var quads = new List<BlueprintQuad3D>(Math.Min(overlay.Count, 4096));
+        const int maxRunCells = 4;
 
-        try
+        foreach (var (cz, row) in byRow)
         {
-            if (_blueprintBatch is null || _blueprintBatch.State != WorldFaceBatchState.Live)
+            row.Sort(static (a, b) => a.X.CompareTo(b.X));
+            var i = 0;
+            while (i < row.Count)
             {
-                _blueprintBatch?.Dispose();
-                _blueprintBatch = Render.CreateFaces(faces.ToArray(), opts, "City Planner 3D Blueprint");
-            }
-            else
-            {
-                _blueprintBatch.SetOptions(opts);
-                _blueprintBatch.SetFaces(faces.ToArray());
+                var start = row[i];
+                var endIdx = i;
+                while (endIdx + 1 < row.Count && (endIdx - i + 1) < maxRunCells)
+                {
+                    var next = row[endIdx + 1];
+                    if (next.X != row[endIdx].X + 1 ||
+                        next.Color.Rgba != start.Color.Rgba ||
+                        Math.Abs(next.Y - start.Y) > 0.25)
+                        break;
+                    endIdx++;
+                }
+
+                var x0 = gox + start.X * cs;
+                var x1 = gox + (row[endIdx].X + 1) * cs;
+                var z0 = goz + cz * cs;
+                var z1 = goz + (cz + 1) * cs;
+                var yL = start.Y;
+                var yR = row[endIdx].Y;
+
+                quads.Add(new BlueprintQuad3D(
+                    new WorldPosition(x0, yL, z0),
+                    new WorldPosition(x1, yR, z0),
+                    new WorldPosition(x1, yR, z1),
+                    new WorldPosition(x0, yL, z1),
+                    start.Color));
+
+                i = endIdx + 1;
             }
         }
-        catch (Exception e)
+
+        // Cap extreme city-wide plans so per-frame projection stays smooth under the render handler budget.
+        const int maxQuads = 3400;
+        if (quads.Count > maxQuads)
         {
-            _log.Info($"3D blueprint faces unavailable ({e.GetType().Name}: {e.Message})");
+            var decimated = new BlueprintQuad3D[maxQuads];
+            var step = quads.Count / (double)maxQuads;
+            for (var k = 0; k < maxQuads; k++)
+                decimated[k] = quads[(int)(k * step)];
+            return decimated;
+        }
+
+        return [.. quads];
+    }
+
+    /// <summary>
+    /// Draws all world-locked 3D overlays (Info Views, Hazards, Flame Altar boundary, 3D snap grid, cursor guide rays,
+    /// and planned blueprint quads) via <see cref="RenderFrameEvent.Draw"/> using <see cref="Camera.GetVisual"/> so
+    /// everything sits cleanly under Kiln's sidebars and stays 100% locked during pan, orbit, and zoom.
+    /// </summary>
+    public void Render3DOverlays(
+        RenderFrameEvent e,
+        DecodedMap map,
+        PlannerClientConfig s,
+        BlueprintQuad3D[] blueprintQuads,
+        SurfaceResourceKind[]? resourceClassLookup,
+        (int WorldX, int WorldZ)? cursorCell,
+        bool cardinalLocked)
+    {
+        if (_disposed || !_wantActive) return;
+        var view = TryGetRenderedView();
+        if (view is null) return;
+
+        var origin = Vector2.Zero;
+        var size = new Vector2(e.Width, e.Height);
+        var draw = e.Draw;
+
+        // 1. 3D Info Views (Slope, Elevation, Resources) & Hazards heatmap draped directly over the live terrain.
+        var infoView = (MapInfoView)Math.Clamp(s.MapInfoView, 0, 3);
+        if (infoView != MapInfoView.Topographic || s.ShowHazards)
+            Draw3DInfoView(draw, view, origin, size, map, infoView, s.ShowHazards, resourceClassLookup);
+
+        // 2. 3D Flame Altar base boundary hugging the terrain perimeter.
+        Draw3DBaseBoundary(draw, view, origin, size, map);
+
+        // 3. 3D terrain-hugging Snap Grid & alignment guide rays around the active cursor cell.
+        if (cursorCell is { } cur)
+        {
+            if (s.GridEnabled)
+                Draw3DSnapGrid(draw, view, origin, size, map, s.GridSizeMetres, cur.WorldX, cur.WorldZ);
+            Draw3DCursorGuides(draw, view, origin, size, map, cur.WorldX, cur.WorldZ, cardinalLocked);
+        }
+
+        // 4. 3D planned roads, canals, bridges, and plots projected cleanly onto the terrain/bridge deck.
+        if (blueprintQuads.Length > 0)
+            Draw3DBlueprintQuads(draw, view, origin, size, blueprintQuads);
+    }
+
+    private void Draw3DInfoView(
+        RenderDraw draw,
+        CameraVisualSnapshot view,
+        Vector2 origin,
+        Vector2 size,
+        DecodedMap map,
+        MapInfoView infoView,
+        bool showHazards,
+        SurfaceResourceKind[]? resourceClassLookup)
+    {
+        var cs = (double)map.Snapshot.CellSize;
+        var gox = map.Snapshot.GridOriginX;
+        var goy = map.Snapshot.GridOriginY;
+        var goz = map.Snapshot.GridOriginZ;
+        var ox = map.Snapshot.OriginCellX;
+        var oz = map.Snapshot.OriginCellZ;
+        var w = map.Width;
+        var d = map.Depth;
+        var heights = map.HeightsQ;
+        var mats = map.Materials;
+        var flags = map.Flags;
+
+        // Adaptive patch size based on camera altitude so total quads stay fast (~350-650 quads max).
+        var step = _distance > 95.0 ? 8 : _distance > 58.0 ? 6 : _distance > 32.0 ? 4 : 3;
+        var radiusCells = Math.Clamp((int)(_distance * 2.3), 48, 152);
+        var centerLx = (int)Math.Floor((_targetX - gox) / cs) - ox;
+        var centerLz = (int)Math.Floor((_targetZ - goz) / cs) - oz;
+
+        var minLx = Math.Max(0, ((centerLx - radiusCells) / step) * step);
+        var maxLx = Math.Min(w - step, centerLx + radiusCells);
+        var minLz = Math.Max(0, ((centerLz - radiusCells) / step) * step);
+        var maxLz = Math.Min(d - step, centerLz + radiusCells);
+
+        // Ensure at most ~850 sampled patches even at wide view distances.
+        while (step < 14 && ((maxLx - minLx) / step + 1) * ((maxLz - minLz) / step + 1) > 850)
+        {
+            step += 2;
+            minLx = Math.Max(0, ((centerLx - radiusCells) / step) * step);
+            minLz = Math.Max(0, ((centerLz - radiusCells) / step) * step);
+            maxLx = Math.Min(w - step, centerLx + radiusCells);
+            maxLz = Math.Min(d - step, centerLz + radiusCells);
+        }
+
+        var elevSpan = Math.Max(4f, map.MaxElevMetres - map.MinElevMetres);
+        var onlyHazards = infoView == MapInfoView.Topographic;
+        Span<Vector2> pts = stackalloc Vector2[4];
+
+        for (var lz = minLz; lz <= maxLz; lz += step)
+        {
+            var czMid = Math.Min(d - 1, lz + step / 2);
+            for (var lx = minLx; lx <= maxLx; lx += step)
+            {
+                var cxMid = Math.Min(w - 1, lx + step / 2);
+                var idx = czMid * w + cxMid;
+                var hq = heights[idx];
+                if (hq == 0) continue;
+
+                var mat = mats[idx];
+                var f = flags[idx];
+                var resKind = resourceClassLookup is not null
+                    ? resourceClassLookup[mat]
+                    : TopoRenderer.DefaultClassifyResource(mat);
+
+                // In Topographic+Hazards or Resources view, check sub-cells too so small lava/ore veins don't hide between stride steps.
+                if (resKind == SurfaceResourceKind.None && (onlyHazards || infoView == MapInfoView.Resources))
+                {
+                    var foundMat = mat;
+                    for (var sz = lz; sz < lz + step && sz < d && resKind == SurfaceResourceKind.None; sz += 2)
+                    {
+                        var rowOff = sz * w;
+                        for (var sx = lx; sx < lx + step && sx < w; sx += 2)
+                        {
+                            var sm = mats[rowOff + sx];
+                            var sk = resourceClassLookup is not null
+                                ? resourceClassLookup[sm]
+                                : TopoRenderer.DefaultClassifyResource(sm);
+                            if (onlyHazards ? sk == SurfaceResourceKind.HazardLava : sk != SurfaceResourceKind.None)
+                            {
+                                resKind = sk;
+                                foundMat = sm;
+                                break;
+                            }
+                        }
+                    }
+                    mat = foundMat;
+                }
+
+                Color? tileColor = null;
+                if (showHazards && resKind == SurfaceResourceKind.HazardLava)
+                {
+                    tileColor = mat == 16
+                        ? new Color(228, 64, 164, 155)
+                        : new Color(246, 96, 42, 160);
+                }
+                else if (infoView == MapInfoView.Slope)
+                {
+                    if (f.HasFlag(TopoFlags.Water))
+                    {
+                        tileColor = new Color(56, 132, 196, 108);
+                    }
+                    else if (f.HasFlag(TopoFlags.Building))
+                    {
+                        tileColor = new Color(212, 216, 224, 68);
+                    }
+                    else
+                    {
+                        var hL = SampleLocalQ(heights, w, d, cxMid - 1, czMid, hq);
+                        var hR = SampleLocalQ(heights, w, d, cxMid + 1, czMid, hq);
+                        var hS = SampleLocalQ(heights, w, d, cxMid, czMid - 1, hq);
+                        var hN = SampleLocalQ(heights, w, d, cxMid, czMid + 1, hq);
+                        var dzdx = (hR - hL) * 0.125f;
+                        var dzdz = (hN - hS) * 0.125f;
+                        var slopePct = MathF.Sqrt(dzdx * dzdx + dzdz * dzdz) * 100f;
+                        var (sr, sg, sb) = TopoRenderer.SlopeColor(slopePct);
+                        tileColor = new Color(sr, sg, sb, 106);
+                    }
+                }
+                else if (infoView == MapInfoView.Elevation)
+                {
+                    if (f.HasFlag(TopoFlags.Water))
+                    {
+                        tileColor = new Color(46, 114, 178, 112);
+                    }
+                    else
+                    {
+                        var elevNorm = Math.Clamp((map.ElevMetresFromQ(hq) - map.MinElevMetres) / elevSpan, 0f, 1f);
+                        var (er, eg, eb) = TopoRenderer.ElevationRamp(elevNorm);
+                        tileColor = new Color(er, eg, eb, 106);
+                    }
+                }
+                else if (infoView == MapInfoView.Resources)
+                {
+                    tileColor = resKind switch
+                    {
+                        SurfaceResourceKind.OreOrMineral => new Color(248, 184, 54, 150),
+                        SurfaceResourceKind.Luminous => new Color(68, 232, 244, 150),
+                        SurfaceResourceKind.FertileSoil => new Color(118, 214, 88, 105),
+                        SurfaceResourceKind.Bedrock => new Color(42, 46, 56, 105),
+                        _ => null,
+                    };
+                }
+
+                if (tileColor is not { } col) continue;
+
+                var wx0 = ox + lx;
+                var wz0 = oz + lz;
+                var wx1 = ox + Math.Min(w, lx + step);
+                var wz1 = oz + Math.Min(d, lz + step);
+                var y00 = CornerElevMetres(map, lx, lz, hq) + 0.08;
+                var y10 = CornerElevMetres(map, Math.Min(w - 1, lx + step), lz, hq) + 0.08;
+                var y11 = CornerElevMetres(map, Math.Min(w - 1, lx + step), Math.Min(d - 1, lz + step), hq) + 0.08;
+                var y01 = CornerElevMetres(map, lx, Math.Min(d - 1, lz + step), hq) + 0.08;
+
+                var c0 = new WorldPosition(gox + wx0 * cs, y00, goz + wz0 * cs);
+                var c1 = new WorldPosition(gox + wx1 * cs, y10, goz + wz0 * cs);
+                var c2 = new WorldPosition(gox + wx1 * cs, y11, goz + wz1 * cs);
+                var c3 = new WorldPosition(gox + wx0 * cs, y01, goz + wz1 * cs);
+
+                DrawProjectedQuad(draw, view, origin, size, c0, c1, c2, c3, col, pts);
+            }
         }
     }
 
-    public void RebuildBaseBoundaryFaces(DecodedMap map)
+    private void Draw3DBaseBoundary(RenderDraw draw, CameraVisualSnapshot view, Vector2 origin, Vector2 size, DecodedMap map)
     {
-        if (_disposed) return;
-        var cs = map.Snapshot.CellSize;
-        var origin = new WorldPosition(
-            map.Snapshot.GridOriginX + map.Snapshot.OriginCellX * cs,
-            map.Snapshot.GridOriginY + map.Snapshot.OriginCellY * cs,
-            map.Snapshot.GridOriginZ + map.Snapshot.OriginCellZ * cs);
-
         var x0 = map.Snapshot.BaseMinCellX;
-        var x1 = map.Snapshot.BaseMaxCellX;
+        var x1 = map.Snapshot.BaseMaxCellX + 1;
         var z0 = map.Snapshot.BaseMinCellZ;
-        var z1 = map.Snapshot.BaseMaxCellZ;
-        var faces = new List<WorldFace>(512);
-        var borderCol = new Color(236, 198, 108, 120);
-        const int segCells = 4;
+        var z1 = map.Snapshot.BaseMaxCellZ + 1;
 
-        void AddEdgeRibbon(int ax, int az, int bx, int bz)
+        var backCol = new Color(12, 16, 26, 145);
+        var goldCol = new Color(236, 198, 108, 225);
+
+        DrawTerrainPolyline(draw, view, origin, size, map, x0, z0, x1, z0, stepCells: 4, 0.16, backCol, 4.6f);
+        DrawTerrainPolyline(draw, view, origin, size, map, x1, z0, x1, z1, stepCells: 4, 0.16, backCol, 4.6f);
+        DrawTerrainPolyline(draw, view, origin, size, map, x1, z1, x0, z1, stepCells: 4, 0.16, backCol, 4.6f);
+        DrawTerrainPolyline(draw, view, origin, size, map, x0, z1, x0, z0, stepCells: 4, 0.16, backCol, 4.6f);
+
+        DrawTerrainPolyline(draw, view, origin, size, map, x0, z0, x1, z0, stepCells: 4, 0.16, goldCol, 2.2f);
+        DrawTerrainPolyline(draw, view, origin, size, map, x1, z0, x1, z1, stepCells: 4, 0.16, goldCol, 2.2f);
+        DrawTerrainPolyline(draw, view, origin, size, map, x1, z1, x0, z1, stepCells: 4, 0.16, goldCol, 2.2f);
+        DrawTerrainPolyline(draw, view, origin, size, map, x0, z1, x0, z0, stepCells: 4, 0.16, goldCol, 2.2f);
+    }
+
+    private void Draw3DSnapGrid(
+        RenderDraw draw,
+        CameraVisualSnapshot view,
+        Vector2 origin,
+        Vector2 size,
+        DecodedMap map,
+        float gridSizeMetres,
+        int centerX,
+        int centerZ)
+    {
+        var stepCells = Math.Max(1, (int)MathF.Round(gridSizeMetres * 2f));
+        var radiusSteps = Math.Clamp((int)Math.Round(18.0 / Math.Max(0.5, gridSizeMetres)), 4, 11);
+        var snapX = (int)MathF.Round(centerX / (float)stepCells) * stepCells;
+        var snapZ = (int)MathF.Round(centerZ / (float)stepCells) * stepCells;
+        var span = radiusSteps * stepCells;
+        var segStep = Math.Max(2, stepCells);
+
+        for (var i = -radiusSteps; i <= radiusSteps; i++)
         {
-            var dx = bx - ax;
-            var dz = bz - az;
-            var steps = Math.Max(1, Math.Max(Math.Abs(dx), Math.Abs(dz)) / segCells);
-            for (var i = 0; i < steps; i++)
-            {
-                var cx0 = ax + dx * i / steps;
-                var cz0 = az + dz * i / steps;
-                var cx1 = ax + dx * (i + 1) / steps;
-                var cz1 = az + dz * (i + 1) / steps;
-                var y0 = map.SampleWorldSurfaceCellY(cx0, cz0) ?? map.Snapshot.PlayerCellY;
-                var rx = (cx0 - map.Snapshot.OriginCellX) * cs;
-                var ry = (y0 - map.Snapshot.OriginCellY) * cs + 0.08f;
-                var rz = (cz0 - map.Snapshot.OriginCellZ) * cs;
-                var ex = (cx1 - cx0) * cs;
-                var ez = (cz1 - cz0) * cs;
-                faces.Add(new WorldFace(
-                    new Vector3(rx, ry, rz),
-                    new Vector3(ex, 0f, ez),
-                    new Vector3(0f, 1.4f, 0f),
-                    borderCol));
-            }
+            var fade = 1f - Math.Abs(i) / (float)(radiusSteps + 1);
+            var alpha = (byte)Math.Clamp((int)(fade * 66f), 16, 66);
+            var col = new Color(255, 255, 255, alpha);
+
+            var gx = snapX + i * stepCells;
+            DrawTerrainPolyline(draw, view, origin, size, map, gx, snapZ - span, gx, snapZ + span, segStep, 0.10, col, 1.1f);
+            var gz = snapZ + i * stepCells;
+            DrawTerrainPolyline(draw, view, origin, size, map, snapX - span, gz, snapX + span, gz, segStep, 0.10, col, 1.1f);
         }
+    }
 
-        AddEdgeRibbon(x0, z0, x1 + 1, z0);
-        AddEdgeRibbon(x1 + 1, z0, x1 + 1, z1 + 1);
-        AddEdgeRibbon(x1 + 1, z1 + 1, x0, z1 + 1);
-        AddEdgeRibbon(x0, z1 + 1, x0, z0);
+    private void Draw3DCursorGuides(
+        RenderDraw draw,
+        CameraVisualSnapshot view,
+        Vector2 origin,
+        Vector2 size,
+        DecodedMap map,
+        int curX,
+        int curZ,
+        bool cardinalLocked)
+    {
+        var col = cardinalLocked
+            ? new Color(246, 214, 128, 145)
+            : new Color(190, 228, 255, 92);
+        const int span = 32;
+        DrawTerrainPolyline(draw, view, origin, size, map, curX - span, curZ, curX + span, curZ, stepCells: 4, 0.15, col, cardinalLocked ? 1.8f : 1.3f);
+        DrawTerrainPolyline(draw, view, origin, size, map, curX, curZ - span, curX, curZ + span, stepCells: 4, 0.15, col, cardinalLocked ? 1.8f : 1.3f);
+    }
 
-        var opts = new WorldFaceOptions
+    private static void Draw3DBlueprintQuads(
+        RenderDraw draw,
+        CameraVisualSnapshot view,
+        Vector2 origin,
+        Vector2 size,
+        BlueprintQuad3D[] quads)
+    {
+        Span<Vector2> pts = stackalloc Vector2[4];
+        for (var i = 0; i < quads.Length; i++)
         {
-            Origin = origin,
-            Depth = WorldFaceDepth.TestedOrPlain,
-            OccludedAlpha = 0.16f,
-            DepthBias = 0.05f,
-            DepthBiasPerMetre = 0.001f,
-            CullBackFaces = false,
-            Hidden = !_facesVisible,
-            Priority = 5,
-        };
+            var q = quads[i];
+            DrawProjectedQuad(draw, view, origin, size, q.C0, q.C1, q.C2, q.C3, q.Color, pts);
+        }
+    }
 
-        try
+    private static void DrawProjectedQuad(
+        RenderDraw draw,
+        CameraVisualSnapshot view,
+        Vector2 origin,
+        Vector2 size,
+        WorldPosition c0,
+        WorldPosition c1,
+        WorldPosition c2,
+        WorldPosition c3,
+        Color color,
+        Span<Vector2> pts)
+    {
+        var pr0 = view.Project(c0, origin, size);
+        if (!pr0.WithinDepth || pr0.Pixel is not { } p0) return;
+        var pr1 = view.Project(c1, origin, size);
+        if (!pr1.WithinDepth || pr1.Pixel is not { } p1) return;
+        var pr2 = view.Project(c2, origin, size);
+        if (!pr2.WithinDepth || pr2.Pixel is not { } p2) return;
+        var pr3 = view.Project(c3, origin, size);
+        if (!pr3.WithinDepth || pr3.Pixel is not { } p3) return;
+
+        // Cheap screen-bounds reject so off-screen quads don't waste draw calls.
+        var minX = MathF.Min(MathF.Min(p0.X, p1.X), MathF.Min(p2.X, p3.X));
+        var maxX = MathF.Max(MathF.Max(p0.X, p1.X), MathF.Max(p2.X, p3.X));
+        if (maxX < 0f || minX > size.X) return;
+        var minY = MathF.Min(MathF.Min(p0.Y, p1.Y), MathF.Min(p2.Y, p3.Y));
+        var maxY = MathF.Max(MathF.Max(p0.Y, p1.Y), MathF.Max(p2.Y, p3.Y));
+        if (maxY < 0f || minY > size.Y) return;
+
+        // RenderDraw.FillPolygon expects clockwise screen winding (positive 2D cross product when Y goes down).
+        var cross = (p1.X - p0.X) * (p2.Y - p0.Y) - (p1.Y - p0.Y) * (p2.X - p0.X);
+        if (cross >= 0f)
         {
-            if (_boundaryBatch is null || _boundaryBatch.State != WorldFaceBatchState.Live)
+            pts[0] = p0;
+            pts[1] = p1;
+            pts[2] = p2;
+            pts[3] = p3;
+        }
+        else
+        {
+            pts[0] = p0;
+            pts[1] = p3;
+            pts[2] = p2;
+            pts[3] = p1;
+        }
+        draw.FillPolygon(pts, color);
+    }
+
+    private void DrawTerrainPolyline(
+        RenderDraw draw,
+        CameraVisualSnapshot view,
+        Vector2 origin,
+        Vector2 size,
+        DecodedMap map,
+        int ax,
+        int az,
+        int bx,
+        int bz,
+        int stepCells,
+        double yOffsetMetres,
+        Color color,
+        float thickness)
+    {
+        var dx = bx - ax;
+        var dz = bz - az;
+        var maxDelta = Math.Max(Math.Abs(dx), Math.Abs(dz));
+        var segs = Math.Clamp((maxDelta + stepCells - 1) / Math.Max(1, stepCells), 1, _polyScratch.Length - 1);
+
+        var count = 0;
+        for (var i = 0; i <= segs; i++)
+        {
+            var cx = ax + (dx * i) / segs;
+            var cz = az + (dz * i) / segs;
+            var wp = map.CellSurfaceWorldPos(cx, cz, yOffsetMetres);
+            var pr = view.Project(wp, origin, size);
+            if (pr.WithinDepth && pr.Pixel is { } px &&
+                px.X >= -size.X && px.X <= size.X * 2f &&
+                px.Y >= -size.Y && px.Y <= size.Y * 2f)
             {
-                _boundaryBatch?.Dispose();
-                _boundaryBatch = Render.CreateFaces(faces.ToArray(), opts, "City Planner 3D Base Border");
+                _polyScratch[count++] = px;
             }
             else
             {
-                _boundaryBatch.SetOptions(opts);
-                _boundaryBatch.SetFaces(faces.ToArray());
+                if (count >= 2)
+                    draw.Polyline(_polyScratch.AsSpan(0, count), color, thickness);
+                count = 0;
             }
         }
-        catch (Exception e)
-        {
-            _log.Info($"3D base boundary faces unavailable ({e.GetType().Name}: {e.Message})");
-        }
+        if (count >= 2)
+            draw.Polyline(_polyScratch.AsSpan(0, count), color, thickness);
+    }
+
+    private static int SampleLocalQ(ushort[] heights, int w, int d, int lx, int lz, int fallback)
+    {
+        if (lx < 0 || lz < 0 || lx >= w || lz >= d) return fallback;
+        var v = heights[lz * w + lx];
+        return v > 0 ? v : fallback;
+    }
+
+    private static double CornerElevMetres(DecodedMap map, int lx, int lz, int fallbackQ)
+    {
+        var cx = Math.Clamp(lx, 0, map.Width - 1);
+        var cz = Math.Clamp(lz, 0, map.Depth - 1);
+        var hq = map.HeightsQ[cz * map.Width + cx];
+        return map.ElevMetresFromQ(hq > 0 ? hq : fallbackQ);
     }
 
     public void Dispose()
@@ -443,11 +787,6 @@ internal sealed class BirdsEyeCamera : IDisposable
         if (_disposed) return;
         _disposed = true;
         _wantActive = false;
-        SetFacesVisible(false);
-        try { _blueprintBatch?.Dispose(); } catch { }
-        try { _boundaryBatch?.Dispose(); } catch { }
-        _blueprintBatch = null;
-        _boundaryBatch = null;
         if (_subscribed)
         {
             _subscribed = false;
@@ -461,19 +800,6 @@ internal sealed class BirdsEyeCamera : IDisposable
         }
         if (lease is { } active)
             Client.Post(() => _ = SafeEndAsync(active));
-    }
-
-    private void SetFacesVisible(bool visible)
-    {
-        _facesVisible = visible;
-        try
-        {
-            if (_blueprintBatch is { State: WorldFaceBatchState.Live } bp)
-                bp.SetOptions(bp.Options with { Hidden = !visible });
-            if (_boundaryBatch is { State: WorldFaceBatchState.Live } bd)
-                bd.SetOptions(bd.Options with { Hidden = !visible });
-        }
-        catch { }
     }
 
     private void ClampTargetToMap(DecodedMap map)
@@ -676,17 +1002,36 @@ internal sealed class BirdsEyeCamera : IDisposable
         return rad;
     }
 
-    private static Color ZoneFaceColor(RoadZone zone) => zone switch
+    private static Color BlueprintCellColor(RoadCell cell, TopoFlags flags, bool outside, bool isEdge)
     {
-        RoadZone.Water => new Color(46, 178, 244, 155),
-        RoadZone.Roadway => new Color(242, 198, 96, 145),
-        RoadZone.Curb => new Color(255, 224, 138, 175),
-        RoadZone.Sidewalk => new Color(196, 206, 224, 130),
-        RoadZone.Wall => new Color(224, 156, 86, 170),
-        RoadZone.Median => new Color(138, 212, 126, 150),
-        RoadZone.Foundation => new Color(160, 148, 132, 110),
-        RoadZone.PlotPad => new Color(96, 216, 134, 115),
-        RoadZone.PlotGate => new Color(76, 198, 248, 185),
-        _ => new Color(220, 200, 140, 125),
-    };
+        if (outside)
+            return new Color(216, 86, 86, isEdge ? (byte)205 : (byte)128);
+        if (flags.HasFlag(TopoFlags.Building) && !cell.IsBridgeDeck)
+            return new Color(242, 94, 74, isEdge ? (byte)215 : (byte)150);
+        if (cell.IsBridgeDeck)
+        {
+            if (cell.IsBridgePier)
+                return new Color(248, 216, 152, 200);
+            if (cell.Zone == RoadZone.Wall)
+                return new Color(236, 168, 114, isEdge ? (byte)220 : (byte)175);
+            return new Color(228, 152, 94, isEdge ? (byte)210 : (byte)155);
+        }
+        return cell.Zone switch
+        {
+            RoadZone.Water => new Color(56, 186, 242, isEdge ? (byte)215 : (byte)162),
+            RoadZone.Curb => new Color(248, 242, 228, isEdge ? (byte)215 : (byte)172),
+            RoadZone.Sidewalk => new Color(176, 204, 236, isEdge ? (byte)205 : (byte)140),
+            RoadZone.Median => new Color(154, 222, 138, 162),
+            RoadZone.Wall => new Color(216, 184, 236, isEdge ? (byte)215 : (byte)172),
+            RoadZone.Foundation => new Color(156, 164, 180, 125),
+            RoadZone.Carve => new Color(120, 130, 146, 115),
+            RoadZone.PlotPad => isEdge
+                ? new Color(168, 236, 176, 200)
+                : new Color(112, 204, 142, 122),
+            RoadZone.PlotGate => new Color(118, 236, 255, 220),
+            _ => isEdge
+                ? new Color(255, 242, 188, 210)
+                : new Color(238, 198, 104, 145),
+        };
+    }
 }

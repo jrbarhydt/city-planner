@@ -37,6 +37,11 @@ internal sealed partial class PlannerMode(
     private UiImage? _mapImage;
     private readonly PlannerIcons _icons = new();
     private readonly BirdsEyeCamera _cam3D = new(log);
+    private sealed record CellCoord(int X, int Z);
+    private volatile BirdsEyeCamera.BlueprintQuad3D[] _blueprintQuads3D = [];
+    private volatile SurfaceResourceKind[]? _resourceClassLookup;
+    private volatile CellCoord? _cursor3D;
+    private volatile bool _cursor3DCardinal;
     private CameraVisualSnapshot? _active3DView;
     private Vector2 _viewOrigin3D;
     private Vector2 _viewSize3D;
@@ -389,14 +394,11 @@ internal sealed partial class PlannerMode(
             ResetViewToMap(decoded);
             _cam3D.ResetToMap(decoded);
         }
-        else
-        {
-            _cam3D.RebuildBaseBoundaryFaces(decoded);
-        }
 
         var cfg = config.Value;
         _renderedContours = cfg.ShowContours;
         var resLookup = BuildResourceClassLookup();
+        _resourceClassLookup = resLookup;
         _basePixels = TopoRenderer.RenderBasePixels(
             decoded,
             cfg.ShowContours,
@@ -405,7 +407,7 @@ internal sealed partial class PlannerMode(
             m => resLookup[m]);
         var overlayCols = sameBase && !_clearPlanOnNextFrame ? CurrentOverlayColumns() : null;
         _pendingPng = TopoRenderer.EncodeWithOverlay(decoded, _basePixels, overlayCols, log, logTiming: true);
-        _cam3D.UpdateBlueprintFaces(decoded, overlayCols);
+        _blueprintQuads3D = BirdsEyeCamera.BuildBlueprintQuads(decoded, overlayCols);
         if (sameBase && !_clearPlanOnNextFrame && HasAnyActivePlan())
             SchedulePreview(immediate: true);
     }
@@ -540,6 +542,7 @@ internal sealed partial class PlannerMode(
         var cfg = config.Value;
         _renderedContours = cfg.ShowContours;
         var resLookup = BuildResourceClassLookup();
+        _resourceClassLookup = resLookup;
         _basePixels = TopoRenderer.RenderBasePixels(
             map,
             cfg.ShowContours,
@@ -1460,7 +1463,7 @@ internal sealed partial class PlannerMode(
         Interlocked.Increment(ref _previewSeq);
         if (rerender && _map is { } map && _basePixels is not null)
             _pendingPng = TopoRenderer.EncodeWithOverlay(map, _basePixels, null, log);
-        _cam3D.UpdateBlueprintFaces(_map, null);
+        _blueprintQuads3D = [];
     }
 
     private void RebuildCombinedFootprint(DecodedMap map)
@@ -1516,7 +1519,7 @@ internal sealed partial class PlannerMode(
             RebuildCombinedFootprint(map);
             if (recompositePng && _basePixels is { } basePx)
                 _pendingPng = TopoRenderer.EncodeWithOverlay(map, basePx, _combinedOverlay, log, logTiming: false);
-            _cam3D.UpdateBlueprintFaces(map, _combinedOverlay);
+            _blueprintQuads3D = BirdsEyeCamera.BuildBlueprintQuads(map, _combinedOverlay);
         }
 
         if (HasAnyActivePlan())
@@ -1537,7 +1540,7 @@ internal sealed partial class PlannerMode(
         RebuildCombinedFootprint(map);
         if (_basePixels is { } basePx)
             _pendingPng = TopoRenderer.EncodeWithOverlay(map, basePx, _combinedOverlay, log, logTiming);
-        _cam3D.UpdateBlueprintFaces(map, _combinedOverlay);
+        _blueprintQuads3D = BirdsEyeCamera.BuildBlueprintQuads(map, _combinedOverlay);
     }
 
     private void SchedulePreview(bool immediate)
@@ -1633,5 +1636,19 @@ internal sealed partial class PlannerMode(
         return Items.DisplayName(new ItemId(itemId)) ?? $"0x{itemId:x8}";
     }
 
-    public void OnRenderFrame(RenderFrameEvent e) => Follow();
+    public void OnRenderFrame(RenderFrameEvent e)
+    {
+        Follow();
+        if (_menu is { IsOpen: true } && _map is { } map)
+        {
+            var s = config.Value;
+            if (Is3DViewActive(s))
+            {
+                var cur = _cursor3D;
+                _cam3D.Render3DOverlays(
+                    e, map, s, _blueprintQuads3D, _resourceClassLookup,
+                    cur is not null ? (cur.X, cur.Z) : null, _cursor3DCardinal);
+            }
+        }
+    }
 }
