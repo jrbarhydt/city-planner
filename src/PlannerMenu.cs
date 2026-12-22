@@ -230,6 +230,12 @@ internal sealed partial class PlannerMode
                 else if (_undoCount > 0) TriggerUndoBuild();
                 else RequestFreshMap();
             }
+            if (_deleteKeyPressed)
+            {
+                _deleteKeyPressed = false;
+                if (_tab == PlannerTab.Map && !_building && _selPlanKind != SelectedPlanKind.None)
+                    DeleteSelectedPlanItem();
+            }
             if (ui.KeyPressed(UiKey.R, claim: true))
                 RequestFreshMap();
             if (ui.KeyPressed(UiKey.Z, claim: true) || ui.KeyPressed(UiKey.Backspace, claim: true))
@@ -1251,7 +1257,7 @@ internal sealed partial class PlannerMode
                 ui.DrawText(UiLayer.Window, ix + 6f, selBarY + (selBarH - sth) / 2f, selLabel, AccentBlue, 0.013f * u, lblW - 10f);
 
                 if (DrawButton(ui, "sel_cancel_edit", "Cancel", ix + lblW + gap, selBarY, cancelW, selBarH, u, false, enabled: !_building))
-                    DeleteSelectedPlanItem();
+                    CancelSelectedPlanItem();
                 ui.Tooltip("Stop editing and leave the built item unchanged.");
 
                 if (DrawButton(ui, "sel_remove_built", "Remove", ix + lblW + gap + cancelW + gap, selBarY, remW, selBarH, u, false, enabled: !_building))

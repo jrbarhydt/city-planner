@@ -82,6 +82,7 @@ internal sealed partial class PlannerMode(
     private long _openedAt;
     private int _wheelNotches;
     private int _panKeys;
+    private volatile bool _deleteKeyPressed;
     private int _mapSeq;
 
     // Diagnostics so we only log transitions.
@@ -129,6 +130,11 @@ internal sealed partial class PlannerMode(
                 }
 
                 if (!p.Down || !p.Captured || _menu is not { IsOpen: true }) return false;
+                if (p.VirtualKey == 0x2E && !p.Repeat && !p.TextInput)
+                {
+                    _deleteKeyPressed = true;
+                    return false;
+                }
                 if (p.VirtualKey == 0x100) Interlocked.Increment(ref _wheelNotches);
                 else if (p.VirtualKey == 0x101) Interlocked.Decrement(ref _wheelNotches);
                 return false;
@@ -1022,6 +1028,16 @@ internal sealed partial class PlannerMode(
 
     private void DeleteSelectedPlanItem()
     {
+        if (IsSelectedBuiltItem() || (_selPlanKind == SelectedPlanKind.BuiltNetwork && _selNetworkEntryId != 0))
+        {
+            if (!_building) RemoveSelectedBuiltItemFromWorld();
+            return;
+        }
+        CancelSelectedPlanItem();
+    }
+
+    private void CancelSelectedPlanItem()
+    {
         CancelNodeDrag();
         if (_selPlanKind == SelectedPlanKind.Chain && _selPlanIdx >= 0 && _selPlanIdx < _chains.Count)
         {
@@ -1043,10 +1059,6 @@ internal sealed partial class PlannerMode(
             _plots.RemoveAt(_selPlanIdx);
             ClearPlanSelection();
             OnPlanEdited(immediatePreview: true);
-        }
-        else if (_selPlanKind == SelectedPlanKind.BuiltNetwork && _selNetworkEntryId != 0 && !_building)
-        {
-            RemoveSelectedBuiltItemFromWorld();
         }
     }
 

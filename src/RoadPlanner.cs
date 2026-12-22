@@ -696,6 +696,7 @@ internal sealed class RoadPlanner(
         var patches = new BuildPatchSet(grid);
         var reverted = 0;
         var kept = 0;
+        CellBox? waterClearBox = null;
 
         if (diffs.Count > 0)
         {
@@ -739,10 +740,26 @@ internal sealed class RoadPlanner(
                     reverted++;
                 }
             }
+
+            // If removing a canal or water-bearing item, also clear its simulated water inside the base so no puddles remain.
+            if (Water.Available && !rec.IsPlot &&
+                registry.GetBuiltCanalsInBounds(minX, maxX, minZ, maxZ).Any(c => c.EntryId == req.EntryId))
+            {
+                var bMin = Build.CellOf(new WorldPosition(baseZone.Center.X - baseZone.Half.X, baseZone.Center.Y - baseZone.Half.Y, baseZone.Center.Z - baseZone.Half.Z));
+                var bMax = Build.CellOf(new WorldPosition(baseZone.Center.X + baseZone.Half.X - 0.01, baseZone.Center.Y + baseZone.Half.Y - 0.01, baseZone.Center.Z + baseZone.Half.Z - 0.01));
+                var wx0 = Math.Max(minX, bMin.X + 1);
+                var wx1 = Math.Min(maxX, bMax.X - 1);
+                var wz0 = Math.Max(minZ, bMin.Z + 1);
+                var wz1 = Math.Min(maxZ, bMax.Z - 1);
+                var wy0 = Math.Max(minY, bMin.Y);
+                var wy1 = Math.Min(maxY, bMax.Y);
+                if (wx1 >= wx0 && wy1 >= wy0 && wz1 >= wz0)
+                    waterClearBox = new CellBox(wx0, wy0, wz0, wx1 - wx0 + 1, wy1 - wy0 + 1, wz1 - wz0 + 1);
+            }
         }
 
         long journalId = 0;
-        if (reverted > 0)
+        if (reverted > 0 || waterClearBox.HasValue)
         {
             var opts = new BuildOptions
             {
@@ -751,14 +768,30 @@ internal sealed class RoadPlanner(
                 Label = "city-planner remove",
             };
             using var tx = Build.BeginTransaction(opts);
-            while (true)
+            if (waterClearBox is { } wBox)
             {
-                var p = Build.ApplyPatches(patches, PatchBlocksPerTick, tx.Options);
-                if (p.Refused) return new RoadBuildResult(req.Seq, false, $"Remove refused: {p.Reason}", 0, 0, 0, UndoCount(player.Entity));
-                if (p.Done) break;
-                await scheduler.NextTick();
-                if (Players.Find(player.Entity) is null)
-                    return new RoadBuildResult(req.Seq, false, "Player left.", 0, 0, 0, UndoCount(player.Entity));
+                var wOpts = new WaterOptions
+                {
+                    Actor = player.Entity,
+                    Flags = BuildFlags.InBases | BuildFlags.GameSave | BuildFlags.RespectZones,
+                    Transaction = tx,
+                    Journal = true,
+                    Label = "city-planner remove",
+                    ColumnsPerStep = 64,
+                };
+                await Water.Clear(wBox, wOpts);
+            }
+            if (reverted > 0)
+            {
+                while (true)
+                {
+                    var p = Build.ApplyPatches(patches, PatchBlocksPerTick, tx.Options);
+                    if (p.Refused) return new RoadBuildResult(req.Seq, false, $"Remove refused: {p.Reason}", 0, 0, 0, UndoCount(player.Entity));
+                    if (p.Done) break;
+                    await scheduler.NextTick();
+                    if (Players.Find(player.Entity) is null)
+                        return new RoadBuildResult(req.Seq, false, "Player left.", 0, 0, 0, UndoCount(player.Entity));
+                }
             }
             journalId = tx.Commit();
         }
@@ -963,6 +996,8 @@ internal sealed class RoadPlanner(
                         ColumnsPerStep = 32,
                     };
 
+                    var waterRefusedRuns = 0;
+                    string? firstWaterRefusal = null;
                     foreach (var run in eval.WaterRuns)
                     {
                         if (Players.Find(player.Entity) is null)
@@ -974,13 +1009,20 @@ internal sealed class RoadPlanner(
                         totalWaterAdded += wr.CellsAdded;
                         if (!wr.Ok)
                         {
-                            log.Info($"player {player.Entity.Value}: water fill partial/refused on {run}: {wr.Reason}");
+                            waterRefusedRuns++;
+                            firstWaterRefusal ??= $"{run}: {wr.Reason}";
                             if (wr.Reason.Contains("server stopped", StringComparison.OrdinalIgnoreCase))
                             {
                                 abortReason = wr.Reason;
                                 break;
                             }
                         }
+                    }
+                    if (eval.WaterCellsToFill > 0 && (waterRefusedRuns > 0 || totalWaterAdded < eval.WaterCellsToFill * 0.5))
+                    {
+                        log.Info($"player {player.Entity.Value}: water fill summary: {eval.WaterRuns.Count} run(s), " +
+                                 $"requested {eval.WaterCellsToFill} cells, added {totalWaterAdded:0.#}, refused {waterRefusedRuns}" +
+                                 (firstWaterRefusal is not null ? $" (first: {firstWaterRefusal})" : ""));
                     }
                 }
 
@@ -1758,65 +1800,117 @@ internal sealed class RoadPlanner(
             }
         }
 
-        // Detect existing water along any planned canal chain so connecting canals automatically lock onto the
-        // existing canal's exact waterline AND auto-open their connecting ends (keeping dry dead-ends sealed!).
+        // Detect existing built canals (from PlannerRegistry — works even if dry/shallow!) AND live water
+        // (Queries.WaterAt — covers natural water / older builds) so connecting canals always lock onto the
+        // existing canal's exact waterline, open their connecting ends, and never dam existing canal channels.
         float? lockedCanalSurfaceY = null;
         var openCanalEnds = new HashSet<RoadPoint>();
-        if (Queries.WaterAvailable)
+        var builtCanalCols = new Dictionary<(int X, int Z), (float SurfaceY, RoadZone Zone)>();
+        var anyPlannedCanal = chains.Any(c => c.Profile.LevelElevation || c.Profile.HasWater);
+
+        static int CanalWaterMaxY(RoadProfile p)
         {
-            int? SampleExistingWaterTop(int cx, int cz)
+            var found = false;
+            var hi = 0;
+            for (var i = 0; i < p.Boxes.Count; i++)
             {
-                var lx = cx - minX;
-                var lz = cz - minZ;
-                if (lx < 0 || lz < 0 || lx >= spanX || lz >= spanZ) return null;
-                var h = surfaceY[lz * spanX + lx];
-                if (float.IsNaN(h)) return null;
-                var baseCell = (int)MathF.Floor(h);
-                var topWet = -1;
-                try
-                {
-                    for (var dy = 0; dy <= 10; dy++)
-                    {
-                        var wy = baseCell + dy;
-                        if (wy > maxY) break;
-                        var wr = Queries.WaterAt(Build.CenterOf(new CellPos(cx, wy, cz)));
-                        if (wr.Ok && wr.Wet) topWet = wy + 1;
-                        else if (topWet >= 0) break;
-                    }
-                }
-                catch (KilnUnavailableException)
-                {
-                    return null;
-                }
-                return topWet >= 0 ? topWet : null;
+                if (p.Boxes[i].Kind != RoadBoxKind.Water) continue;
+                if (!found || p.Boxes[i].MaxY > hi) hi = p.Boxes[i].MaxY;
+                found = true;
             }
+            return found ? hi : 0;
+        }
 
-            static int CanalWaterMaxY(RoadProfile p)
+        int? SampleExistingWaterTop(int cx, int cz)
+        {
+            if (!Queries.WaterAvailable) return null;
+            var lx = cx - minX;
+            var lz = cz - minZ;
+            if (lx < 0 || lz < 0 || lx >= spanX || lz >= spanZ) return null;
+            var h = surfaceY[lz * spanX + lx];
+            if (float.IsNaN(h)) return null;
+            var baseCell = (int)MathF.Floor(h);
+            var topWet = -1;
+            try
             {
-                var found = false;
-                var hi = 0;
-                for (var i = 0; i < p.Boxes.Count; i++)
+                for (var dy = 0; dy <= 10; dy++)
                 {
-                    if (p.Boxes[i].Kind != RoadBoxKind.Water) continue;
-                    if (!found || p.Boxes[i].MaxY > hi) hi = p.Boxes[i].MaxY;
-                    found = true;
+                    var wy = baseCell + dy;
+                    if (wy > maxY) break;
+                    var wr = Queries.WaterAt(Build.CenterOf(new CellPos(cx, wy, cz)));
+                    if (wr.Ok && wr.Wet) topWet = wy + 1;
+                    else if (topWet >= 0) break;
                 }
-                return found ? hi : 0;
             }
-
-            int? SampleNearWaterTop(int cx, int cz, int radius)
+            catch (KilnUnavailableException)
             {
-                if (SampleExistingWaterTop(cx, cz) is { } direct) return direct;
-                for (var r = 2; r <= radius; r += 2)
-                {
-                    if (SampleExistingWaterTop(cx + r, cz) is { } a) return a;
-                    if (SampleExistingWaterTop(cx - r, cz) is { } b) return b;
-                    if (SampleExistingWaterTop(cx, cz + r) is { } c) return c;
-                    if (SampleExistingWaterTop(cx, cz - r) is { } d) return d;
-                }
                 return null;
             }
+            return topWet >= 0 ? topWet : null;
+        }
 
+        if (anyPlannedCanal && hasChainBounds)
+        {
+            var existingCanals = registry.GetBuiltCanalsInBounds(minX - 16, maxX + 16, minZ - 16, maxZ + 16);
+            foreach (var (eid, bc, savedSurfY) in existingCanals)
+            {
+                if (replacedIds.Contains(eid)) continue;
+                var surfY = savedSurfY;
+                if (surfY <= 0f)
+                {
+                    var wMax = CanalWaterMaxY(bc.Profile);
+                    foreach (var pt in bc.Chain.Points)
+                    {
+                        if (SampleExistingWaterTop(pt.CellX, pt.CellZ) is { } wt)
+                        {
+                            surfY = wt - wMax + 1f;
+                            break;
+                        }
+                    }
+                }
+                if (surfY <= 0f) continue;
+
+                var bcFp = RoadGeometry.RasterizeMulti([bc], (_, _) => surfY, lockedCanalSurfaceY: surfY);
+                if (bcFp.Columns is null) continue;
+                foreach (var (k, mCol) in bcFp.Columns)
+                {
+                    var z = mCol.Primary.Zone;
+                    if (!builtCanalCols.TryGetValue(k, out var prev) || (int)z < (int)prev.Zone)
+                        builtCanalCols[k] = (surfY, z);
+                }
+            }
+        }
+
+        float? SampleBuiltCanalSurfNear(int cx, int cz, int radius)
+        {
+            if (builtCanalCols.Count == 0) return null;
+            if (builtCanalCols.TryGetValue((cx, cz), out var direct) && direct.Zone is RoadZone.Water or RoadZone.Wall or RoadZone.Curb)
+                return direct.SurfaceY;
+            for (var r = 2; r <= radius; r += 2)
+            {
+                if (builtCanalCols.TryGetValue((cx + r, cz), out var a) && a.Zone == RoadZone.Water) return a.SurfaceY;
+                if (builtCanalCols.TryGetValue((cx - r, cz), out var b) && b.Zone == RoadZone.Water) return b.SurfaceY;
+                if (builtCanalCols.TryGetValue((cx, cz + r), out var c) && c.Zone == RoadZone.Water) return c.SurfaceY;
+                if (builtCanalCols.TryGetValue((cx, cz - r), out var d) && d.Zone == RoadZone.Water) return d.SurfaceY;
+            }
+            return null;
+        }
+
+        int? SampleNearWaterTop(int cx, int cz, int radius)
+        {
+            if (SampleExistingWaterTop(cx, cz) is { } direct) return direct;
+            for (var r = 2; r <= radius; r += 2)
+            {
+                if (SampleExistingWaterTop(cx + r, cz) is { } a) return a;
+                if (SampleExistingWaterTop(cx - r, cz) is { } b) return b;
+                if (SampleExistingWaterTop(cx, cz + r) is { } c) return c;
+                if (SampleExistingWaterTop(cx, cz - r) is { } d) return d;
+            }
+            return null;
+        }
+
+        if (anyPlannedCanal || Queries.WaterAvailable)
+        {
             for (var ci = 0; ci < chains.Count; ci++)
             {
                 var pc = chains[ci];
@@ -1830,6 +1924,16 @@ internal sealed class RoadPlanner(
                     var pt = pts[pi];
                     var lx = pt.CellX - minX;
                     var lz = pt.CellZ - minZ;
+
+                    if (isCanal && SampleBuiltCanalSurfNear(pt.CellX, pt.CellZ, 6) is { } regSurf)
+                    {
+                        if (!lockedCanalSurfaceY.HasValue || regSurf < lockedCanalSurfaceY.Value)
+                            lockedCanalSurfaceY = regSurf;
+                        if (pi == 0 || pi == pts.Count - 1)
+                            openCanalEnds.Add(pt);
+                        continue;
+                    }
+
                     var waterTop = isCanal ? SampleNearWaterTop(pt.CellX, pt.CellZ, 6) : SampleExistingWaterTop(pt.CellX, pt.CellZ);
                     if (waterTop is { } wt)
                     {
@@ -1864,7 +1968,14 @@ internal sealed class RoadPlanner(
                             float fx, fz;
                             if (ctrl is { } cc) (fx, fz) = RoadGeometry.EvalQuad(pa, cc, pb, t);
                             else { fx = pa.CellX + (pb.CellX - pa.CellX) * t; fz = pa.CellZ + (pb.CellZ - pa.CellZ) * t; }
-                            if (SampleExistingWaterTop((int)MathF.Round(fx), (int)MathF.Round(fz)) is { } midWt)
+                            var rx = (int)MathF.Round(fx);
+                            var rz = (int)MathF.Round(fz);
+                            if (builtCanalCols.TryGetValue((rx, rz), out var hitReg) && hitReg.Zone == RoadZone.Water)
+                            {
+                                if (!lockedCanalSurfaceY.HasValue || hitReg.SurfaceY < lockedCanalSurfaceY.Value)
+                                    lockedCanalSurfaceY = hitReg.SurfaceY;
+                            }
+                            else if (SampleExistingWaterTop(rx, rz) is { } midWt)
                             {
                                 var targetSurf = midWt - wMaxY + 1f;
                                 if (!lockedCanalSurfaceY.HasValue || targetSurf < lockedCanalSurfaceY.Value)
@@ -1997,6 +2108,8 @@ internal sealed class RoadPlanner(
                 //    (including boundary cells like |lat| == 4 where Water and Wall/Curb overlap!).
                 // 2) Avoid having our flat Promenade (Sidewalk) shave off an existing canal's higher-priority raised coping.
                 var isCanalLayer = profile.HasWater || profile.LevelElevation;
+                if (isCanalLayer && chainCaptures is not null && ownerSlot >= 0 && ownerSlot < chainCaptures.Count && chainCaptures[ownerSlot].BuiltSurfaceY <= 0f)
+                    chainCaptures[ownerSlot].BuiltSurfaceY = rCell.SurfaceY;
                 var inExistingOpenWater = false;
                 var wMinY = -4;
                 var wMaxY = 0;
@@ -2014,6 +2127,8 @@ internal sealed class RoadPlanner(
 
                 bool ColumnHasExistingOpenWater(int wx, int wz)
                 {
+                    if (builtCanalCols.TryGetValue((wx, wz), out var regCol) && regCol.Zone == RoadZone.Water)
+                        return true;
                     if (!Queries.WaterAvailable) return false;
                     var slx = wx - minX;
                     var slz = wz - minZ;
@@ -2037,7 +2152,7 @@ internal sealed class RoadPlanner(
                     return false;
                 }
 
-                if (lockedCanalSurfaceY.HasValue && Queries.WaterAvailable && isCanalLayer && !rCell.IntersectedByRoadway)
+                if (lockedCanalSurfaceY.HasValue && isCanalLayer && !rCell.IntersectedByRoadway)
                 {
                     var hasSideBox = false;
                     for (var i = 0; i < profile.Boxes.Count; i++)
@@ -2065,8 +2180,9 @@ internal sealed class RoadPlanner(
                     // Preserve an already-built canal's raised coping / quay wall when a crossing canal's flat Promenade overlaps it.
                     if (lockedCanalSurfaceY.HasValue && isCanalLayer && box.Kind == RoadBoxKind.Sidewalk)
                     {
-                        var hasExistingCoping = false;
-                        for (var cyCheck = yHi + 1; cyCheck <= Math.Min(maxY, yHi + 2); cyCheck++)
+                        var hasExistingCoping = builtCanalCols.TryGetValue((cx, cz), out var regC) &&
+                            regC.Zone is RoadZone.Curb or RoadZone.Wall;
+                        for (var cyCheck = yHi + 1; !hasExistingCoping && cyCheck <= Math.Min(maxY, yHi + 2); cyCheck++)
                         {
                             if (cyCheck < minY) continue;
                             var above = voxels[colOffset + (cyCheck - minY) * spanX];
@@ -2161,7 +2277,10 @@ internal sealed class RoadPlanner(
                         var cHi = yHi + headroom;
                         if (cLo < carveLo) carveLo = cLo;
                         if (cHi > carveHi) carveHi = cHi;
-                        if (cHi > checkHi) checkHi = cHi;
+                        // Keep building-conflict bounds to the normal clearance (not 12 m canal sky carving),
+                        // because the carve pass already skips individual non-planner building blocks cleanly!
+                        var conflictHi = yHi + RoadGeometry.HeadroomCells;
+                        if (conflictHi > checkHi) checkHi = conflictHi;
                     }
                 }
 

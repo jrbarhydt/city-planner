@@ -35,6 +35,7 @@ internal sealed class PlannerRegistry(Logger log)
         public PlannedPlot? Plot { get; } = plot;
         public List<StoredVoxelDiff> Diffs { get; } = diffs;
         public Dictionary<(int X, int Z), (int YLo, int YHi)> Columns { get; } = columns;
+        public float BuiltSurfaceY { get; set; }
     }
 
     public sealed class FootprintRecord
@@ -69,6 +70,7 @@ internal sealed class PlannerRegistry(Logger log)
         public int DiffOriginY { get; set; }
         public int DiffOriginZ { get; set; }
         public string CompressedDiff { get; set; } = "";
+        public float BuiltSurfaceY { get; set; }
     }
 
     public sealed class NetworkBook
@@ -113,6 +115,25 @@ internal sealed class PlannerRegistry(Logger log)
     {
         EnsureLoaded();
         return _networkCache.TryGetValue(entryId, out record);
+    }
+
+    /// <summary>Returns persisted built canal records overlapping the given XZ bounds along with their saved SurfaceY.</summary>
+    public List<(long EntryId, PlannedChain Chain, float BuiltSurfaceY)> GetBuiltCanalsInBounds(int minX, int maxX, int minZ, int maxZ)
+    {
+        EnsureLoaded();
+        var list = new List<(long, PlannedChain, float)>();
+        foreach (var rec in _networkCache.Values)
+        {
+            if (rec.IsPlot) continue;
+            if (rec.MaxX < minX || rec.MinX > maxX || rec.MaxZ < minZ || rec.MinZ > maxZ)
+                continue;
+            if (TryDeserializeItem(rec, out var item) && item?.Chain is { } pc &&
+                (pc.Profile.HasWater || pc.Profile.LevelElevation))
+            {
+                list.Add((rec.Id, pc, rec.BuiltSurfaceY));
+            }
+        }
+        return list;
     }
 
     public static List<StoredVoxelDiff> DecodeDiffs(NetworkRecord rec)
@@ -542,6 +563,7 @@ internal sealed class PlannerRegistry(Logger log)
             DiffOriginY = originY,
             DiffOriginZ = originZ,
             CompressedDiff = diffB64,
+            BuiltSurfaceY = cap.BuiltSurfaceY,
         };
     }
 
