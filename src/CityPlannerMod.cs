@@ -29,6 +29,8 @@ public sealed class CityPlannerMod : Mod
     private readonly HashSet<EntityId> _previewing = [];
     private readonly Dictionary<EntityId, object> _queuedPreview = [];
     private readonly HashSet<EntityId> _acting = [];
+    private readonly Dictionary<EntityId, long> _swapHintAt = [];
+    private const long SwapHintCooldownMs = 4_000;
 
     private static bool RunsWorld => !(Client.Available && Client.IsRemote) && World.Available;
 
@@ -106,8 +108,60 @@ public sealed class CityPlannerMod : Mod
         _previewing.Remove(e.Player.Entity);
         _queuedPreview.Remove(e.Player.Entity);
         _acting.Remove(e.Player.Entity);
+        _swapHintAt.Remove(e.Player.Entity);
         _planner?.Forget(e.Player.Entity);
         _recipes?.Forget(e.Player.Entity);
+    }
+
+    /// <summary>
+    /// Stops Enshrouded's native Construction Hammer building mode from overwriting the Planner Hammer in a hotbar slot
+    /// with a vanilla blueprint (e.g. Foundation), which otherwise permanently turns the Planner Hammer back into a
+    /// regular Construction Hammer on exit/reload. CreateBuildingItemAction layout: version (0..3), selectedIndex (4), itemId (8..11).
+    /// </summary>
+    [Subscribe]
+    private void OnClientAction(PlayerClientActionEvent e)
+    {
+        if (!RunsWorld || e.Name != "createBuildingItemAction" || e.Payload.Length < 12) return;
+        int index = e.Payload[4];
+        uint requested = BitConverter.ToUInt32(e.Payload, 8);
+        if (PlannerHammer.Is(requested)) return;
+
+        var entry = BarEntry(e.Player, index);
+        var targetsHammer = entry is { IsEmpty: false }
+            ? PlannerHammer.Is(entry.Item.Value)
+            : PlannerHammer.Is(e.Player.HeldItem.Id);
+        if (!targetsHammer) return;
+
+        var requestedName = Items.DisplayName(new ItemId(requested)) ?? $"0x{requested:x8}";
+        if (!e.CanCancel)
+        {
+            Log.Warn($"player {e.Player.Entity.Value}: could not cancel createBuildingItemAction on Planner Hammer " +
+                     $"(bar {index}, requested {requestedName} 0x{requested:x8})");
+            return;
+        }
+        Log.Info($"player {e.Player.Entity.Value}: blocked createBuildingItemAction on Planner Hammer " +
+                 $"(bar {index}, requested {requestedName} 0x{requested:x8})");
+        e.Cancel();
+
+        var now = Environment.TickCount64;
+        if (!_swapHintAt.TryGetValue(e.Player.Entity, out var last) || now - last >= SwapHintCooldownMs)
+        {
+            _swapHintAt[e.Player.Entity] = now;
+            _channel?.SendTo(e.Player.Entity, new Notice("Planner Hammer: use Tab / LT to open City Planner (change key in Kiln > Keys).", (byte)ToastKind.Info));
+        }
+    }
+
+    private static InventorySlot? BarEntry(Player player, int hotbar)
+    {
+        if (hotbar < 0) return null;
+        if (!World.TryRead<Ecs.SlotSelection>(player.Entity, "SlotSelection", out var s)) return null;
+        uint b0 = s.actionbarEntityIds[0].id;
+        uint b1 = s.actionbarEntityIds[1].id;
+        var slots = Items.Read(player.Entity)?.Slots ?? [];
+        var page0 = slots.Where(x => x.Slot.Inventory.Value == b0 && b0 != 0).OrderBy(x => x.Slot.Index).ToList();
+        var page1 = slots.Where(x => x.Slot.Inventory.Value == b1 && b1 != 0).OrderBy(x => x.Slot.Index).ToList();
+        if (page0.Count == 0) return null;
+        return hotbar < page0.Count ? page0[hotbar] : hotbar - page0.Count < page1.Count ? page1[hotbar - page0.Count] : null;
     }
 
     // ---- Server tick ----
