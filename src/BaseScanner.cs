@@ -229,6 +229,7 @@ internal sealed class BaseScanner(MaterialCatalog catalog, Scheduler scheduler, 
             minX, minY, minZ, width, depth,
             bMinX, bMaxX, bMinZ, bMaxZ,
             playerCell.X, playerCell.Y, playerCell.Z,
+            grid.Origin.X, grid.Origin.Y, grid.Origin.Z, (float)grid.CellSize,
             compressed,
             markers);
     }
@@ -494,5 +495,5 @@ internal sealed class BaseScanner(MaterialCatalog catalog, Scheduler scheduler, 
     }
 
     private static MapSnapshot Fail(uint seq, string message) =>
-        new(seq, false, message, "", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, [], []);
+        new(seq, false, message, "", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.5f, [], []);
 }

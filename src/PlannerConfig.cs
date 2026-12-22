@@ -17,6 +17,9 @@ public sealed class PlannerClientConfig
     [Comment("Keep the right-side Map Options drawer expanded on the Map tab.")]
     public bool MapOptionsOpen { get; set; } = true;
 
+    [Comment("Use the live 3D bird's-eye camera view instead of the 2D topographic map (toggle with M).")]
+    public bool View3D { get; set; }
+
     [Comment("Active map Info View lens: 0 = Topographic, 1 = Slope / Buildability, 2 = Elevation Heatmap, 3 = Resources.")]
     public int MapInfoView { get; set; }
 

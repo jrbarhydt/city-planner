@@ -22,7 +22,7 @@
 
   <ItemGroup>
     <!-- The Kiln parts the mod uses. They load from kiln\host at run time, so they are never copied into the mod. -->
-    <KilnRef Include="Blocks;Build;Chat;Client;Content;Game;Gameplay;Items;Network;Players;Queries;Quests;Rules;Saves;Ui;World" />
+    <KilnRef Include="Blocks;Build;Camera;Chat;Client;Content;Game;Gameplay;Items;Network;Players;Queries;Quests;Rules;Saves;Ui;World" />
     <None Include="kiln.mod.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="mod-icon.png" Condition="Exists('mod-icon.png')" CopyToOutputDirectory="PreserveNewest" />
     <None Include="assets\**" CopyToOutputDirectory="PreserveNewest" />

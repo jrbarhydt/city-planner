@@ -1,3 +1,4 @@
+using System.Numerics;
 using Kiln;
 
 namespace CityPlanner;
@@ -35,6 +36,12 @@ internal sealed partial class PlannerMode(
     private volatile byte[]? _pendingPng;
     private UiImage? _mapImage;
     private readonly PlannerIcons _icons = new();
+    private readonly BirdsEyeCamera _cam3D = new(log);
+    private CameraVisualSnapshot? _active3DView;
+    private Vector2 _viewOrigin3D;
+    private Vector2 _viewSize3D;
+    private bool _orbiting3D;
+    private Vector2 _orbitLastPointer;
     private readonly Queue<(UiImage Image, ulong FreeAtFrame)> _retiredImages = [];
     private bool _renderedContours;
 
@@ -99,6 +106,9 @@ internal sealed partial class PlannerMode(
     private static bool InPlay =>
         !Ui.Screens.Available || Ui.Screens.Current is { InGame: true, Hud: HudScreen.InGame or HudScreen.NoUi };
 
+    private bool Is3DViewActive(PlannerClientConfig s) =>
+        _tab == PlannerTab.Map && s.View3D && BirdsEyeCamera.Available;
+
     public void Load(string dataDir)
     {
         _openKey = KeyBindings.Register("city-planner.open", "Tab", OnOpenKey, "Planner Hammer: open the City Planner menu");
@@ -152,6 +162,7 @@ internal sealed partial class PlannerMode(
 
     public void Dispose()
     {
+        _cam3D.Dispose();
         _inputListener?.Dispose();
         _inputListener = null;
         _mapImage?.Dispose();
@@ -376,6 +387,11 @@ internal sealed partial class PlannerMode(
         {
             _clearPlanOnNextFrame = true;
             ResetViewToMap(decoded);
+            _cam3D.ResetToMap(decoded);
+        }
+        else
+        {
+            _cam3D.RebuildBaseBoundaryFaces(decoded);
         }
 
         var cfg = config.Value;
@@ -389,6 +405,7 @@ internal sealed partial class PlannerMode(
             m => resLookup[m]);
         var overlayCols = sameBase && !_clearPlanOnNextFrame ? CurrentOverlayColumns() : null;
         _pendingPng = TopoRenderer.EncodeWithOverlay(decoded, _basePixels, overlayCols, log, logTiming: true);
+        _cam3D.UpdateBlueprintFaces(decoded, overlayCols);
         if (sameBase && !_clearPlanOnNextFrame && HasAnyActivePlan())
             SchedulePreview(immediate: true);
     }
@@ -1443,6 +1460,7 @@ internal sealed partial class PlannerMode(
         Interlocked.Increment(ref _previewSeq);
         if (rerender && _map is { } map && _basePixels is not null)
             _pendingPng = TopoRenderer.EncodeWithOverlay(map, _basePixels, null, log);
+        _cam3D.UpdateBlueprintFaces(_map, null);
     }
 
     private void RebuildCombinedFootprint(DecodedMap map)
@@ -1498,6 +1516,7 @@ internal sealed partial class PlannerMode(
             RebuildCombinedFootprint(map);
             if (recompositePng && _basePixels is { } basePx)
                 _pendingPng = TopoRenderer.EncodeWithOverlay(map, basePx, _combinedOverlay, log, logTiming: false);
+            _cam3D.UpdateBlueprintFaces(map, _combinedOverlay);
         }
 
         if (HasAnyActivePlan())
@@ -1518,6 +1537,7 @@ internal sealed partial class PlannerMode(
         RebuildCombinedFootprint(map);
         if (_basePixels is { } basePx)
             _pendingPng = TopoRenderer.EncodeWithOverlay(map, basePx, _combinedOverlay, log, logTiming);
+        _cam3D.UpdateBlueprintFaces(map, _combinedOverlay);
     }
 
     private void SchedulePreview(bool immediate)

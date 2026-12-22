@@ -48,7 +48,7 @@ internal sealed class DecodedMap
         }
     }
 
-    public float ElevMetresFromQ(int hq) => Snapshot.OriginCellY * 0.5f + (hq - 1) * 0.125f;
+    public float ElevMetresFromQ(int hq) => (float)(Snapshot.GridOriginY + (Snapshot.OriginCellY + (hq - 1) * 0.25) * Snapshot.CellSize);
 
     public float? SampleWorldSurfaceCellY(int worldCellX, int worldCellZ)
     {
@@ -58,6 +58,32 @@ internal sealed class DecodedMap
         var hq = HeightsQ[lz * Width + lx];
         if (hq == 0) return null;
         return Snapshot.OriginCellY + (hq - 1) * 0.25f;
+    }
+
+    public double? SampleWorldSurfaceMetres(int worldCellX, int worldCellZ)
+    {
+        if (SampleWorldSurfaceCellY(worldCellX, worldCellZ) is not { } cy) return null;
+        return Snapshot.GridOriginY + cy * Snapshot.CellSize;
+    }
+
+    public WorldPosition CellSurfaceWorldPos(int worldCellX, int worldCellZ, double yOffsetMetres = 0.0)
+    {
+        var cs = (double)Snapshot.CellSize;
+        var surfY = SampleWorldSurfaceMetres(worldCellX, worldCellZ)
+            ?? (Snapshot.GridOriginY + Snapshot.PlayerCellY * cs);
+        return new WorldPosition(
+            Snapshot.GridOriginX + (worldCellX + 0.5) * cs,
+            surfY + yOffsetMetres,
+            Snapshot.GridOriginZ + (worldCellZ + 0.5) * cs);
+    }
+
+    public WorldPosition CellWorldPos(int worldCellX, double surfaceCellY, int worldCellZ, double yOffsetMetres = 0.0)
+    {
+        var cs = (double)Snapshot.CellSize;
+        return new WorldPosition(
+            Snapshot.GridOriginX + (worldCellX + 0.5) * cs,
+            Snapshot.GridOriginY + surfaceCellY * cs + yOffsetMetres,
+            Snapshot.GridOriginZ + (worldCellZ + 0.5) * cs);
     }
 
     public bool TrySample(int wx, int wz, out float elevMetres, out byte material, out TopoFlags flags)

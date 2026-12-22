@@ -119,6 +119,10 @@ public sealed record MapSnapshot(
     int PlayerCellX,
     int PlayerCellY,
     int PlayerCellZ,
+    double GridOriginX,
+    double GridOriginY,
+    double GridOriginZ,
+    float CellSize,
     byte[] CompressedColumns,
     List<MapMarker> Markers) : INetMessage<MapSnapshot>
 {
@@ -143,6 +147,10 @@ public sealed record MapSnapshot(
          .Int32(PlayerCellX)
          .Int32(PlayerCellY)
          .Int32(PlayerCellZ)
+         .Double(GridOriginX)
+         .Double(GridOriginY)
+         .Double(GridOriginZ)
+         .Single(CellSize)
          .Bytes(CompressedColumns);
 
         var count = Math.Min(Markers.Count, MaxMarkers);
@@ -172,6 +180,11 @@ public sealed record MapSnapshot(
         var px = r.Int32();
         var py = r.Int32();
         var pz = r.Int32();
+        var gox = r.Double();
+        var goy = r.Double();
+        var goz = r.Double();
+        var cellSize = r.Single();
+        if (!(cellSize > 0.05f && cellSize <= 4f)) cellSize = 0.5f;
         var cols = r.Bytes(MaxPayloadBytes);
 
         var markerCount = Math.Min((int)r.UInt16(), MaxMarkers);
@@ -185,7 +198,7 @@ public sealed record MapSnapshot(
             markers.Add(new MapMarker(cx, cz, kind, name));
         }
 
-        return new MapSnapshot(seq, ok, msg, baseName, ox, oy, oz, w, d, bMinX, bMaxX, bMinZ, bMaxZ, px, py, pz, cols, markers);
+        return new MapSnapshot(seq, ok, msg, baseName, ox, oy, oz, w, d, bMinX, bMaxX, bMinZ, bMaxZ, px, py, pz, gox, goy, goz, cellSize, cols, markers);
     }
 }
 
