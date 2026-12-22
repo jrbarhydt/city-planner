@@ -95,6 +95,9 @@ internal sealed partial class PlannerMode(
         Held is var h and not 0 &&
         (PlannerHammer.Is(h) || (_state is { PlannerHammerId: not 0 } s && h == s.PlannerHammerId));
 
+    private static bool InPlay =>
+        !Ui.Screens.Available || Ui.Screens.Current is { InGame: true, Hud: HudScreen.InGame or HudScreen.NoUi };
+
     public void Load(string dataDir)
     {
         _openKey = KeyBindings.Register("city-planner.open", "Tab", OnOpenKey, "Planner Hammer: open the City Planner menu");
@@ -137,6 +140,8 @@ internal sealed partial class PlannerMode(
         }
 
         LoadMenu();
+        if (Ui.Screens.Available)
+            Ui.Screens.Changed += (_, _) => Follow();
     }
 
     public void Dispose()
@@ -466,11 +471,13 @@ internal sealed partial class PlannerMode(
             log.Info($"held: client {NameOfItem(both.Item1)}, server {NameOfItem(both.Item2)}");
         }
 
-        var ours = HoldingHammer;
+        var inPlay = InPlay;
+        var ours = HoldingHammer && inPlay;
         if (_openKey is { } key && key.Enabled != ours)
         {
             key.Enabled = ours;
-            log.Info($"Tab {(ours ? "taken by Planner Hammer" : "returned to game")}");
+            var why = !inPlay ? $"screen {Ui.Screens.Current.Hud}" : HoldingHammer ? "holding Planner Hammer" : "other item";
+            log.Info($"Tab {(ours ? "taken by Planner Hammer" : "returned to game")} ({why})");
         }
     }
 
