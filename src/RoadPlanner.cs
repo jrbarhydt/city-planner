@@ -1992,28 +1992,63 @@ internal sealed class RoadPlanner(
                 var frac = rCell.SurfaceY - baseCellY;
                 var minSolidDeckY = int.MaxValue;
 
-                // When joining a new canal into an already-built canal in a separate build, avoid damming the
-                // existing canal's open water channel with our side quay walls / coping / promenades!
+                // When joining a new canal into an already-built canal in a separate build:
+                // 1) Avoid damming the existing canal's open water channel with our side quay walls / coping / promenades
+                //    (including boundary cells like |lat| == 4 where Water and Wall/Curb overlap!).
+                // 2) Avoid having our flat Promenade (Sidewalk) shave off an existing canal's higher-priority raised coping.
+                var isCanalLayer = profile.HasWater || profile.LevelElevation;
                 var inExistingOpenWater = false;
-                if (lockedCanalSurfaceY.HasValue && Queries.WaterAvailable &&
-                    (profile.HasWater || profile.LevelElevation) &&
-                    !rCell.IntersectedByRoadway &&
-                    rCell.Zone is not (RoadZone.Water or RoadZone.Roadway))
+                var wMinY = -4;
+                var wMaxY = 0;
+                if (lockedCanalSurfaceY.HasValue && isCanalLayer)
                 {
-                    var wMaxY = 0;
+                    var foundW = false;
                     for (var i = 0; i < profile.Boxes.Count; i++)
-                        if (profile.Boxes[i].Kind == RoadBoxKind.Water && profile.Boxes[i].MaxY > wMaxY)
-                            wMaxY = profile.Boxes[i].MaxY;
-                    var checkWy = baseCellY + wMaxY - 1;
-                    if (checkWy >= minY && checkWy <= maxY && !IsSolid(voxels[colOffset + (checkWy - minY) * spanX]))
                     {
+                        var b = profile.Boxes[i];
+                        if (b.Kind != RoadBoxKind.Water) continue;
+                        if (!foundW) { wMinY = b.MinY; wMaxY = b.MaxY; foundW = true; }
+                        else { if (b.MinY < wMinY) wMinY = b.MinY; if (b.MaxY > wMaxY) wMaxY = b.MaxY; }
+                    }
+                }
+
+                bool ColumnHasExistingOpenWater(int wx, int wz)
+                {
+                    if (!Queries.WaterAvailable) return false;
+                    var slx = wx - minX;
+                    var slz = wz - minZ;
+                    if (slx < 0 || slz < 0 || slx >= spanX || slz >= spanZ) return false;
+                    var scol = slz * sizeY * spanX + slx;
+                    var yTop = Math.Min(maxY, baseCellY + wMaxY - 1);
+                    var yBot = Math.Max(minY, baseCellY + wMinY);
+                    for (var wy = yTop; wy >= yBot; wy--)
+                    {
+                        if (IsSolid(voxels[scol + (wy - minY) * spanX])) continue;
                         try
                         {
-                            var wr = Queries.WaterAt(Build.CenterOf(new CellPos(cx, checkWy, cz)));
-                            if (wr.Ok && wr.Wet) inExistingOpenWater = true;
+                            var wr = Queries.WaterAt(Build.CenterOf(new CellPos(wx, wy, wz)));
+                            if (wr.Ok && wr.Wet) return true;
                         }
-                        catch (KilnUnavailableException) { }
+                        catch (KilnUnavailableException)
+                        {
+                            return false;
+                        }
                     }
+                    return false;
+                }
+
+                if (lockedCanalSurfaceY.HasValue && Queries.WaterAvailable && isCanalLayer && !rCell.IntersectedByRoadway)
+                {
+                    var hasSideBox = false;
+                    for (var i = 0; i < profile.Boxes.Count; i++)
+                    {
+                        var b = profile.Boxes[i];
+                        if (b.Kind is RoadBoxKind.Roadway or RoadBoxKind.Water or RoadBoxKind.Carve or RoadBoxKind.Foundation)
+                            continue;
+                        if (b.CoversLateral(rCell.SignedLateralCells)) { hasSideBox = true; break; }
+                    }
+                    if (hasSideBox)
+                        inExistingOpenWater = ColumnHasExistingOpenWater(cx, cz);
                 }
 
                 for (var bi = 0; bi < profile.Boxes.Count; bi++)
@@ -2026,6 +2061,34 @@ internal sealed class RoadPlanner(
 
                     var yLo = baseCellY + box.MinY;
                     var yHi = baseCellY + box.MaxY - 1;
+
+                    // Preserve an already-built canal's raised coping / quay wall when a crossing canal's flat Promenade overlaps it.
+                    if (lockedCanalSurfaceY.HasValue && isCanalLayer && box.Kind == RoadBoxKind.Sidewalk)
+                    {
+                        var hasExistingCoping = false;
+                        for (var cyCheck = yHi + 1; cyCheck <= Math.Min(maxY, yHi + 2); cyCheck++)
+                        {
+                            if (cyCheck < minY) continue;
+                            var above = voxels[colOffset + (cyCheck - minY) * spanX];
+                            if (above.IsBuilding && registry.IsPlannerOwned(cx, cyCheck, cz))
+                            {
+                                hasExistingCoping = true;
+                                break;
+                            }
+                        }
+                        if (!hasExistingCoping && yHi >= minY && yHi <= maxY)
+                        {
+                            var atTop = voxels[colOffset + (yHi - minY) * spanX];
+                            if (atTop.IsBuilding && registry.IsPlannerOwned(cx, yHi, cz) &&
+                                (ColumnHasExistingOpenWater(cx + 1, cz) || ColumnHasExistingOpenWater(cx - 1, cz) ||
+                                 ColumnHasExistingOpenWater(cx, cz + 1) || ColumnHasExistingOpenWater(cx, cz - 1)))
+                            {
+                                hasExistingCoping = true;
+                            }
+                        }
+                        if (hasExistingCoping) continue;
+                    }
+
                     anyWork = true;
                     if (yLo < checkLo) checkLo = yLo;
                     if (yHi > checkHi) checkHi = yHi;
