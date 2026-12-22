@@ -6,10 +6,12 @@
 - Canals & quay walls via Canal Details cutaway editor, flat waterline, `Kiln.Water` fill, and single-click Undo.
 - Building plots (Rectangle & Polygon) with terracing elevation offset, perimeter wall cutaway editor, entrance gates, and custom presets.
 - Standing tree trunk markers on the topographic map (`Trees: ON / OFF`) and fixed-column hover telemetry with full material names.
+- Right-side Map Options / Layers panel (Cities: Skylines / SimCity style) with Topographic / Slope / Elevation / Resources info views, Hazards, Landmarks, Crops, Obstacles, Trees, Grid, Contours, and Network layers.
+- Bridges tool with Bridge Details cutaway + 2D side-profile preview, walkable arch slopes, grounded spaced piers, and Auto-Bridge 3-way road splitting (`Road -> Bridge -> Road`) over canals, water, and optional ravines.
+- Multi-style unified blueprints, cross-style intersections, and persistent Network editing (click built or planned edges to adjust width live, drag nodes, restyle & rebuild, or remove/Delete with terrain restoration and water clearing).
 
 ## Open Ideas
-- **Right-side Map Options / Layers panel (Cities: Skylines / SimCity style):** Move map display toggles (`Grid`, `Grid Size`, `Contours`, `Trees`, zoom/fit/refresh) and biome/base overlays (`Landmarks`: Flame Altar, workstations, chests, beds; `Rocks & Ruins`; `Crops & Gardens`; `Ore Veins`; `Hazards`: lava, shroud lava, steep cliffs; `Slope / Elevation Heatmaps`) into a dedicated collapsible panel on the far right so the main left sidebar stays focused on planning tools.
-- **Modify already-placed roads, canals, and plots:** Persist built plan geometry in world data so players can select an already-built road, canal, or plot on the map and tweak its nodes/location/style later. Needs investigation into safe interaction when the player manually builds or edits blocks in-game between City Planner edits (e.g., compare-and-restore / preserving player-modified voxels).
+- **Connecting canals at different elevations (sluice / weir / lock / waterfall):** Test how Enshrouded's simulated water behaves when joining two canals at different heights, and explore building a clean transition piece — such as a stepped weir, sluice gate, canal lock, or cascading waterfall drop — without draining the upper canal dry.
 - **Road & canal decorations (along splines) — Design & Visualization Notes:**
   - *Kiln capabilities verified:* Kiln has no offscreen 3D prop-model viewport (`UiCharacterPreview` is characters only, `RenderTexture` captures the main scene), **but** we have exact 3D prop footprints & heights before placement (`Content.ItemData` `equipment.placementAABBmin/max` / `Build.CheckPlacement`), crisp in-game item icons (`Ui.ItemImage`), `Build.PlaceProp` joined to `BuildTransaction` for single-click Undo, and optional in-world depth-tested `WorldFaceBatch` ghosts.
   - *Prop Loadout Designer UI (dual 2D view):*
