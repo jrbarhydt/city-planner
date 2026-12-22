@@ -194,7 +194,6 @@ internal sealed class RoadPlanner(
                     for (var lx = 0; lx < tileW; lx++)
                     {
                         var wx = tx + lx;
-                        float topTerrain = float.NaN;
                         float topAny = float.NaN;
                         for (var ly = sizeY - 1; ly >= 0; ly--)
                         {
@@ -202,11 +201,9 @@ internal sealed class RoadPlanner(
                             voxels[dstZ + ly * spanX + wx] = v;
                             if (!IsSolid(v)) continue;
                             var sub = v.IsBuilding ? 1.0f : Math.Clamp(v.Fill / 255f, 0.25f, 1.0f);
-                            var h = minY + ly + sub;
-                            if (float.IsNaN(topAny)) topAny = h;
-                            if (!v.IsBuilding && float.IsNaN(topTerrain)) topTerrain = h;
+                            if (float.IsNaN(topAny)) topAny = minY + ly + sub;
                         }
-                        surfaceY[wz * spanX + wx] = !float.IsNaN(topTerrain) ? topTerrain : topAny;
+                        surfaceY[wz * spanX + wx] = topAny;
                     }
                 }
             }
@@ -1213,7 +1210,6 @@ internal sealed class RoadPlanner(
                     for (var lx = 0; lx < tileW; lx++)
                     {
                         var wx = tx + lx;
-                        float topTerrain = float.NaN;
                         float topAny = float.NaN;
                         for (var ly = sizeY - 1; ly >= 0; ly--)
                         {
@@ -1221,11 +1217,9 @@ internal sealed class RoadPlanner(
                             voxels[dstZ + ly * spanX + wx] = v;
                             if (!IsSolid(v)) continue;
                             var sub = v.IsBuilding ? 1.0f : Math.Clamp(v.Fill / 255f, 0.25f, 1.0f);
-                            var h = minY + ly + sub;
-                            if (float.IsNaN(topAny)) topAny = h;
-                            if (!v.IsBuilding && float.IsNaN(topTerrain)) topTerrain = h;
+                            if (float.IsNaN(topAny)) topAny = minY + ly + sub;
                         }
-                        surfaceY[wz * spanX + wx] = !float.IsNaN(topTerrain) ? topTerrain : topAny;
+                        surfaceY[wz * spanX + wx] = topAny;
                     }
                 }
             }
@@ -1742,7 +1736,6 @@ internal sealed class RoadPlanner(
                     for (var lx = 0; lx < tileW; lx++)
                     {
                         var wx = tx + lx;
-                        float topTerrain = float.NaN;
                         float topAny = float.NaN;
                         for (var ly = sizeY - 1; ly >= 0; ly--)
                         {
@@ -1750,11 +1743,9 @@ internal sealed class RoadPlanner(
                             voxels[dstZ + ly * spanX + wx] = v;
                             if (!IsSolid(v)) continue;
                             var sub = v.IsBuilding ? 1.0f : Math.Clamp(v.Fill / 255f, 0.25f, 1.0f);
-                            var h = minY + ly + sub;
-                            if (float.IsNaN(topAny)) topAny = h;
-                            if (!v.IsBuilding && float.IsNaN(topTerrain)) topTerrain = h;
+                            if (float.IsNaN(topAny)) topAny = minY + ly + sub;
                         }
-                        surfaceY[wz * spanX + wx] = !float.IsNaN(topTerrain) ? topTerrain : topAny;
+                        surfaceY[wz * spanX + wx] = topAny;
                     }
                 }
             }
@@ -1785,18 +1776,16 @@ internal sealed class RoadPlanner(
             foreach (var (lx, lz) in touchedRevertCols)
             {
                 var colOff = lz * sizeY * spanX + lx;
-                float topTerrain = float.NaN;
                 float topAny = float.NaN;
                 for (var ly = sizeY - 1; ly >= 0; ly--)
                 {
                     var v = voxels[colOff + ly * spanX];
                     if (!IsSolid(v)) continue;
                     var sub = v.IsBuilding ? 1.0f : Math.Clamp(v.Fill / 255f, 0.25f, 1.0f);
-                    var h = minY + ly + sub;
-                    if (float.IsNaN(topAny)) topAny = h;
-                    if (!v.IsBuilding && float.IsNaN(topTerrain)) topTerrain = h;
+                    topAny = minY + ly + sub;
+                    break;
                 }
-                surfaceY[lz * spanX + lx] = !float.IsNaN(topTerrain) ? topTerrain : topAny;
+                surfaceY[lz * spanX + lx] = topAny;
             }
         }
 
@@ -2471,6 +2460,7 @@ internal sealed class RoadPlanner(
             // bridge is later restyled or removed, its voxels revert to the canal's air/water instead of pre-canal grass!
             var primaryOwnerSlot = plotOwnerSlot;
             var underOwnerSlot = int.MinValue;
+            var isBridgePrimary = false;
             Dictionary<int, byte>? underpassMatByY = null;
             int underCarveLo = int.MaxValue, underCarveHi = int.MinValue;
             if (roadFp.Columns is not null && roadFp.Columns.TryGetValue((cx, cz), out var mCol))
@@ -2493,27 +2483,33 @@ internal sealed class RoadPlanner(
                 }
                 ApplyRoadLayer(mCol.Primary);
                 primaryOwnerSlot = mCol.Primary.ChainIndex;
+                isBridgePrimary = mCol.Primary.IsBridgeDeck;
             }
 
             if (!anyWork) continue;
 
             // Preserve hand-built player buildings, while allowing new roads/canals/bridges to cut cleanly through
             // previously City Planner-built sidewalks, curbs, and quay walls (recorded in WorldData).
-            var hasBuildingConflict = false;
-            var bLo = Math.Max(minY, checkLo);
-            var bHi = Math.Min(maxY, checkHi);
-            for (var wy = bLo; wy <= bHi; wy++)
+            // Bridges skip individual non-planner building voxels cleanly (line below) instead of dropping the whole
+            // column, so skybridges and roof-to-ground ramps connect seamlessly onto rooftops and over parapets.
+            if (!isBridgePrimary)
             {
-                if (voxels[colOffset + (wy - minY) * spanX].IsBuilding && !registry.IsPlannerOwned(cx, wy, cz))
+                var hasBuildingConflict = false;
+                var bLo = Math.Max(minY, checkLo);
+                var bHi = Math.Min(maxY, checkHi);
+                for (var wy = bLo; wy <= bHi; wy++)
                 {
-                    hasBuildingConflict = true;
-                    break;
+                    if (voxels[colOffset + (wy - minY) * spanX].IsBuilding && !registry.IsPlannerOwned(cx, wy, cz))
+                    {
+                        hasBuildingConflict = true;
+                        break;
+                    }
                 }
-            }
-            if (hasBuildingConflict)
-            {
-                buildingConflicts++;
-                continue;
+                if (hasBuildingConflict)
+                {
+                    buildingConflicts++;
+                    continue;
+                }
             }
 
             var wroteLo = int.MaxValue;

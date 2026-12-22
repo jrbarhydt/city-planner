@@ -141,7 +141,9 @@ internal static class TopoRenderer
         bool showContours,
         MapInfoView infoView = MapInfoView.Topographic,
         bool showHazards = true,
-        Func<byte, SurfaceResourceKind>? classifyResource = null)
+        Func<byte, SurfaceResourceKind>? classifyResource = null,
+        float? elevRangeMin = null,
+        float? elevRangeMax = null)
     {
         var w = map.Width;
         var d = map.Depth;
@@ -150,7 +152,9 @@ internal static class TopoRenderer
         var mats = map.Materials;
         var flags = map.Flags;
 
-        var elevSpan = Math.Max(4f, map.MaxElevMetres - map.MinElevMetres);
+        var elevMin = elevRangeMin ?? map.MinElevMetres;
+        var elevMax = elevRangeMax ?? map.MaxElevMetres;
+        var elevSpan = Math.Max(1f, elevMax - elevMin);
         var bMinX = map.Snapshot.BaseMinCellX - map.Snapshot.OriginCellX;
         var bMaxX = map.Snapshot.BaseMaxCellX - map.Snapshot.OriginCellX;
         var bMinZ = map.Snapshot.BaseMinCellZ - map.Snapshot.OriginCellZ;
@@ -182,8 +186,8 @@ internal static class TopoRenderer
                 var f = flags[idx];
                 var mat = mats[idx];
 
-                var elevNorm = Math.Clamp((map.ElevMetresFromQ(hq) - map.MinElevMetres) / elevSpan, 0f, 1f);
-                var hypso = 0.88f + elevNorm * 0.24f;
+                var elevNorm = Math.Clamp((map.ElevMetresFromQ(hq) - elevMin) / elevSpan, 0f, 1f);
+                var hypso = 0.88f + Math.Clamp((map.ElevMetresFromQ(hq) - map.MinElevMetres) / Math.Max(4f, map.MaxElevMetres - map.MinElevMetres), 0f, 1f) * 0.24f;
 
                 var hL = SampleQ(heights, w, d, wx - 1, wz, hq);
                 var hR = SampleQ(heights, w, d, wx + 1, wz, hq);

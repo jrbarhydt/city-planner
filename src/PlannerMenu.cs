@@ -332,6 +332,12 @@ internal sealed partial class PlannerMode
         var colGap = 0.012f * u;
         var sideX = panelX + pad;
 
+        var sideW = Math.Clamp(panelW * 0.23f, 0.32f * u, 0.41f * u);
+        var optW = s.MapOptionsOpen ? Math.Clamp(panelW * 0.185f, 0.265f * u, 0.33f * u) : 0.030f * u;
+        var optX = panelX + panelW - pad - optW;
+        var mapX = sideX + sideW + colGap;
+        var mapW = Math.Max(0.30f * u, optX - colGap - mapX);
+
         if (!view3D)
         {
             // Dimmed screen backdrop + solid main frame for 2D Map and Details cutaway views.
@@ -341,7 +347,19 @@ internal sealed partial class PlannerMode
         }
         else
         {
-            // High-opacity floating HUD strips around an open, crystal-clear 3D Enshrouded viewport.
+            // Dark frosted outer frame covering the entire screen outside the center 3D viewport
+            // (so peripheral HUD clutter and outer screen edges stay calmly framed while the 3D window is crystal-clear).
+            var telemetryH = 0.036f * u;
+            var vpTop = bodyTop;
+            var vpBottom = bodyBottom - telemetryH - 0.008f * u;
+            var vpLeft = mapX;
+            var vpRight = mapX + mapW;
+            var matte = new Color(8, 12, 20, 224);
+            ui.DrawRect(UiLayer.Window, 0, 0, w, vpTop, matte, 0, 0);
+            ui.DrawRect(UiLayer.Window, 0, vpBottom, w, h, matte, 0, 0);
+            ui.DrawRect(UiLayer.Window, 0, vpTop, vpLeft, vpBottom, matte, 0, 0);
+            ui.DrawRect(UiLayer.Window, vpRight, vpTop, w, vpBottom, matte, 0, 0);
+
             var hudGlass = new Color(14, 18, 28, 246);
             var hdrBot = bodyTop - 0.006f * u;
             ui.DrawRect(UiLayer.Window, panelX, panelY, panelX + panelW, hdrBot, hudGlass, 0.006f * u, 0);
@@ -384,12 +402,6 @@ internal sealed partial class PlannerMode
         }
         else
         {
-            var sideW = Math.Clamp(panelW * 0.23f, 0.32f * u, 0.41f * u);
-            var optW = s.MapOptionsOpen ? Math.Clamp(panelW * 0.185f, 0.265f * u, 0.33f * u) : 0.030f * u;
-            var optX = panelX + panelW - pad - optW;
-            var mapX = sideX + sideW + colGap;
-            var mapW = Math.Max(0.30f * u, optX - colGap - mapX);
-
             if (view3D)
             {
                 var sideGlass = new Color(14, 18, 28, 246);
@@ -1455,8 +1467,8 @@ internal sealed partial class PlannerMode
             _viewOrigin3D = Vector2.Zero;
             _viewSize3D = new Vector2(ui.Width, ui.Height);
 
-            UpdateHoveredNode(ui, map, drawX, drawY, drawW, drawH, u0, v0, u1, v1, gamepad);
-            clickAction = Handle3DCameraInput(ui, s, map, drawX, drawY, drawW, drawH, gamepad);
+            UpdateHoveredNode(ui, map, drawX, drawY, drawW, drawH, u0, v0, u1, v1, gamepad, u);
+            clickAction = Handle3DCameraInput(ui, s, map, drawX, drawY, drawW, drawH, gamepad, u);
             // Re-read latest visual snapshot after input.
             _active3DView = _cam3D.TryGetRenderedView() ?? _active3DView;
         }
@@ -1487,7 +1499,7 @@ internal sealed partial class PlannerMode
             var preU1 = preU0 + 2f * preHalf;
             var preV1 = preV0 + 2f * preHalf;
 
-            UpdateHoveredNode(ui, map, drawX, drawY, drawW, drawH, preU0, preV0, preU1, preV1, gamepad);
+            UpdateHoveredNode(ui, map, drawX, drawY, drawW, drawH, preU0, preV0, preU1, preV1, gamepad, u);
             clickAction = HandleMapInput(ui, s, map, drawX, drawY, drawW, drawH, gamepad);
 
             var halfSpan = 0.5f / _zoom;
@@ -1517,7 +1529,8 @@ internal sealed partial class PlannerMode
                 Vector2? pickPt = null;
                 if (gamepad && _mapFocus)
                     pickPt = new Vector2(drawX + drawW * 0.5f, drawY + drawH * 0.5f);
-                else if (ui.Pointer is { } ptr && ptr.X >= drawX && ptr.X <= drawX + drawW && ptr.Y >= drawY && ptr.Y <= drawY + drawH)
+                else if (ui.Pointer is { } ptr && ptr.X >= drawX && ptr.X <= drawX + drawW && ptr.Y >= drawY && ptr.Y <= drawY + drawH &&
+                         !IsOver3DCameraHud(ptr, drawX + drawW, drawY, u))
                     pickPt = ptr;
 
                 if (pickPt is { } pp && _cam3D.PickGroundCell(v3, pp, _viewOrigin3D, _viewSize3D, map) is { } hit)
@@ -1932,8 +1945,83 @@ internal sealed partial class PlannerMode
         // Compact Info View Legend card.
         var legH = 0.046f * u;
         ui.DrawRect(UiLayer.Window, ix, curY, iright, curY + legH, PanelBg, 0.004f * u, 0);
-        DrawInfoViewLegend(ui, ix + 8f, curY + 5f, iw - 16f, legH - 10f, u, view, map);
-        curY += legH + 0.011f * u;
+        var (activeElevMin, activeElevMax) = map is not null ? ActiveElevationRange(map, s) : (0f, 100f);
+        DrawInfoViewLegend(ui, ix + 8f, curY + 5f, iw - 16f, legH - 10f, u, view, map, activeElevMin, activeElevMax);
+        curY += legH + 0.006f * u;
+
+        // Custom Elevation Range controls (Min / Max / Auto) when Elevation Info View is active.
+        if (view == MapInfoView.Elevation && map is not null)
+        {
+            var rBtnH = 0.023f * u;
+            var rStepW = 0.021f * u;
+            var rGap = 0.004f * u;
+            var autoW = 0.046f * u;
+            var pairW = (iw - autoW - 2 * rGap) / 2f;
+            var valW = Math.Max(34f, pairW - 2 * rStepW - 2 * rGap);
+            var stepM = ui.HeldMods.HasFlag(KeyMods.Shift) ? 5f : ui.HeldMods.HasFlag(KeyMods.Alt) ? 1f : 2f;
+
+            void AdjustElevRange(float dMin, float dMax)
+            {
+                if (s.ElevationRangeAuto)
+                {
+                    s.ElevationMinMetres = MathF.Floor(map.MinElevMetres);
+                    s.ElevationMaxMetres = MathF.Max(s.ElevationMinMetres + 2f, MathF.Ceiling(map.MaxElevMetres));
+                    s.ElevationRangeAuto = false;
+                }
+                var nextMin = s.ElevationMinMetres + dMin;
+                var nextMax = s.ElevationMaxMetres + dMax;
+                if (nextMax < nextMin + 1f)
+                {
+                    if (dMin != 0f) nextMin = nextMax - 1f;
+                    else nextMax = nextMin + 1f;
+                }
+                s.ElevationMinMetres = Math.Clamp(nextMin, map.MinElevMetres - 20f, map.MaxElevMetres + 20f);
+                s.ElevationMaxMetres = Math.Clamp(nextMax, s.ElevationMinMetres + 1f, map.MaxElevMetres + 40f);
+                SaveConfigLater();
+                RequestBaseMapRerender();
+            }
+
+            // Min stepper
+            var mx = ix;
+            if (DrawButton(ui, "elev_min_dec", "-", mx, curY, rStepW, rBtnH, u, false))
+                AdjustElevRange(-stepM, 0f);
+            ui.DrawRect(UiLayer.Window, mx + rStepW + rGap, curY, mx + rStepW + rGap + valW, curY + rBtnH, PanelBg, 0.003f * u, 0);
+            var minTxt = $"{activeElevMin:0}m";
+            var (mnW, mnH) = ui.MeasureText(minTxt, 0.0125f * u);
+            ui.DrawText(UiLayer.Window, mx + rStepW + rGap + (valW - mnW) / 2f, curY + (rBtnH - mnH) / 2f, minTxt, s.ElevationRangeAuto ? Soft : White, 0.0125f * u);
+            if (DrawButton(ui, "elev_min_inc", "+", mx + rStepW + rGap + valW + rGap, curY, rStepW, rBtnH, u, false))
+                AdjustElevRange(stepM, 0f);
+            ui.Tooltip("Adjust Elevation low bound (2 m; Shift = 5 m, Alt = 1 m).");
+
+            // Max stepper
+            var hx = ix + pairW + rGap;
+            if (DrawButton(ui, "elev_max_dec", "-", hx, curY, rStepW, rBtnH, u, false))
+                AdjustElevRange(0f, -stepM);
+            ui.DrawRect(UiLayer.Window, hx + rStepW + rGap, curY, hx + rStepW + rGap + valW, curY + rBtnH, PanelBg, 0.003f * u, 0);
+            var maxTxt = $"{activeElevMax:0}m";
+            var (mxW, mxH) = ui.MeasureText(maxTxt, 0.0125f * u);
+            ui.DrawText(UiLayer.Window, hx + rStepW + rGap + (valW - mxW) / 2f, curY + (rBtnH - mxH) / 2f, maxTxt, s.ElevationRangeAuto ? Soft : White, 0.0125f * u);
+            if (DrawButton(ui, "elev_max_inc", "+", hx + rStepW + rGap + valW + rGap, curY, rStepW, rBtnH, u, false))
+                AdjustElevRange(0f, stepM);
+            ui.Tooltip("Adjust Elevation high bound (2 m; Shift = 5 m, Alt = 1 m).");
+
+            // Auto reset toggle
+            if (DrawButton(ui, "elev_auto", "Auto", iright - autoW, curY, autoW, rBtnH, u, s.ElevationRangeAuto))
+            {
+                if (!s.ElevationRangeAuto)
+                {
+                    s.ElevationRangeAuto = true;
+                    SaveConfigLater();
+                    RequestBaseMapRerender();
+                }
+            }
+            ui.Tooltip("Reset elevation range to auto-fit the scanned base.");
+            curY += rBtnH + 0.007f * u;
+        }
+        else
+        {
+            curY += 0.005f * u;
+        }
 
         ui.DrawRect(UiLayer.Window, ix, curY, iright, curY + 1f, GoldSoft, 0, 0);
         curY += 0.009f * u;
@@ -2041,7 +2129,7 @@ internal sealed partial class PlannerMode
         }
     }
 
-    private static void DrawInfoViewLegend(UiDraw ui, float x, float y, float w, float h, float u, MapInfoView view, DecodedMap? map)
+    private static void DrawInfoViewLegend(UiDraw ui, float x, float y, float w, float h, float u, MapInfoView view, DecodedMap? map, float elevMin, float elevMax)
     {
         var sz = 0.0125f * u;
         if (view == MapInfoView.Slope)
@@ -2071,8 +2159,8 @@ internal sealed partial class PlannerMode
                     : new Color(236, 228, 218, 255);
                 ui.DrawRect(UiLayer.Window, x + i * sw, y + 2f, x + (i + 1) * sw + 0.5f, y + 2f + barH, c, 0, 0);
             }
-            var loLbl = map is not null ? $"{map.MinElevMetres:0} m" : "Low";
-            var hiLbl = map is not null ? $"{map.MaxElevMetres:0} m" : "High";
+            var loLbl = map is not null ? $"{elevMin:0} m" : "Low";
+            var hiLbl = map is not null ? $"{elevMax:0} m" : "High";
             ui.DrawText(UiLayer.Window, x, y + barH + 5f, loLbl, Soft, 0.012f * u);
             var hw = ui.MeasureText(hiLbl, 0.012f * u).Width;
             ui.DrawText(UiLayer.Window, x + w - hw, y + barH + 5f, hiLbl, White, 0.012f * u);
@@ -2805,7 +2893,7 @@ internal sealed partial class PlannerMode
     }
 
     private void UpdateHoveredNode(UiDraw ui, DecodedMap map, float drawX, float drawY, float drawW, float drawH,
-        float u0, float v0, float u1, float v1, bool gamepad)
+        float u0, float v0, float u1, float v1, bool gamepad, float u)
     {
         if (IsDraggingHandle) return;
         _hoverKind = DragKind.None;
@@ -2817,6 +2905,7 @@ internal sealed partial class PlannerMode
         if (gamepad || _building || _panning || _pendingBend.HasValue) return;
         if (ui.Pointer is not { } ptr) return;
         if (ptr.X < drawX || ptr.X > drawX + drawW || ptr.Y < drawY || ptr.Y > drawY + drawH) return;
+        if (_active3DView is not null && IsOver3DCameraHud(ptr, drawX + drawW, drawY, u)) return;
 
         const float hitRadiusSq = 14f * 14f;
         var bestDistSq = hitRadiusSq;
@@ -3181,7 +3270,18 @@ internal sealed partial class PlannerMode
 
     private static int GridStepCells(float gridSizeMetres) => Math.Max(1, (int)MathF.Round(gridSizeMetres * 2f));
 
-    private MapClickAction Handle3DCameraInput(UiDraw ui, PlannerClientConfig s, DecodedMap map, float drawX, float drawY, float drawW, float drawH, bool gamepad)
+    private static bool IsOver3DCameraHud(Vector2 ptr, float mapRight, float mapTop, float u)
+    {
+        var badgeSize = 0.030f * u;
+        var tiltW = 0.068f * u;
+        var x0 = mapRight - badgeSize - tiltW - 22f;
+        var y0 = mapTop + 4f;
+        var x1 = mapRight - 4f;
+        var y1 = mapTop + 10f + badgeSize + 28f;
+        return ptr.X >= x0 && ptr.X <= x1 && ptr.Y >= y0 && ptr.Y <= y1;
+    }
+
+    private MapClickAction Handle3DCameraInput(UiDraw ui, PlannerClientConfig s, DecodedMap map, float drawX, float drawY, float drawW, float drawH, bool gamepad, float u)
     {
         var dt = (float)Math.Clamp(ui.DeltaSeconds, 0.001, 0.1);
         var action = MapClickAction.None;
@@ -3219,7 +3319,8 @@ internal sealed partial class PlannerMode
 
         if (ui.Pointer is { } ptr)
         {
-            var overMap = ptr.X >= drawX && ptr.X <= drawX + drawW && ptr.Y >= drawY && ptr.Y <= drawY + drawH;
+            var overMap = ptr.X >= drawX && ptr.X <= drawX + drawW && ptr.Y >= drawY && ptr.Y <= drawY + drawH &&
+                !IsOver3DCameraHud(ptr, drawX + drawW, drawY, u);
 
             if (leftDown && !_leftButtonWasDown && overMap && !_panning && !_orbiting3D)
             {

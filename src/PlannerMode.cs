@@ -396,15 +396,23 @@ internal sealed partial class PlannerMode(
         }
 
         var cfg = config.Value;
+        if (!sameBase && !cfg.ElevationRangeAuto &&
+            (cfg.ElevationMaxMetres < decoded.MinElevMetres || cfg.ElevationMinMetres > decoded.MaxElevMetres))
+        {
+            cfg.ElevationRangeAuto = true;
+        }
         _renderedContours = cfg.ShowContours;
         var resLookup = BuildResourceClassLookup();
         _resourceClassLookup = resLookup;
+        var (elevMin, elevMax) = ActiveElevationRange(decoded, cfg);
         _basePixels = TopoRenderer.RenderBasePixels(
             decoded,
             cfg.ShowContours,
             (MapInfoView)Math.Clamp(cfg.MapInfoView, 0, 3),
             cfg.ShowHazards,
-            m => resLookup[m]);
+            m => resLookup[m],
+            elevMin,
+            elevMax);
         var overlayCols = sameBase && !_clearPlanOnNextFrame ? CurrentOverlayColumns() : null;
         _pendingPng = TopoRenderer.EncodeWithOverlay(decoded, _basePixels, overlayCols, log, logTiming: true);
         _blueprintQuads3D = BirdsEyeCamera.BuildBlueprintQuads(decoded, overlayCols);
@@ -536,6 +544,13 @@ internal sealed partial class PlannerMode(
         Client.Post(() => requestMap(new MapRequest(seq)));
     }
 
+    private static (float Min, float Max) ActiveElevationRange(DecodedMap map, PlannerClientConfig s)
+    {
+        if (s.ElevationRangeAuto || s.ElevationMaxMetres <= s.ElevationMinMetres + 0.5f)
+            return (map.MinElevMetres, MathF.Max(map.MinElevMetres + 2f, map.MaxElevMetres));
+        return (s.ElevationMinMetres, s.ElevationMaxMetres);
+    }
+
     private void RequestBaseMapRerender()
     {
         if (_map is not { } map) return;
@@ -543,12 +558,15 @@ internal sealed partial class PlannerMode(
         _renderedContours = cfg.ShowContours;
         var resLookup = BuildResourceClassLookup();
         _resourceClassLookup = resLookup;
+        var (elevMin, elevMax) = ActiveElevationRange(map, cfg);
         _basePixels = TopoRenderer.RenderBasePixels(
             map,
             cfg.ShowContours,
             (MapInfoView)Math.Clamp(cfg.MapInfoView, 0, 3),
             cfg.ShowHazards,
-            m => resLookup[m]);
+            m => resLookup[m],
+            elevMin,
+            elevMax);
         RecomputeFootprintAndComposite(map, logTiming: true);
     }
 
@@ -1645,9 +1663,11 @@ internal sealed partial class PlannerMode(
             if (Is3DViewActive(s))
             {
                 var cur = _cursor3D;
+                var (elevMin, elevMax) = ActiveElevationRange(map, s);
                 _cam3D.Render3DOverlays(
                     e, map, s, _blueprintQuads3D, _resourceClassLookup,
-                    cur is not null ? (cur.X, cur.Z) : null, _cursor3DCardinal);
+                    cur is not null ? (cur.X, cur.Z) : null, _cursor3DCardinal,
+                    elevMin, elevMax);
             }
         }
     }

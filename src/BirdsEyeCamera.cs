@@ -319,10 +319,10 @@ internal sealed class BirdsEyeCamera : IDisposable
             var col = BlueprintCellColor(cell, flags, outside, isEdge);
             var groundY = map.SampleWorldSurfaceMetres(cx, cz) ?? (goy + cell.SurfaceY * cs);
             var plannedY = goy + cell.SurfaceY * cs;
-            // Bridges rise in 3D to their elevated deck height; roads/canals/plots drape cleanly on the visible ground.
-            var drawY = cell.IsBridgeDeck
-                ? Math.Max(plannedY, groundY) + 0.14
-                : groundY + 0.12;
+            // Bridges and raised/graded roads lift cleanly to their planned 3D height; canals drape onto the visible ground.
+            var drawY = cell.Zone == RoadZone.Water
+                ? groundY + 0.12
+                : Math.Max(plannedY, groundY) + (cell.IsBridgeDeck ? 0.14 : 0.12);
 
             if (!byRow.TryGetValue(cz, out var row))
             {
@@ -397,7 +397,9 @@ internal sealed class BirdsEyeCamera : IDisposable
         BlueprintQuad3D[] blueprintQuads,
         SurfaceResourceKind[]? resourceClassLookup,
         (int WorldX, int WorldZ)? cursorCell,
-        bool cardinalLocked)
+        bool cardinalLocked,
+        float elevMinMetres,
+        float elevMaxMetres)
     {
         if (_disposed || !_wantActive) return;
         var view = TryGetRenderedView();
@@ -410,7 +412,7 @@ internal sealed class BirdsEyeCamera : IDisposable
         // 1. 3D Info Views (Slope, Elevation, Resources) & Hazards heatmap draped directly over the live terrain.
         var infoView = (MapInfoView)Math.Clamp(s.MapInfoView, 0, 3);
         if (infoView != MapInfoView.Topographic || s.ShowHazards)
-            Draw3DInfoView(draw, view, origin, size, map, infoView, s.ShowHazards, resourceClassLookup);
+            Draw3DInfoView(draw, view, origin, size, map, infoView, s.ShowHazards, resourceClassLookup, elevMinMetres, elevMaxMetres);
 
         // 2. 3D Flame Altar base boundary hugging the terrain perimeter.
         Draw3DBaseBoundary(draw, view, origin, size, map);
@@ -436,11 +438,12 @@ internal sealed class BirdsEyeCamera : IDisposable
         DecodedMap map,
         MapInfoView infoView,
         bool showHazards,
-        SurfaceResourceKind[]? resourceClassLookup)
+        SurfaceResourceKind[]? resourceClassLookup,
+        float elevMinMetres,
+        float elevMaxMetres)
     {
         var cs = (double)map.Snapshot.CellSize;
         var gox = map.Snapshot.GridOriginX;
-        var goy = map.Snapshot.GridOriginY;
         var goz = map.Snapshot.GridOriginZ;
         var ox = map.Snapshot.OriginCellX;
         var oz = map.Snapshot.OriginCellZ;
@@ -471,7 +474,7 @@ internal sealed class BirdsEyeCamera : IDisposable
             maxLz = Math.Min(d - step, centerLz + radiusCells);
         }
 
-        var elevSpan = Math.Max(4f, map.MaxElevMetres - map.MinElevMetres);
+        var elevSpan = Math.Max(1f, elevMaxMetres - elevMinMetres);
         var onlyHazards = infoView == MapInfoView.Topographic;
         Span<Vector2> pts = stackalloc Vector2[4];
 
@@ -553,7 +556,7 @@ internal sealed class BirdsEyeCamera : IDisposable
                     }
                     else
                     {
-                        var elevNorm = Math.Clamp((map.ElevMetresFromQ(hq) - map.MinElevMetres) / elevSpan, 0f, 1f);
+                        var elevNorm = Math.Clamp((map.ElevMetresFromQ(hq) - elevMinMetres) / elevSpan, 0f, 1f);
                         var (er, eg, eb) = TopoRenderer.ElevationRamp(elevNorm);
                         tileColor = new Color(er, eg, eb, 106);
                     }

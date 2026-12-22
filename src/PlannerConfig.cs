@@ -23,6 +23,15 @@ public sealed class PlannerClientConfig
     [Comment("Active map Info View lens: 0 = Topographic, 1 = Slope / Buildability, 2 = Elevation Heatmap, 3 = Resources.")]
     public int MapInfoView { get; set; }
 
+    [Comment("Automatically scale the Elevation Info View color ramp to the scanned base's full height range.")]
+    public bool ElevationRangeAuto { get; set; } = true;
+
+    [Comment("Custom minimum elevation (metres) for the Elevation Info View when Auto is off.")]
+    public float ElevationMinMetres { get; set; }
+
+    [Comment("Custom maximum elevation (metres) for the Elevation Info View when Auto is off.")]
+    public float ElevationMaxMetres { get; set; } = 100f;
+
     [Comment("Show standing tree trunk markers on the topographic map.")]
     public bool ShowTrees { get; set; } = true;
 

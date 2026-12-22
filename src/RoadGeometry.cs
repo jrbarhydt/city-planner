@@ -608,16 +608,23 @@ internal static class RoadGeometry
                     if (profile.IsBridge)
                     {
                         var bankY = y;
+                        var highSides = 0;
                         ReadOnlySpan<(int dx, int dz)> ring = [(-3, 0), (3, 0), (0, -3), (0, 3)];
                         foreach (var (rdx, rdz) in ring)
                         {
                             if (sampleSurfaceCellY(pts[i].CellX + rdx, pts[i].CellZ + rdz) is { } ny)
                             {
-                                if (bankY is null || ny > bankY.Value + 1.2f)
-                                    bankY = ny;
+                                if (y.HasValue && ny > y.Value + 1.5f)
+                                {
+                                    highSides++;
+                                    if (bankY is null || ny > bankY.Value)
+                                        bankY = ny;
+                                }
                             }
                         }
-                        if (bankY.HasValue && y.HasValue && bankY.Value - y.Value >= 1.5f)
+                        // Only lift out of a sunken trench/canal (high banks on >=2 sides or below canal waterline),
+                        // never yank a ground endpoint up onto an adjacent 1-sided house wall!
+                        if (bankY.HasValue && y.HasValue && (highSides >= 2 || (flatCanalY.HasValue && y.Value < flatCanalY.Value)))
                             y = bankY;
                         if (flatCanalY.HasValue && (!y.HasValue || y.Value < flatCanalY.Value))
                             y = flatCanalY.Value;
