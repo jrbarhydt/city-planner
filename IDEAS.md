@@ -12,6 +12,8 @@
 - Live 3D bird's-eye view (`Kiln.Camera`) with planning, Info Views and the snap grid drawn over the real base.
 
 ## Open Ideas
+- **UI pass:** Go over the whole planner screen: add the missing icons, group and label related settings better, put some settings in the main menu as well as Map Options, and add favorite and recent materials to the material picker.
+- **Prefab pass:** Go over the built-in road, canal, bridge and plot styles: widen the road defaults that are too narrow, and add more styles to choose from.
 - **Connecting canals at different elevations (sluice / weir / lock / waterfall):** Test how Enshrouded's simulated water behaves when joining two canals at different heights, and explore building a clean transition piece — such as a stepped weir, sluice gate, canal lock, or cascading waterfall drop — without draining the upper canal dry.
 - **Road & canal decorations (along splines) — Design & Visualization Notes:**
   - *Kiln capabilities verified:* Kiln has no offscreen 3D prop-model viewport (`UiCharacterPreview` is characters only, `RenderTexture` captures the main scene), **but** we have exact 3D prop footprints & heights before placement (`Content.ItemData` `equipment.placementAABBmin/max` / `Build.CheckPlacement`), crisp in-game item icons (`Ui.ItemImage`), `Build.PlaceProp` joined to `BuildTransaction` for single-click Undo, and optional in-world depth-tested `WorldFaceBatch` ghosts.

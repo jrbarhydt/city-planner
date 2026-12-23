@@ -115,6 +115,8 @@ internal sealed partial class PlannerMode
             _orbiting3D = false;
             _leftButtonWasDown = true; // ignore any click held when opening
             _padAWasDown = true;
+            _buildKeyPressed = false;
+            _arrowFocus = false;
             CancelNodeDrag();
             CancelCutawayDrag();
             _roadDropdownOpen = false;
@@ -200,6 +202,11 @@ internal sealed partial class PlannerMode
         var padPlace = canClose && gamepad && _mapFocus && padADown && !_padAWasDown;
         _padAWasDown = padADown;
 
+        var buildKey = _buildKeyPressed;
+        _buildKeyPressed = false;
+        // A click hides the button focus again, and in 3D the arrow keys turn the camera instead of moving it.
+        if (ui.ButtonHeld(UiMouseButton.Left) || Is3DViewActive(s)) _arrowFocus = false;
+
         var typing = UiWidgets.Input.TextActive;
         if (typing)
             Interlocked.Exchange(ref _panKeys, 0);
@@ -224,7 +231,7 @@ internal sealed partial class PlannerMode
             }
             if (padLB) _mapFocus = !_mapFocus;
             if (padRB) CycleGridSize(s);
-            if (padStart) TriggerBuildRoad();
+            if (padStart || (buildKey && !_arrowFocus && _tab == PlannerTab.Map && !IsDraggingHandle)) TriggerBuildRoad();
             if (padY || ui.KeyPressed(UiKey.G, claim: true))
             {
                 s.GridEnabled = !s.GridEnabled;
@@ -341,7 +348,9 @@ internal sealed partial class PlannerMode
         if (!view3D)
         {
             // Dimmed screen backdrop + solid main frame for 2D Map and Details cutaway views.
-            ui.DrawRect(UiLayer.Window, 0, 0, w, h, new Color(6, 10, 18, 200), 0, 0);
+            var dim = new Color(6, 10, 18, 200);
+            ui.DrawRect(UiLayer.Window, 0, 0, w, h, dim, 0, 0);
+            FillScreenEdge(ui, w, h, dim);
             ui.DrawRect(UiLayer.Window, panelX, panelY, panelX + panelW, panelY + panelH, PanelBg, 0.008f * u, 0);
             ui.DrawRect(UiLayer.Window, panelX, panelY, panelX + panelW, panelY + panelH, GoldSoft, 0.008f * u, 1.5f);
         }
@@ -359,6 +368,7 @@ internal sealed partial class PlannerMode
             ui.DrawRect(UiLayer.Window, 0, vpBottom, w, h, matte, 0, 0);
             ui.DrawRect(UiLayer.Window, 0, vpTop, vpLeft, vpBottom, matte, 0, 0);
             ui.DrawRect(UiLayer.Window, vpRight, vpTop, w, vpBottom, matte, 0, 0);
+            FillScreenEdge(ui, w, h, matte);
 
             var hudGlass = new Color(14, 18, 28, 246);
             var hdrBot = bodyTop - 0.006f * u;
@@ -1446,7 +1456,17 @@ internal sealed partial class PlannerMode
         {
             var msg = _scanStatus ?? "Scanning base topography...";
             var (tw, th) = ui.MeasureText(msg, 0.022f * u);
-            ui.DrawText(UiLayer.Window, x + (w - tw) / 2f, y + (mapH - th) / 2f, msg, Soft, 0.022f * u);
+            var tx = x + (w - tw) / 2f;
+            var ty = y + (mapH - th) / 2f;
+            if (view3D)
+            {
+                // The live world is behind the text here, so give it a dark card to stay readable.
+                var padX = 0.022f * u;
+                var padY = 0.014f * u;
+                ui.DrawRect(UiLayer.Window, tx - padX, ty - padY, tx + tw + padX, ty + th + padY, new Color(14, 18, 28, 240), 0.006f * u, 0);
+                ui.DrawRect(UiLayer.Window, tx - padX, ty - padY, tx + tw + padX, ty + th + padY, GoldSoft, 0.006f * u, 1.2f);
+            }
+            ui.DrawText(UiLayer.Window, tx, ty, msg, view3D ? White : Soft, 0.022f * u);
             DrawTelemetryBar(ui, s, x, mapBottom + 0.008f * u, w, telemetryH, u, null, null);
             return;
         }
@@ -3803,6 +3823,7 @@ internal sealed partial class PlannerMode
                     (_icons.MouseLeft, null, "Place / Drag"),
                     (_icons.MouseRight, null, "Finish / Pan"),
                     (_icons.MouseWheel, null, "Zoom / Orbit"),
+                    (null, "SPACE", "Build"),
                     (null, "WASD", "Pan"),
                     (null, "Q", "Tilt"),
                     (null, "M", "2D Map"),
@@ -3818,6 +3839,7 @@ internal sealed partial class PlannerMode
                     (_icons.MouseLeft, null, "Place / Drag"),
                     (_icons.MouseRight, null, "Finish / Pan"),
                     (_icons.MouseWheel, null, "Zoom"),
+                    (null, "SPACE", "Build"),
                     (null, "SHIFT", "Cardinal"),
                     (null, "WASD", "Pan"),
                     (null, "M", "3D View"),
@@ -3966,6 +3988,20 @@ internal sealed partial class PlannerMode
         var textColor = !enabled ? new Color(180, 184, 196, 120) : White;
         ui.DrawText(UiLayer.Window, r.MinX + (w - tw) / 2f, r.MinY + (h - th) / 2f, label, textColor, size);
         return clicked;
+    }
+
+    /// <summary>
+    /// Fills the screen's outermost pixels. Kiln's full-screen window has a border that its own drawing is clipped to, so
+    /// a backdrop drawn in the window stops that far short of the screen edge.
+    /// </summary>
+    private static void FillScreenEdge(UiDraw ui, float w, float h, Color color)
+    {
+        var border = Math.Max(1f, MathF.Floor(ui.Scale));
+        var e = MathF.Floor(0.5f + border * 0.5f);
+        ui.DrawRect(UiLayer.Background, 0, 0, w, e, color, 0, 0);
+        ui.DrawRect(UiLayer.Background, 0, h - e, w, h, color, 0, 0);
+        ui.DrawRect(UiLayer.Background, 0, e, e, h - e, color, 0, 0);
+        ui.DrawRect(UiLayer.Background, w - e, e, w, h - e, color, 0, 0);
     }
 
     private static void Place(UiDraw ui, float screenX, float screenY)

@@ -20,6 +20,7 @@ Plan and build roads across your Enshrouded bases from a top-down topographic ma
   - Left-click map: place waypoint
   - Left-click & hold on a waypoint: drag node
   - Right-click map: finish current road chain
+  - `Space`: build the plan
   - `WASD` or Right/Middle-drag: pan map
   - Mouse wheel: zoom around cursor
   - `Z` / `Backspace`: undo last waypoint · `C`: clear plan · `U`: undo last road build · `G`: toggle grid · `R`: refresh map

@@ -95,6 +95,8 @@ internal sealed partial class PlannerMode(
     private int _wheelNotches;
     private int _panKeys;
     private volatile bool _deleteKeyPressed;
+    private volatile bool _buildKeyPressed;
+    private volatile bool _arrowFocus; // the arrow keys moved the button focus: Space presses that button instead of building
     private int _mapSeq;
     private volatile bool _awaitingOpenScan; // until the scan asked for on opening answers, _map may be another base's
 
@@ -149,6 +151,16 @@ internal sealed partial class PlannerMode(
                 if (p.VirtualKey == 0x2E && !p.Repeat && !p.TextInput)
                 {
                     _deleteKeyPressed = true;
+                    return false;
+                }
+                if (p.VirtualKey == 0x20 && !p.Repeat && !p.TextInput)
+                {
+                    _buildKeyPressed = true;
+                    return false;
+                }
+                if (p.VirtualKey is >= 0x25 and <= 0x28 && !p.TextInput)
+                {
+                    _arrowFocus = true;
                     return false;
                 }
                 if (p.VirtualKey == 0x100) Interlocked.Increment(ref _wheelNotches);

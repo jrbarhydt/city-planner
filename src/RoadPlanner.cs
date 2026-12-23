@@ -2186,6 +2186,25 @@ internal sealed class RoadPlanner(
                         inExistingOpenWater = ColumnHasExistingOpenWater(cx, cz);
                 }
 
+                // A bridge resting on a player's roof stops there: anything lower would hang from the ceiling or stand in the
+                // room below. One cell above the deck counts too, as a sloped deck can dip just under the roof it meets.
+                var roofY = int.MinValue;
+                if (profile.IsBridge)
+                {
+                    var deckTop = baseCellY;
+                    for (var i = 0; i < profile.Boxes.Count; i++)
+                    {
+                        var b = profile.Boxes[i];
+                        if (b.Kind == RoadBoxKind.Roadway) deckTop = Math.Max(deckTop, baseCellY + b.MaxY - 1);
+                    }
+                    for (var wy = Math.Min(maxY, deckTop + 1); wy >= minY; wy--)
+                    {
+                        if (!voxels[colOffset + (wy - minY) * spanX].IsBuilding || registry.IsPlannerOwned(cx, wy, cz)) continue;
+                        roofY = wy;
+                        break;
+                    }
+                }
+
                 for (var bi = 0; bi < profile.Boxes.Count; bi++)
                 {
                     var box = profile.Boxes[bi];
@@ -2233,7 +2252,7 @@ internal sealed class RoadPlanner(
                     {
                         for (var wy = yLo; wy <= yHi; wy++)
                         {
-                            if (wy < minY || wy > maxY) continue;
+                            if (wy < minY || wy > maxY || wy < roofY) continue;
                             colWrites[wy] = (Voxel.Air, ownerSlot);
                         }
                         if (box.Kind == RoadBoxKind.Water)
@@ -2266,7 +2285,7 @@ internal sealed class RoadPlanner(
 
                         for (var wy = yLo; wy <= yHi; wy++)
                         {
-                            if (wy < minY || wy > maxY) continue;
+                            if (wy < minY || wy > maxY || wy < roofY) continue;
                             var fill = wy == yHi ? topFill : (isBlock ? (byte)0 : (byte)255);
                             colWrites[wy] = (Voxel.Of(mat, fill), ownerSlot);
                         }
@@ -2287,6 +2306,7 @@ internal sealed class RoadPlanner(
                             var embBottom = Math.Max(minY, yLo - RoadGeometry.MaxEmbankmentCells);
                             for (var wy = yLo - 1; wy >= embBottom; wy--)
                             {
+                                if (wy < roofY) break;
                                 if (wy > maxY || colWrites.ContainsKey(wy)) continue;
                                 var old = voxels[colOffset + (wy - minY) * spanX];
                                 if (IsSolid(old) || old.IsBuilding) break;
@@ -2329,9 +2349,8 @@ internal sealed class RoadPlanner(
                             if (overWater) vLo = Math.Max(vLo, waterHi);
                             for (var wy = minSolidDeckY - 1; wy >= vLo; wy--)
                             {
+                                if (wy <= roofY) break;
                                 if (wy > maxY) continue;
-                                // Stop at a player's roof, or the arch would fill the room under it.
-                                if (wy >= minY && voxels[colOffset + (wy - minY) * spanX].IsBuilding && !registry.IsPlannerOwned(cx, wy, cz)) break;
                                 if (colWrites.TryGetValue(wy, out var ex) && ex.Voxel.Material != 0) continue;
                                 colWrites[wy] = (pierVox, ownerSlot);
                                 if (wy < checkLo) checkLo = wy;
@@ -2361,6 +2380,7 @@ internal sealed class RoadPlanner(
                             var solidDepth = 0;
                             for (var wy = minSolidDeckY - 1; wy >= pierBottom; wy--)
                             {
+                                if (wy <= roofY) break;
                                 if (wy > maxY) continue;
                                 if (colWrites.TryGetValue(wy, out var ex) && ex.Voxel.Material != 0)
                                 {
@@ -2369,7 +2389,6 @@ internal sealed class RoadPlanner(
                                     break;
                                 }
                                 var old = voxels[colOffset + (wy - minY) * spanX];
-                                if (old.IsBuilding && !registry.IsPlannerOwned(cx, wy, cz)) break;
                                 if (IsSolid(old))
                                 {
                                     // Sink 2 cells into solid ground/bed so piers anchor cleanly into sloped terrain with zero air gaps.
