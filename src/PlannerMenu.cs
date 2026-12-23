@@ -13,7 +13,6 @@ internal sealed partial class PlannerMode
     private float _viewCenterY = 0.5f;   // normalized map V (0 = north/top, 1 = south/bottom)
     private float _padCursorX = 0.5f;    // controller map cursor in normalized map U
     private float _padCursorY = 0.5f;    // controller map cursor in normalized map V
-    private bool _mapFocus = true;       // controller focus: true = map canvas, false = sidebar
     private MaterialFilter _filter = MaterialFilter.All;
     private string _search = "";
 
@@ -25,7 +24,6 @@ internal sealed partial class PlannerMode
     private bool _rightButtonWasDown;
     private bool _middleButtonWasDown;
     private bool _leftButtonWasDown;
-    private bool _padAWasDown;
 
     private enum DragKind : byte { None = 0, Anchor = 1, Bend = 2, PlotCorner = 3, PlotGate = 4, PlotMove = 5, PlotGateAdd = 6 }
     private Vector2 _plotMovePressed;            // where the button went down
@@ -46,6 +44,7 @@ internal sealed partial class PlannerMode
 
     private void CancelNodeDrag()
     {
+        _padDragging = false;
         _dragKind = DragKind.None;
         _dragChainIdx = -1;
         _dragIndex = -1;
@@ -105,7 +104,6 @@ internal sealed partial class PlannerMode
             _panMoved = false;
             _orbiting3D = false;
             _leftButtonWasDown = true; // ignore any click held when opening
-            _padAWasDown = true;
             _buildKeyPressed = false;
             _arrowFocus = false;
             CancelNodeDrag();
@@ -218,8 +216,8 @@ internal sealed partial class PlannerMode
                 return;
             }
 
-            UpdateHoveredNode(ui, map, f.X, f.Y, f.W, f.H, f.U0, f.V0, f.U1, f.V1, gamepad);
-            clickAction = Handle3DCameraInput(ui, s, map, f, gamepad);
+            UpdateHoveredNode(PickAt(f), map, f.X, f.Y, f.W, f.H, f.U0, f.V0, f.U1, f.V1);
+            clickAction = Handle3DCameraInput(ui, s, map, f);
             // Re-read latest visual snapshot after input.
             _active3DView = _cam3D.TryGetRenderedView() ?? _active3DView;
         }
@@ -228,8 +226,8 @@ internal sealed partial class PlannerMode
             _active3DView = null;
             float cx = (areaX + RulerLeft) * k, cy = (areaY + RulerTop) * k, cw = (areaW - RulerLeft) * k, ch = (areaH - RulerTop) * k;
             f = FrameMap(map, cx, cy, cw, ch);
-            UpdateHoveredNode(ui, map, f.X, f.Y, f.W, f.H, f.U0, f.V0, f.U1, f.V1, gamepad);
-            clickAction = HandleMapInput(ui, s, map, f, ch, gamepad);
+            UpdateHoveredNode(PickAt(f), map, f.X, f.Y, f.W, f.H, f.U0, f.V0, f.U1, f.V1);
+            clickAction = HandleMapInput(ui, s, map, f, ch);
             f = FrameMap(map, cx, cy, cw, ch);
 
             Place(ui, f.X, f.Y);
@@ -237,6 +235,12 @@ internal sealed partial class PlannerMode
             if (s.GridEnabled)
                 DrawGridOverlay(ui, map, s.GridSizeMetres, f.X, f.Y, f.W, f.H, f.U0, f.V0, f.U1, f.V1);
         }
+
+        if (PadPress(s, map, f, padPlace) is var byPad and not MapClickAction.None) clickAction = byPad;
+
+        // Where a click would land: under the pointer, or under the controller's cursor.
+        Vector2? PickAt(in MapFrame at) =>
+            PadOnMap ? _padAt = PadPointer(s, map, at) : !gamepad && ui.Pointer is { } p && !IsOverMapControls(p) ? p : null;
 
         var (drawX, drawY, drawW, drawH, u0, v0, u1, v1) = f;
         var mapRight = drawX + drawW;
@@ -249,10 +253,17 @@ internal sealed partial class PlannerMode
         Vector2? pointer = ui.Pointer is { } ptr && f.Has(ptr) && (IsDraggingHandle || !IsOverMapControls(ptr)) ? ptr : null;
         (int LocalX, int LocalZ, int WorldX, int WorldZ)? cursorCell = null;
         int? rawPickX = null, rawPickZ = null;
-        if (view3D)
+        if (PadOnMap)
         {
-            var pickPt = gamepad && _mapFocus ? new Vector2(drawX + drawW * 0.5f, drawY + drawH * 0.5f) : pointer;
-            if (_active3DView is { } v3 && pickPt is { } pp && _cam3D.PickGroundCell(v3, pp, _viewOrigin3D, _viewSize3D, map) is { } hit)
+            if (PadCell(map, f) is var (padX, padZ))
+            {
+                rawPickX = padX;
+                rawPickZ = padZ;
+            }
+        }
+        else if (view3D)
+        {
+            if (_active3DView is { } v3 && pointer is { } pp && _cam3D.PickGroundCell(v3, pp, _viewOrigin3D, _viewSize3D, map) is { } hit)
             {
                 rawPickX = hit.WorldX;
                 rawPickZ = hit.WorldZ;
@@ -260,21 +271,12 @@ internal sealed partial class PlannerMode
         }
         else
         {
-            float? cursorU = null, cursorV = null;
-            if (gamepad && _mapFocus)
+            if (pointer is { } at)
             {
-                cursorU = _padCursorX;
-                cursorV = _padCursorY;
-            }
-            else if (pointer is { } at)
-            {
-                cursorU = u0 + (at.X - drawX) / drawW * (u1 - u0);
-                cursorV = v0 + (at.Y - drawY) / drawH * (v1 - v0);
-            }
-            if (cursorU is { } cu && cursorV is { } cv)
-            {
-                rawPickX = map.Snapshot.OriginCellX + (int)MathF.Floor(cu * map.Width);
-                rawPickZ = map.Snapshot.OriginCellZ + (int)MathF.Floor((1f - cv) * map.Depth);
+                var cursorU = u0 + (at.X - drawX) / drawW * (u1 - u0);
+                var cursorV = v0 + (at.Y - drawY) / drawH * (v1 - v0);
+                rawPickX = map.Snapshot.OriginCellX + (int)MathF.Floor(cursorU * map.Width);
+                rawPickZ = map.Snapshot.OriginCellZ + (int)MathF.Floor((1f - cursorV) * map.Depth);
             }
         }
 
@@ -343,7 +345,7 @@ internal sealed partial class PlannerMode
             if (_dragKind == DragKind.PlotMove)
             {
                 if (_dragChainIdx < _plots.Count && cursorCell is { } dragCell)
-                    DragPlot(_plots[_dragChainIdx], new RoadPoint(dragCell.WorldX, dragCell.WorldZ), ui.Pointer);
+                    DragPlot(_plots[_dragChainIdx], new RoadPoint(dragCell.WorldX, dragCell.WorldZ), _padDragging ? null : ui.Pointer);
             }
             else if (_dragKind == DragKind.PlotCorner && _dragChainIdx < _plots.Count)
             {
@@ -394,7 +396,7 @@ internal sealed partial class PlannerMode
                 if (changed) OnPlanEdited(immediatePreview: true, recompositePng: true);
             }
         }
-        else if ((clickAction == MapClickAction.Place || padPlace) && cursorCell is { } cc)
+        else if (clickAction == MapClickAction.Place && cursorCell is { } cc)
         {
             // A click beside the item being edited means drawing a new one, in the player's own style.
             if (IsEditing) EndEditing(s);
@@ -405,11 +407,7 @@ internal sealed partial class PlannerMode
         }
         else if (clickAction == MapClickAction.FinishChain && _pressedGate is var (ofPlot, gate) && ofPlot < _plots.Count)
         {
-            SelectAndSyncPlanItem(SelectedPlanKind.Plot, ofPlot);
-            var gates = _plots[_selPlanIdx].Shape.Gates;
-            if (gate < gates.Count) gates.RemoveAt(gate);
-            MarkSelectedEditTouched();
-            OnPlanEdited(immediatePreview: true);
+            RemoveGate(ofPlot, gate);
         }
         else if (clickAction == MapClickAction.FinishChain)
         {
@@ -542,6 +540,15 @@ internal sealed partial class PlannerMode
         _plotMoving = false;
     }
 
+    private void RemoveGate(int plotIdx, int gate)
+    {
+        SelectAndSyncPlanItem(SelectedPlanKind.Plot, plotIdx);
+        var gates = _plots[_selPlanIdx].Shape.Gates;
+        if (gate < gates.Count) gates.RemoveAt(gate);
+        MarkSelectedEditTouched();
+        OnPlanEdited(immediatePreview: true);
+    }
+
     /// <summary>The gate goes to the nearest place on the plot's outline, on any side.</summary>
     private void DragGate(PlotShape shape, int index, int cellX, int cellZ)
     {
@@ -582,7 +589,8 @@ internal sealed partial class PlannerMode
     private void DragPlot(PlannedPlot plot, RoadPoint at, Vector2? pointer)
     {
         _plotMoveFrom ??= at;
-        if (!_plotMoving && pointer is { } p && Vector2.Distance(p, _plotMovePressed) > 6f) _plotMoving = true;
+        // A controller's cursor goes from cell to cell, so there every step counts.
+        if (!_plotMoving && (pointer is { } p ? Vector2.Distance(p, _plotMovePressed) > 6f : at != _plotMoveFrom.Value)) _plotMoving = true;
         if (!_plotMoving) return;
         int dx = at.CellX - _plotMoveFrom.Value.CellX, dz = at.CellZ - _plotMoveFrom.Value.CellZ;
         var points = plot.Shape.Points;
@@ -691,7 +699,7 @@ internal sealed partial class PlannerMode
                 {
                     var tail = _activePlotPoints[^1];
                     var segM = float.Hypot(target.CellX - tail.CellX, target.CellZ - tail.CellZ) * 0.5f;
-                    var hint = _activePlotPoints.Count >= 3 ? $"{segM:0.#} m · right-click to close" : $"{segM:0.#} m";
+                    var hint = _activePlotPoints.Count >= 3 ? $"{segM:0.#} m · {Tell("right-click to close")}" : $"{segM:0.#} m";
                     DrawFloatingTag(ui, tx, ty, hint, AccentBlue, drawX, drawY, mapRight, mapBottom, u);
                 }
             }
@@ -727,8 +735,8 @@ internal sealed partial class PlannerMode
             for (var i = 0; i < n; i++)
                 DrawGuideLine(ui, map, plot.Points[i], plot.Points[(i + 1) % n], drawX, drawY, drawW, drawH, u0, v0, u1, v1, outlineCol);
 
-            if (_hoverKind == DragKind.PlotMove && _hoverChainIdx == pi && !IsDraggingHandle && ui.Pointer is { } over)
-                DrawFloatingTag(ui, over.X, over.Y, $"Drag to move {ItemName(pp)}", Gold, drawX, drawY, mapRight, mapBottom, u);
+            if (_hoverKind == DragKind.PlotMove && _hoverChainIdx == pi && !IsDraggingHandle && (PadOnMap ? _padAt : ui.Pointer) is { } over)
+                DrawFloatingTag(ui, over.X, over.Y, Tell($"Drag to move {ItemName(pp)}"), Gold, drawX, drawY, mapRight, mapBottom, u);
 
             GateHandles(pp, _gateHandles);
             {
@@ -755,7 +763,7 @@ internal sealed partial class PlannerMode
                         ui.DrawRect(UiLayer.Window, gx - 0.8f, gy - arm, gx + 0.8f, gy + arm, isHov ? new Color(20, 24, 34) : GoldSoft, 0, 0);
                     }
                     if (isHov && !IsDraggingHandle)
-                        DrawFloatingTag(ui, gx, gy, isActive ? "Drag to move this gate. Right-click to remove it." : "Click to add a gate here", AccentBlue, drawX, drawY, mapRight, mapBottom, u);
+                        DrawFloatingTag(ui, gx, gy, isActive ? PadOnMap ? "Hold A to move this gate. Press X to remove it." : "Drag to move this gate. Right-click to remove it." : Tell("Click to add a gate here"), AccentBlue, drawX, drawY, mapRight, mapBottom, u);
                 }
             }
 
@@ -776,7 +784,7 @@ internal sealed partial class PlannerMode
                 ui.DrawRect(UiLayer.Window, wx - r - 1f, wy - r - 1f, wx + r + 1f, wy + r + 1f, rim, 2f, isDragged || isHovered || isSel ? 1.8f : 1.2f);
 
                 if (isHovered && !IsDraggingHandle)
-                    DrawFloatingTag(ui, wx, wy, $"Drag to reshape {ItemName(pp)}", Gold, drawX, drawY, mapRight, mapBottom, u);
+                    DrawFloatingTag(ui, wx, wy, Tell($"Drag to reshape {ItemName(pp)}"), Gold, drawX, drawY, mapRight, mapBottom, u);
             }
         }
     }
@@ -843,7 +851,7 @@ internal sealed partial class PlannerMode
                         var ddx = target.CellX - tail.CellX;
                         var ddz = target.CellZ - tail.CellZ;
                         var distM = MathF.Sqrt(ddx * ddx + ddz * ddz) * 0.5f;
-                        DrawFloatingTag(ui, tx, ty, $"{distM:0.#} m · click where it bends", AccentBlue, drawX, drawY, mapRight, mapBottom, u);
+                        DrawFloatingTag(ui, tx, ty, $"{distM:0.#} m · {Tell("click where it bends")}", AccentBlue, drawX, drawY, mapRight, mapBottom, u);
                     }
                 }
             }
@@ -875,7 +883,7 @@ internal sealed partial class PlannerMode
 
                 DrawBendHandlePin(ui, cx, cy, isDragged ? bendR * 1.4f : isHovered ? bendR * 1.25f : bendR, isDragged || isHovered);
                 if (isHovered && !IsDraggingHandle)
-                    DrawFloatingTag(ui, cx, cy, $"Drag to bend {ItemName(pc)}", AccentBlue, drawX, drawY, mapRight, mapBottom, u);
+                    DrawFloatingTag(ui, cx, cy, Tell($"Drag to bend {ItemName(pc)}"), AccentBlue, drawX, drawY, mapRight, mapBottom, u);
             }
         }
 
@@ -921,7 +929,7 @@ internal sealed partial class PlannerMode
                 ui.DrawRect(UiLayer.Window, wx - r - 1f, wy - r - 1f, wx + r + 1f, wy + r + 1f, rim, 2f, isDragged || isHovered || isSel ? 1.8f : 1.2f);
 
                 if (isHovered && !IsDraggingHandle)
-                    DrawFloatingTag(ui, wx, wy, $"Drag to move {ItemName(pc)}", Gold, drawX, drawY, mapRight, mapBottom, u);
+                    DrawFloatingTag(ui, wx, wy, Tell($"Drag to move {ItemName(pc)}"), Gold, drawX, drawY, mapRight, mapBottom, u);
             }
         }
     }
@@ -1268,8 +1276,8 @@ internal sealed partial class PlannerMode
         }
     }
 
-    private void UpdateHoveredNode(UiDraw ui, DecodedMap map, float drawX, float drawY, float drawW, float drawH,
-        float u0, float v0, float u1, float v1, bool gamepad)
+    private void UpdateHoveredNode(Vector2? pointer, DecodedMap map, float drawX, float drawY, float drawW, float drawH,
+        float u0, float v0, float u1, float v1)
     {
         _connectNode = null;
         if (IsDraggingHandle) return;
@@ -1283,13 +1291,13 @@ internal sealed partial class PlannerMode
         _hoverPlanEdgeIdx = -1;
         _hoverNetworkEntryId = 0;
         _hoverBuiltInside = false;
-        if (gamepad || _building || _panning) return;
-        if (ui.Pointer is not { } ptr) return;
+        if (_building || _panning) return;
+        if (pointer is not { } ptr) return;
         if (ptr.X < drawX || ptr.X > drawX + drawW || ptr.Y < drawY || ptr.Y > drawY + drawH) return;
-        if (IsOverMapControls(ptr)) return;
 
-        const float hitRadiusSq = 14f * 14f;
-        var bestDistSq = hitRadiusSq;
+        // The controller's cursor stops on the grid only, so it reaches half a step further.
+        var further = PadOnMap ? _padReach : 0;
+        var bestDistSq = MathF.Pow(Math.Max(14f, further * 1.3f), 2);
 
         // While actively sketching a plot polygon/rectangle, avoid stealing clicks onto existing handles.
         if (_activePlotPoints.Count > 0) return;
@@ -1408,8 +1416,7 @@ internal sealed partial class PlannerMode
         // so players can click any planned edge directly to select & tweak width/style before building!
         if (_hoverKind == DragKind.None && _activeChain is null && (_chains.Count > 0 || _plots.Count > 0))
         {
-            const float planEdgeHitSq = 9f * 9f;
-            var bestPlanEdgeSq = planEdgeHitSq;
+            var bestPlanEdgeSq = MathF.Pow(Math.Max(9f, further * 1.1f), 2);
             for (var ci = 0; ci < _chains.Count; ci++)
             {
                 var pc = _chains[ci];
@@ -1470,8 +1477,7 @@ internal sealed partial class PlannerMode
         // If no active-plan handle or planned edge was hit and we're not mid-chain, hit-test built Network overlay edges so clicking any built edge selects it!
         if (_hoverKind == DragKind.None && _hoverPlanEdgeKind == SelectedPlanKind.None && _activeChain is null && config.Value.ShowNetwork && _networkItems.Count > 0)
         {
-            const float edgeHitSq = 8f * 8f;
-            var bestEdgeSq = edgeHitSq;
+            var bestEdgeSq = MathF.Pow(Math.Max(8f, further * 1.1f), 2);
             var items = _networkItems;
             for (var i = 0; i < items.Count; i++)
             {
@@ -1603,7 +1609,7 @@ internal sealed partial class PlannerMode
         return MapClickAction.None;
     }
 
-    private MapClickAction HandleMapInput(UiDraw ui, PlannerClientConfig s, DecodedMap map, in MapFrame f, float canvasH, bool gamepad)
+    private MapClickAction HandleMapInput(UiDraw ui, PlannerClientConfig s, DecodedMap map, in MapFrame f, float canvasH)
     {
         var dt = (float)Math.Clamp(ui.DeltaSeconds, 0.001, 0.1);
         // Pixels that the whole map would take at this zoom.
@@ -1689,9 +1695,9 @@ internal sealed partial class PlannerMode
         _rightButtonWasDown = rightDown;
         _middleButtonWasDown = middleDown;
 
-        if (gamepad && _mapFocus && PadInput.Available)
+        if (PadOnMap)
         {
-            var pad = PadInput.Read();
+            var pad = _pad;
             if (pad.Connected)
             {
                 var before = _zoom;
@@ -1717,10 +1723,8 @@ internal sealed partial class PlannerMode
                 var stepCells = s.GridEnabled ? GridStepCells(s.GridSizeMetres) : 1;
                 var stepU = stepCells / (float)Math.Max(1, map.Width);
                 var stepV = stepCells / (float)Math.Max(1, map.Depth);
-                if (ui.KeyPressed(UiKey.GamepadDpadLeft, repeat: true, claim: true)) _padCursorX = Math.Clamp(_padCursorX - stepU, 0f, 1f);
-                if (ui.KeyPressed(UiKey.GamepadDpadRight, repeat: true, claim: true)) _padCursorX = Math.Clamp(_padCursorX + stepU, 0f, 1f);
-                if (ui.KeyPressed(UiKey.GamepadDpadUp, repeat: true, claim: true)) _padCursorY = Math.Clamp(_padCursorY - stepV, 0f, 1f);
-                if (ui.KeyPressed(UiKey.GamepadDpadDown, repeat: true, claim: true)) _padCursorY = Math.Clamp(_padCursorY + stepV, 0f, 1f);
+                _padCursorX = Math.Clamp(_padCursorX + _dpad.X * stepU, 0f, 1f);
+                _padCursorY = Math.Clamp(_padCursorY - _dpad.Y * stepV, 0f, 1f);
 
                 // The view follows the cursor when it is moved past the edge.
                 if (_padCursorX != wasX || _padCursorY != wasY)
@@ -1737,7 +1741,7 @@ internal sealed partial class PlannerMode
 
     private static int GridStepCells(float gridSizeMetres) => Math.Max(1, (int)MathF.Round(gridSizeMetres * 2f));
 
-    private MapClickAction Handle3DCameraInput(UiDraw ui, PlannerClientConfig s, DecodedMap map, in MapFrame f, bool gamepad)
+    private MapClickAction Handle3DCameraInput(UiDraw ui, PlannerClientConfig s, DecodedMap map, in MapFrame f)
     {
         var dt = (float)Math.Clamp(ui.DeltaSeconds, 0.001, 0.1);
         var action = MapClickAction.None;
@@ -1830,9 +1834,9 @@ internal sealed partial class PlannerMode
         _rightButtonWasDown = rightDown;
         _middleButtonWasDown = middleDown;
 
-        if (gamepad && _mapFocus && PadInput.Available)
+        if (PadOnMap)
         {
-            var pad = PadInput.Read();
+            var pad = _pad;
             if (pad.Connected)
             {
                 if (pad.RightTrigger > 0.08f) _cam3D.ZoomByFactor(1.0 / (1.0 + pad.RightTrigger * 1.4 * dt));
@@ -1843,10 +1847,7 @@ internal sealed partial class PlannerMode
                     _cam3D.Orbit(pad.RightStick.X * 1.8 * dt, -pad.RightStick.Y * 1.2 * dt);
 
                 var step = s.GridEnabled ? s.GridSizeMetres : 0.5;
-                if (ui.KeyPressed(UiKey.GamepadDpadLeft, repeat: true, claim: true)) _cam3D.PanGround(map, -step, 0);
-                if (ui.KeyPressed(UiKey.GamepadDpadRight, repeat: true, claim: true)) _cam3D.PanGround(map, step, 0);
-                if (ui.KeyPressed(UiKey.GamepadDpadUp, repeat: true, claim: true)) _cam3D.PanGround(map, 0, step);
-                if (ui.KeyPressed(UiKey.GamepadDpadDown, repeat: true, claim: true)) _cam3D.PanGround(map, 0, -step);
+                if (_dpad != default) _cam3D.PanGround(map, _dpad.X * step, _dpad.Y * step);
             }
         }
 

@@ -46,7 +46,7 @@ internal sealed partial class PlannerMode
     private bool DrawStylesPanel(PlannerClientConfig s, Draft d)
     {
         var g = _g;
-        g.Frame(12, PanelTop, 404, _bottom - PanelTop, PointerIn(12, PanelTop, 404, _bottom - PanelTop) || g.HasFocus("L"));
+        g.Frame(12, PanelTop, 404, _bottom - PanelTop, IsLit(PadPanel.Left, 12, PanelTop, 404, _bottom - PanelTop));
         DrawToolTabs();
         if (_tab != DetailsTabOf(_tool))
         {
@@ -202,8 +202,9 @@ internal sealed partial class PlannerMode
         g.Icon(changed || canSave ? Icon.Info : Icon.Check, inX + 10, at, 18, changed || canSave ? GameLook.Gold : GameLook.Sub);
         g.Text(note, inX + 26, at, 16.5f, changed || canSave ? GameLook.Gold : GameLook.Sub, maxW: inW - 28);
         at += 21;
-        if (g.Button("L.save", inX, at, 188, 44, "Save", canSave ? GameLook.Look.Main : GameLook.Look.Plain, Icon.Save, enabled: canSave))
+        if (g.Button("L.save", inX, at, 188, 44, "Save", canSave ? GameLook.Look.Main : GameLook.Look.Plain, Icon.Save, pad: UiPadButton.Menu, enabled: canSave) || (_savePressed && canSave))
             SaveStyle(s, d, name);
+        _savePressed = false;
         g.Tooltip(canSave ? $"Keeps {name} in Your Styles. You can also build with it without saving." : "Lights up when you change something.");
         if (g.Button("L.unchange", inX + 196, at, inW - 196, 44, "Undo Changes", enabled: changed && (from is not null || _styleBefore.Count > 0), size: 16))
         {
@@ -220,7 +221,7 @@ internal sealed partial class PlannerMode
     private void DrawCrossSectionPanel(PlannerClientConfig s, Draft d, float x, float y, float w, float h)
     {
         var g = _g;
-        g.Frame(x, y, w, h, PointerIn(x, y, w, h));
+        g.Frame(x, y, w, h, IsLit(PadPanel.Middle, x, y, w, h));
         float ix = x + 24, iw = w - 48;
         var tw = g.Text("CROSS-SECTION", ix, y + 41, 27, GameLook.Ink, bold: true);
         g.Text(_tool == PlannerTool.Plots ? "The edge of the plot" : $"Seen along the {ToolNoun(_tool).ToLowerInvariant()}", ix + tw + 16, y + 42, 17.5f, GameLook.Sub);
@@ -438,7 +439,7 @@ internal sealed partial class PlannerMode
     private void DrawMaterialsPanel(PlannerClientConfig s, Draft d, float x, float y, float w, float h, bool creative)
     {
         var g = _g;
-        g.Frame(x, y, w, h, PointerIn(x, y, w, h));
+        g.Frame(x, y, w, h, IsLit(PadPanel.Materials, x, y, w, h));
         float ix = x + 24, iw = w - 48;
         var several = _alsoParts.Count > 0;
         // Of several parts, the first one that has a material.
@@ -706,7 +707,7 @@ internal sealed partial class PlannerMode
     private void DrawPartsPanel(PlannerClientConfig s, Draft d, float x, float y, float w, float h)
     {
         var g = _g;
-        g.Frame(x, y, w, h, PointerIn(x, y, w, h) || g.HasFocus("D"));
+        g.Frame(x, y, w, h, IsLit(PadPanel.Right, x, y, w, h));
         var ix = x + 24;
         var room = h - 40;
         var iw = _partsHeight > room ? w - 48 - 14 : w - 48;
@@ -821,6 +822,7 @@ internal sealed partial class PlannerMode
         var p = d.Plot!;
         var note = StepCount(p) == 0
             ? "The plot is level with the ground, so there is nothing to build. Raise or lower it by 1 m or more."
+            : _g.Pad ? "In the picture, press left or right on the D-pad to put them inside or outside."
             : "Drag them across the edge in the picture to put them inside or outside.";
         y += 8;
         y += _g.Wrapped(note, x, y, w, 16.5f, GameLook.Sub) + 10;

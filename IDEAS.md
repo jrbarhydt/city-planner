@@ -12,7 +12,6 @@
 - Live 3D bird's-eye view (`Kiln.Camera`) with planning, Info Views and the snap grid drawn over the real base.
 
 ## Open Ideas
-- **UI pass, what is left:** A controller pass (hold a button for a tool wheel, `LB`/`RB` to step through the panels).
 - **3D preview under roofs:** The map only knows the highest surface, so the 3D preview of a road under a roof is drawn on top of the roof and in red, even though it builds correctly on the ground. Send the ground height to the preview too.
 - **Prefab pass:** Go over the built-in road, canal, bridge and plot styles: widen the road defaults that are too narrow, and add more styles to choose from.
 - **Connecting canals at different elevations (sluice / weir / lock / waterfall):** Test how Enshrouded's simulated water behaves when joining two canals at different heights, and explore building a clean transition piece — such as a stepped weir, sluice gate, canal lock, or cascading waterfall drop — without draining the upper canal dry.

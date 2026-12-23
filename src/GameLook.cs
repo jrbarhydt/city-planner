@@ -30,6 +30,9 @@ internal sealed class GameLook : IDisposable
     private string? _focused;
     private string? _focusedBefore;
     private bool _lastDrawn;
+    private string[] _wanted = [];   // controls the focus shall go to: the first one that is there
+    private int _wantedFrames;
+    private int _settling;
 
     public UiDraw Ui => _ui;
 
@@ -65,6 +68,13 @@ internal sealed class GameLook : IDisposable
         _ignoreClicks = ignoreClicks;
         _focusedBefore = _focused;
         _focused = null;
+        if (_settling > 0) _settling--;
+        // It wasn't in the whole last frame, so it isn't on the page: the next one then.
+        if (_wanted.Length > 0 && ++_wantedFrames > 2)
+        {
+            _wanted = _wanted[1..];
+            _wantedFrames = 1;
+        }
         if (_sheetTried) return;
         _sheetTried = true;
         using var stream = typeof(GameLook).Assembly.GetManifestResourceStream("ui-sheet.png");
@@ -256,6 +266,12 @@ internal sealed class GameLook : IDisposable
         _lastDrawn = !Inert;
         if (Inert) return default;
         Place(Px(x), Px(y));
+        if (_wanted.Length > 0 && _wanted[0] == id)
+        {
+            _ui.FocusKeyboardHere();
+            _wanted = [];
+            _settling = 1;
+        }
         var clicked = _ui.Selectable("##" + id, false, Math.Max(1f, Px(w)), Math.Max(1f, Px(h)));
         var r = _ui.LastItem;
         if (r.Focused) _focused = id;
@@ -268,6 +284,22 @@ internal sealed class GameLook : IDisposable
         using (_ui.FontSize(Px(19)))
             _ui.Tooltip(text);
     }
+
+    /// <summary>Moves the button focus to a control, or to the next one named here when that one isn't on the page.</summary>
+    public void WantFocus(params string[] ids)
+    {
+        _wanted = ids.Where(id => id.Length > 0).ToArray();
+        _wantedFrames = 0;
+    }
+
+    /// <summary>The focus is on its way to a control.</summary>
+    public bool FocusMoves => _wanted.Length > 0 || _settling > 0;
+
+    /// <summary>The control that had the focus last. Before <see cref="Begin"/>: in the last frame.</summary>
+    public string Focused => _focused ?? "";
+
+    /// <summary>While drawing: the control with the focus, if it shows.</summary>
+    public string FocusAt => ShowFocus ? _focusedBefore ?? "" : "";
 
     /// <summary>The focus was on this control, or on one whose name starts with this, in the last frame.</summary>
     public bool HasFocus(string id) =>

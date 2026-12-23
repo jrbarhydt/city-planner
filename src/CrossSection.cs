@@ -116,6 +116,7 @@ internal sealed partial class PlannerMode
     {
         var g = _g;
         var ui = g.Ui;
+        PadOnPicture(s, d, w, h);
         var stand = CutAcross(_editBoxes, d.Road, d.Plot, 60);
         var plot = d.Plot;
         var groundAt = plot is null ? 0f : 1f;
