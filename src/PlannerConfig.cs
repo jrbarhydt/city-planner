@@ -14,9 +14,6 @@ public sealed class PlannerClientConfig
     [Comment("Draw elevation contour lines on the topographic map.")]
     public bool ShowContours { get; set; } = true;
 
-    [Comment("Keep the right-side Map Options drawer expanded on the Map tab.")]
-    public bool MapOptionsOpen { get; set; } = true;
-
     [Comment("Use the live 3D bird's-eye camera view instead of the 2D topographic map (toggle with M).")]
     public bool View3D { get; set; }
 

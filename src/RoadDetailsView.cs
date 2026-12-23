@@ -1214,12 +1214,7 @@ internal sealed partial class PlannerMode
         }
         curY += inputH + 0.007f * u;
 
-        // Optional bottom primary "Apply Style" button (ONLY shown when a matching selected item's style has changed).
-        var applyName = "";
-        var showApply = SelectedMatchesKind(kind) && CanApplyStyle(s, out applyName);
-        var applyBtnH = showApply ? 0.031f * u : 0f;
-        var applyBtnY = y + h - pad - applyBtnH;
-        var listH = Math.Max(0.04f * u, (showApply ? applyBtnY - 0.007f * u : y + h - pad) - curY);
+        var listH = Math.Max(0.04f * u, y + h - pad - curY);
 
         ui.DrawRect(UiLayer.Window, ix, curY, ix + iw, curY + listH, PanelBg, 0.004f * u, 0);
         Place(ui, ix + 4, curY + 4);
@@ -1280,21 +1275,6 @@ internal sealed partial class PlannerMode
             }
         }
         ui.EndChild();
-
-        if (showApply)
-        {
-            var isBuilt = IsSelectedBuiltItem();
-            var applyLbl = isBuilt ? $"Apply & Rebuild ({applyName})" : $"Apply Style ({applyName})";
-            if (DrawPrimaryButton(ui, "det_apply_style", applyLbl, ix, applyBtnY, iw, applyBtnH, u, enabled: !_building))
-            {
-                ApplyStyleAndMaybeRebuild(s, rebuildIfBuilt: true);
-                CancelCutawayDrag();
-                _tab = PlannerTab.Map;
-            }
-            ui.Tooltip(isBuilt
-                ? "Apply this style and immediately rebuild this item in the world."
-                : "Apply this style to the selected planned item and return to the Map.");
-        }
     }
 
     private void ApplyBuiltInPreset(PlannerClientConfig s, RoadPreset.BuiltInSpec spec, bool creative, DetailsKind kind = DetailsKind.Road)

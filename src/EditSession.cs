@@ -1,0 +1,265 @@
+using Kiln;
+
+namespace CityPlanner;
+
+/// <summary>
+/// Editing one planned or built item. The option controls and the Details pages all work on the settings for new items, so
+/// while an item is edited its style stands in those settings, and the player's own are kept aside and put back after.
+/// </summary>
+internal sealed partial class PlannerMode
+{
+    /// <summary>The settings that new roads, canals, bridges and plots are placed with.</summary>
+    private sealed class PlacingStyle(PlannerClientConfig s)
+    {
+        private readonly List<string> _boxes = [.. s.CurrentBoxes], _canalBoxes = [.. s.CurrentCanalBoxes], _bridgeBoxes = [.. s.CurrentBridgeBoxes];
+        private readonly string _road = s.ActivePreset, _canal = s.ActiveCanalPreset, _bridge = s.ActiveBridgePreset, _plot = s.ActivePlotPreset;
+        private readonly string _plotProfile = s.CurrentPlotProfile;
+        private readonly bool _hug = s.HugTerrain, _seal = s.SealCanalEnds;
+        private readonly int _material = s.SelectedMaterial, _width = s.RoadWidthMetres;
+        private readonly BridgeSpec _bridgeSpec = BridgeSpec.FromConfig(s);
+
+        public void PutBack(PlannerClientConfig s)
+        {
+            Fill(s.CurrentBoxes, _boxes);
+            Fill(s.CurrentCanalBoxes, _canalBoxes);
+            Fill(s.CurrentBridgeBoxes, _bridgeBoxes);
+            s.ActivePreset = _road;
+            s.ActiveCanalPreset = _canal;
+            s.ActiveBridgePreset = _bridge;
+            s.ActivePlotPreset = _plot;
+            s.CurrentPlotProfile = _plotProfile;
+            s.HugTerrain = _hug;
+            s.SealCanalEnds = _seal;
+            s.SelectedMaterial = _material;
+            s.RoadWidthMetres = _width;
+            _bridgeSpec.SaveToConfig(s);
+        }
+
+        private static void Fill(List<string> list, List<string> from)
+        {
+            list.Clear();
+            list.AddRange(from);
+        }
+    }
+
+    private object? _edited;        // the PlannedChain or PlannedPlot whose style stands in the settings now
+    private PlacingStyle? _placing; // the player's own settings meanwhile
+
+    private bool IsEditing => _edited is not null;
+
+    private object? SelectedItem()
+    {
+        if (_activeChain is not null || _activePlotPoints.Count > 0) return null;
+        return _selPlanKind switch
+        {
+            SelectedPlanKind.Chain when _selPlanIdx >= 0 && _selPlanIdx < _chains.Count => _chains[_selPlanIdx],
+            SelectedPlanKind.Plot when _selPlanIdx >= 0 && _selPlanIdx < _plots.Count => _plots[_selPlanIdx],
+            _ => null,
+        };
+    }
+
+    private static long ReplacingId(object? item) => item switch
+    {
+        PlannedChain c => c.ReplacingEntryId,
+        PlannedPlot p => p.ReplacingEntryId,
+        _ => 0,
+    };
+
+    private static PlannerTool ToolOf(RoadProfile p) =>
+        p.IsBridge ? PlannerTool.Bridges : p.LevelElevation || p.HasWater ? PlannerTool.Canals : PlannerTool.Roads;
+
+    private static PlannerTool ToolOf(object item) => item is PlannedChain c ? ToolOf(c.Profile) : PlannerTool.Plots;
+
+    /// <summary>Follows the selection: loads a newly selected item's style, puts the player's own settings back when the
+    /// editing ends, and gives a style that was just changed to the item it is for.</summary>
+    private void SyncEditing(PlannerClientConfig s)
+    {
+        var item = SelectedItem();
+        if (!ReferenceEquals(item, _edited))
+        {
+            _placing?.PutBack(s);
+            _placing = null;
+            _edited = item;
+            if (item is not null)
+            {
+                _placing = new PlacingStyle(s);
+                LoadStyle(s, item);
+            }
+            _styleEditedSinceSelect = false;
+            _stylesOpen = StylesOpen.None;
+            _selectedBoxIdx = 0;
+            _plotSelLayer = PlotLayerPad;
+            CancelCutawayDrag();
+            return;
+        }
+
+        if (!_styleEditedSinceSelect || _cutDragMode != CutDragMode.None) return;
+        _styleEditedSinceSelect = false;
+        if (_edited is not null)
+        {
+            RestyleSelectedPlanItem(s);
+        }
+        else if (_activeChain is { } drawing && ToolOf(drawing.Profile) == _tool)
+        {
+            GiveStyle(s, drawing);
+            OnPlanEdited(immediatePreview: true);
+        }
+    }
+
+    private static void LoadStyle(PlannerClientConfig s, object item)
+    {
+        if (item is PlannedPlot plot)
+        {
+            plot.Profile.SaveToConfig(s);
+            s.ActivePlotPreset = plot.StyleName;
+            if (plot.Profile.FallbackMaterial != 0) s.SelectedMaterial = plot.Profile.FallbackMaterial;
+            return;
+        }
+        if (item is not PlannedChain chain) return;
+        var p = chain.Profile;
+        switch (ToolOf(p))
+        {
+            case PlannerTool.Bridges:
+                p.SaveToConfig(s);
+                s.ActiveBridgePreset = chain.StyleName;
+                break;
+            case PlannerTool.Canals:
+                new RoadProfile(p.FallbackMaterial, p.Boxes, levelElevation: true, sealEnds: p.SealEnds).SaveToConfig(s);
+                s.ActiveCanalPreset = chain.StyleName;
+                break;
+            default:
+                p.SaveToConfig(s);
+                s.ActivePreset = chain.StyleName;
+                s.HugTerrain = chain.HugTerrain;
+                break;
+        }
+        if (p.FallbackMaterial != 0) s.SelectedMaterial = p.FallbackMaterial;
+    }
+
+    /// <summary>Gives a planned road, canal or bridge the style in the settings.</summary>
+    private static void GiveStyle(PlannerClientConfig s, PlannedChain pc)
+    {
+        switch (ToolOf(pc.Profile))
+        {
+            case PlannerTool.Bridges:
+                pc.Profile = RoadProfile.BridgeFromConfig(s);
+                pc.HugTerrain = false;
+                pc.StyleName = StyleLabel(s, PlannerTool.Bridges);
+                break;
+            case PlannerTool.Canals:
+                pc.Profile = RoadProfile.CanalFromConfig(s);
+                pc.HugTerrain = false;
+                pc.StyleName = StyleLabel(s, PlannerTool.Canals);
+                break;
+            default:
+                pc.Profile = RoadProfile.FromConfig(s);
+                pc.HugTerrain = s.HugTerrain && !pc.Profile.HasDetails;
+                pc.StyleName = StyleLabel(s, PlannerTool.Roads);
+                break;
+        }
+    }
+
+    private void RestyleSelectedPlanItem(PlannerClientConfig s)
+    {
+        switch (SelectedItem())
+        {
+            case PlannedChain pc:
+                GiveStyle(s, pc);
+                break;
+            case PlannedPlot pp:
+                pp.Profile = PlotProfile.FromConfig(s);
+                pp.StyleName = StyleLabel(s, PlannerTool.Plots);
+                break;
+            default:
+                return;
+        }
+        MarkSelectedEditTouched();
+        OnPlanEdited(immediatePreview: true);
+    }
+
+    /// <summary>Stops editing. Changes stay in the plan; a built item that wasn't changed leaves it.</summary>
+    private void EndEditing(PlannerClientConfig s)
+    {
+        var had = _chains.Count + _plots.Count;
+        DiscardUntouchedLoadedEdit();
+        ClearPlanSelection();
+        SyncEditing(s);
+        if (_chains.Count + _plots.Count != had) OnPlanEdited(immediatePreview: true);
+    }
+
+    /// <summary>"Road 2": built ones are counted first, in the order they were built, then the planned ones.</summary>
+    private string ItemName(object item)
+    {
+        var tool = ToolOf(item);
+        var replacing = ReplacingId(item);
+        var n = 0;
+        var built = _networkItems;
+        for (var i = 0; i < built.Count; i++)
+        {
+            if (ToolOfBuilt(built[i]) != tool) continue;
+            n++;
+            if (ReferenceEquals(built[i].Chain, item) || ReferenceEquals(built[i].Plot, item) || (replacing != 0 && built[i].EntryId == replacing))
+                return $"{ToolNoun(tool)} {n}";
+        }
+        if (tool == PlannerTool.Plots)
+        {
+            foreach (var pp in _plots)
+            {
+                if (pp.ReplacingEntryId != 0) continue;
+                n++;
+                if (ReferenceEquals(pp, item)) break;
+            }
+        }
+        else
+        {
+            foreach (var pc in _chains)
+            {
+                if (pc.ReplacingEntryId != 0 || ToolOf(pc.Profile) != tool) continue;
+                n++;
+                if (ReferenceEquals(pc, item)) break;
+            }
+        }
+        return $"{ToolNoun(tool)} {Math.Max(1, n)}";
+    }
+
+    /// <summary>What the next one drawn will be called.</summary>
+    private string NextItemName(PlannerTool tool)
+    {
+        var n = 1;
+        foreach (var item in _networkItems)
+            if (ToolOfBuilt(item) == tool) n++;
+        if (tool == PlannerTool.Plots)
+        {
+            foreach (var pp in _plots)
+                if (pp.ReplacingEntryId == 0) n++;
+        }
+        else
+        {
+            foreach (var pc in _chains)
+                if (pc.ReplacingEntryId == 0 && ToolOf(pc.Profile) == tool) n++;
+        }
+        return $"{ToolNoun(tool)} {n}";
+    }
+
+    private static PlannerTool ToolOfBuilt(BuiltNetworkItem item) => item.Chain is { } c ? ToolOf(c.Profile) : PlannerTool.Plots;
+
+    private static string ToolNoun(PlannerTool tool) => tool switch
+    {
+        PlannerTool.Canals => "Canal",
+        PlannerTool.Bridges => "Bridge",
+        PlannerTool.Plots => "Plot",
+        _ => "Road",
+    };
+
+    private static string StyleLabel(PlannerClientConfig s, PlannerTool tool)
+    {
+        var name = tool switch
+        {
+            PlannerTool.Canals => s.ActiveCanalPreset,
+            PlannerTool.Bridges => s.ActiveBridgePreset,
+            PlannerTool.Plots => s.ActivePlotPreset,
+            _ => s.ActivePreset,
+        };
+        return string.IsNullOrWhiteSpace(name) ? $"Custom {ToolNoun(tool)}" : name;
+    }
+}

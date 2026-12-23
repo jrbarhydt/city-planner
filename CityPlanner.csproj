@@ -25,6 +25,7 @@
     <KilnRef Include="Blocks;Build;Camera;Chat;Client;Content;Game;Gameplay;Items;Network;Players;Queries;Quests;Rules;Saves;Ui;World" />
     <None Include="kiln.mod.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="mod-icon.png" Condition="Exists('mod-icon.png')" CopyToOutputDirectory="PreserveNewest" />
+    <EmbeddedResource Include="art\ui-sheet.png" LogicalName="ui-sheet.png" />
     <None Include="assets\**" CopyToOutputDirectory="PreserveNewest" />
     <None Include="blocks\**" CopyToOutputDirectory="PreserveNewest" />
     <None Include="textures\**" CopyToOutputDirectory="PreserveNewest" />

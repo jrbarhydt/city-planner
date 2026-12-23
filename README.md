@@ -16,15 +16,18 @@ Plan and build roads across your Enshrouded bases from a top-down topographic ma
 ## Controls
 
 - **Keyboard & Mouse:**
-  - `Tab` (while holding Planner Hammer): open / close menu (`Esc` closes)
+  - `Tab` (while holding Planner Hammer): open / close menu
+  - `Esc`: go back one step (finish the line, stop editing), then close
   - Left-click map: place waypoint
   - Left-click a waypoint while drawing a line: connect the line to it
+  - Left-click a planned or built road, canal, bridge or plot: edit it · `Del`: delete it
   - Left-click & hold on a waypoint: drag node
   - Right-click map: finish current road chain
   - `Space`: build the plan
   - `WASD` or Right/Middle-drag: pan map
   - Mouse wheel: zoom around cursor
   - `Z` / `Backspace`: undo last waypoint · `C`: clear plan · `U`: undo last road build · `G`: toggle grid · `R`: refresh map
+  - `H`: hide or show the side panels · `O`: Map Options · `E`: Details · `V`: straight or curved lines
 - **3D view (keyboard & mouse):**
   - `M`: switch between 2D map and 3D view
   - `WASD` or Right-drag: pan · Mouse wheel: zoom
@@ -34,7 +37,7 @@ Plan and build roads across your Enshrouded bases from a top-down topographic ma
   - `LT` (while holding Planner Hammer): open / close menu
   - Left stick / D-pad: move cursor · Right stick: pan · `LT` / `RT`: zoom
   - In 3D view: Left stick / D-pad: pan · Right stick: turn and tilt · `A` places at the centre of the view
-  - `A`: place waypoint · `B`: finish road / close · `X`: undo point / undo build · `Y`: toggle grid
+  - `A`: place waypoint · `B`: finish road / stop editing / close · `X`: undo point / undo build · `Y`: toggle grid
   - `LB`: switch focus (Map / Sidebar) · `RB`: cycle grid size · `Start/Menu`: Build Road
 
 ## Configuration
