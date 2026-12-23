@@ -6,7 +6,10 @@ namespace CityPlanner;
 /// <summary>The list of styles for each tool, and the picture of what a style looks like cut across.</summary>
 internal sealed partial class PlannerMode
 {
-    private sealed record StyleChoice(string Name, bool Saved, RoadProfile? Road, PlotProfile? Plot, Action<PlannerClientConfig> Choose);
+    private sealed record StyleChoice(string Name, bool Saved, RoadProfile? Road, PlotProfile? Plot, Action<PlannerClientConfig> Choose)
+    {
+        public bool Favorite { get; init; }
+    }
 
     private enum CutLook : byte { Solid, Water, Lining, Opening, Support, Post }
 
@@ -39,7 +42,7 @@ internal sealed partial class PlannerMode
         _ => DetailsKind.Road,
     };
 
-    /// <summary>Saved styles first, then the ones that come with the mod.</summary>
+    /// <summary>Favorites first, then saved styles, then the ones that come with the mod.</summary>
     private List<StyleChoice> StylesFor(PlannerClientConfig s, PlannerTool tool)
     {
         var list = _styleLists[(int)tool];
@@ -54,6 +57,7 @@ internal sealed partial class PlannerMode
         var hash = new HashCode();
         for (var i = 0; i < savedRaw.Count; i++)
             hash.Add(RuntimeHelpers.GetHashCode(savedRaw[i]));
+        foreach (var favorite in s.FavoriteStyles) hash.Add(favorite);
         var saved = hash.ToHashCode();
         if (list.Choices.Count > 0 && ReferenceEquals(list.Materials, _materials) && ReferenceEquals(list.Learned, _learnedMaterials) &&
             list.Creative == creative && list.Saved == saved)
@@ -93,6 +97,7 @@ internal sealed partial class PlannerMode
                 choices.Add(new(spec.Name, false, Profile(RoadPreset.ResolveBuiltIn(spec, _materials, Allowed, fallback), spec.Bridge), null,
                     c => ApplyBuiltInPreset(c, spec, _state?.Creative == true, kind)));
         }
+        choices = [.. choices.Select(c => c with { Favorite = IsFavorite(s, tool, c.Name) }).OrderBy(c => c.Favorite ? 0 : 1)];
         list.Choices = choices;
         return choices;
     }

@@ -5,7 +5,7 @@ namespace CityPlanner;
 
 internal sealed partial class PlannerMode
 {
-    private enum MaterialFilter : byte { Roads = 0, Blocks = 1, Terrain = 2, All = 3 }
+    private enum MaterialFilter : byte { Roads = 0, Blocks = 1, Terrain = 2, All = 3, Favorites = 4 }
 
     // Render-thread view state for the topographic map canvas.
     private float _zoom = 1f;            // 1 = fit whole base; higher = zoomed in

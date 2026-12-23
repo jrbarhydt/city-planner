@@ -136,6 +136,15 @@ public sealed class PlannerClientConfig
 
     [Comment("Return reclaimed and undone materials to the base's Magic chests before your bag.")]
     public bool GiveBackToChests { get; set; }
+
+    [Comment("Favorite materials (voxel material ids), in the order they were marked.")]
+    public List<int> FavoriteMaterials { get; set; } = [];
+
+    [Comment("Materials used last on the Details page (voxel material ids), the newest first.")]
+    public List<int> RecentMaterials { get; set; } = [];
+
+    [Comment("Favorite styles, for example \"Roads: Cobble Street\".")]
+    public List<string> FavoriteStyles { get; set; } = [];
 }
 
 /// <summary>World settings, saved in city-planner-server.json.</summary>

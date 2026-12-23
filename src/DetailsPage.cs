@@ -64,38 +64,43 @@ internal sealed partial class PlannerMode
         var styles = StylesFor(s, _tool);
         var active = ActiveName(s, _tool);
         var from = StyleBehind(s, _tool, active)?.Name ?? "";
-        var saved = 0;
-        while (saved < styles.Count && styles[saved].Saved) saved++;
+        // Favorites, the player's own, and the ones that come with the mod.
+        int favorites = styles.Count(o => o.Favorite), own = styles.Count(o => o is { Favorite: false, Saved: true }), builtIn = styles.Count - favorites - own;
+        var ownNote = !styles.Exists(o => o.Saved);
 
         const float rowH = 57;
-        var height = 32 + (saved == 0 ? 46 : saved * rowH) + 40 + (styles.Count - saved) * rowH;
+        var height = styles.Count * rowH + (favorites > 0 ? 36 : 0) + (own > 0 ? 36 : ownNote ? 82 : 0) + (builtIn > 0 ? 36 : 0);
         y -= 14;
         var rowW = height > end - y ? LeftW - 14 : LeftW;
         var at = g.BeginScroll("L.styles", LeftX - 4, y, LeftW + 8, end - y);
         var top = at;
         StyleChoice? chosen = null;
         var delete = "";
-        at += 16;
-        g.Heading("Your styles", LeftX, at, rowW, $"{saved}");
-        at += 16;
-        if (saved == 0)
+        var mark = "";
+        void Section(string title, int count)
         {
-            g.Wrapped("Change something and press Save to keep it here.", LeftX, at + 3, rowW - 12, 16, GameLook.Sub);
-            at += 46;
+            at += at > top ? 20 : 16;
+            g.Heading(title, LeftX, at, rowW, $"{count}");
+            at += 16;
         }
         for (var i = 0; i < styles.Count; i++)
         {
-            if (i == saved)
+            if (i == 0 && favorites > 0) Section("Favorites", favorites);
+            if (i == favorites && own > 0) Section("Your styles", own);
+            if (i == favorites && ownNote)
             {
-                at += 20;
-                g.Heading("Built in", LeftX, at, rowW, $"{styles.Count - saved}");
-                at += 16;
+                Section("Your styles", 0);
+                g.Wrapped("Change something and press Save to keep it here.", LeftX, at + 3, rowW - 12, 16, GameLook.Sub);
+                at += 46;
             }
+            if (i == favorites + own) Section("Built in", builtIn);
             var style = styles[i];
             var asked = style.Saved && style.Name == _trashAsked;
             var hitW = !style.Saved ? rowW : asked ? rowW - 166 : rowW - 44;
+            var star = StarHit($"L.styles.{i}.star", LeftX + 9, at + 6);
             var hit = g.Hit($"L.styles.{i}", LeftX, at, hitW, rowH - 1);
             if (hit.Clicked) chosen = style;
+            if (star || (_favoritePressed && (hit.Hovered || hit.Focused))) mark = style.Name;
             if (g.InView(at, rowH))
             {
                 var on = style.Name.Equals(from, StringComparison.OrdinalIgnoreCase);
@@ -108,6 +113,7 @@ internal sealed partial class PlannerMode
                 g.Line(LeftX, at + rowH - 1, rowW, GameLook.RowLine);
                 DrawCutaway(LeftX + 9, at + 6, 84, 44, style.Road, style.Plot, person: false);
                 g.Outline(LeftX + 9, at + 6, 84, 44, GameLook.Divider);
+                DrawStar(LeftX + 9, at + 6, style.Favorite, hit.Hovered || hit.Focused);
                 g.Text(style.Name, LeftX + 104, at + 18, 18, GameLook.Ink, bold: true, maxW: hitW - 112);
                 if (!asked) g.Text(AcrossText(style.Road, style.Plot), LeftX + 104, at + 39, 15.5f, GameLook.Sub, maxW: hitW - 112);
                 if (hit.Focused) g.Outline(LeftX, at, rowW, rowH - 1, GameLook.Gold, 2);
@@ -128,6 +134,7 @@ internal sealed partial class PlannerMode
             at += rowH;
         }
         g.EndScroll(Math.Max(at, top + height));
+        if (mark.Length > 0) ToggleFavorite(s, _tool, mark);
 
         if (delete.Length > 0)
         {
@@ -461,6 +468,16 @@ internal sealed partial class PlannerMode
             if (hit.Clicked) _filter = tabs[i].Filter;
             at += tw;
         }
+        {
+            var hit = g.Hit("D.tab.4", at, y + 20, 46, 42);
+            g.Tooltip("Favorites");
+            var on = _filter == MaterialFilter.Favorites;
+            g.Icon(on ? Icon.Starfull : Icon.Star, at + 23, y + 39, 21, on ? GameLook.Gold : hit.Hovered ? GameLook.Sub : GameLook.Muted);
+            if (on) g.Rect(at, y + 59, 46, 3, GameLook.TabRule);
+            if (hit.Focused) g.FocusRing(at + 3, y + 23, 40, 36);
+            if (hit.Clicked) _filter = MaterialFilter.Favorites;
+            at += 46;
+        }
         var searchW = Math.Min(230, ix + iw - at - 12);
         g.TextField("D.search", ix + iw - searchW, y + 22, searchW, 38, ref _search, "Search", 17, lit: false, 64, start: Icon.Search);
         if (_search.Length > 0 && g.IconButton("D.search.clear", ix + iw - 38, y + 26, 30, 30, Icon.Close, size: 14)) _search = "";
@@ -479,18 +496,47 @@ internal sealed partial class PlannerMode
         at += g.Text("IN THIS STYLE", at, rowY + 21, 16, GameLook.Caption, bold: true) + 12;
         Span<byte> seen = stackalloc byte[RoadProfile.MaxBoxes + 6];
         var count = 0;
-        foreach (var part in PartsOf(d))
+        byte use = 0, marked = 0;
+        void Quick(string id, byte m)
         {
-            if (MaterialOfPart(d, part) is not { } m || m == 0 || seen[..count].Contains(m) || at + 44 > ix + iw) continue;
-            seen[count++] = m;
-            var hit = g.Hit($"D.quick.{m}", at, rowY, 42, 42);
+            var hit = g.Hit($"{id}.{m}", at, rowY, 42, 42);
             g.Rect(at, rowY, 42, 42, hit.Hovered ? GameLook.Hover : GameLook.Field);
             g.Outline(at, rowY, 42, 42, m == has ? GameLook.Gold : GameLook.FieldEdge, m == has ? 2 : 1);
             g.ItemIcon(FindMaterialItemId(m), at + 21, rowY + 21, 32);
             if (hit.Focused) g.FocusRing(at, rowY, 42, 42);
             g.Tooltip(ResolveMaterialName(m));
-            if (hit.Clicked && m != has) SetMaterials(s, d, m);
+            if (hit.Clicked && m != has) use = m;
+            if (_favoritePressed && (hit.Hovered || hit.Focused)) marked = m;
             at += 50;
+        }
+        foreach (var part in PartsOf(d))
+        {
+            if (MaterialOfPart(d, part) is not { } m || m == 0 || seen[..count].Contains(m) || at + 44 > ix + iw) continue;
+            seen[count++] = m;
+            Quick("D.quick", m);
+        }
+        // The ones used last, but for those that are there already, and the favorites. Favorites that don't fit are on their tab.
+        var recent = Usable(s.RecentMaterials, creative);
+        for (var i = 0; i < count; i++) recent.Remove(seen[i]);
+        var favorites = Usable(s.FavoriteMaterials, creative);
+        var recentW = g.Measure("RECENT", 16, bold: true) + 26;
+        const float starW = 44;
+        var slots = (int)((ix + iw - at - (recent.Count > 0 ? recentW : 0) - (favorites.Count > 0 ? starW : 0)) / 50);
+        var showRecent = Math.Min(recent.Count, Math.Max(Math.Min(3, slots), slots - favorites.Count));
+        var showFavorites = Math.Min(favorites.Count, slots - showRecent);
+        if (showRecent > 0)
+        {
+            at += 14;
+            g.Text("RECENT", at, rowY + 21, 16, GameLook.Caption, bold: true);
+            at += recentW - 14;
+            for (var i = 0; i < showRecent; i++) Quick("D.recent", recent[i]);
+        }
+        if (showFavorites > 0)
+        {
+            at += 6;
+            g.Icon(Icon.Starfull, at + 14, rowY + 20, 21, GameLook.Gold);
+            at += starW - 6;
+            for (var i = 0; i < showFavorites; i++) Quick("D.favorite", favorites[i]);
         }
 
         // ---- all of them ----
@@ -503,6 +549,7 @@ internal sealed partial class PlannerMode
                 if (_filter == MaterialFilter.Roads && !m.IsRoadTerrain) continue;
                 if (_filter == MaterialFilter.Blocks && !m.IsBuilding) continue;
                 if (_filter == MaterialFilter.Terrain && (m.IsBuilding || m.IsRoadTerrain)) continue;
+                if (_filter == MaterialFilter.Favorites && !s.FavoriteMaterials.Contains(m.MaterialId)) continue;
                 if (!creative && !IsMaterialAllowed(m.MaterialId)) continue;
                 if (query.Length > 0 && !ResolveMaterialName(m.MaterialId).Contains(query, StringComparison.OrdinalIgnoreCase)) continue;
                 _shownMaterials.Add(m);
@@ -514,9 +561,17 @@ internal sealed partial class PlannerMode
         {
             g.Wrapped(_materials is null ? "Loading materials..."
                     : query.Length > 0 ? $"Nothing is called \"{query}\"."
+                    : _filter == MaterialFilter.Favorites ? g.Pad ? "No favorites yet. Choose a material on another tab and press Y to mark it."
+                        : "No favorites yet. Point at a material and click its star, or press F."
                     : "You haven't learned any of these yet. In Creative you can use them all.",
                 ix, gridY + 8, iw, 18, GameLook.Sub);
+            FinishQuick();
             return;
+        }
+        void FinishQuick()
+        {
+            if (marked != 0) ToggleFavorite(s, marked);
+            if (use != 0) SetMaterials(s, d, use);
         }
         const float cellH = 50, gap = 6;
         var columns = Math.Max(3, (int)((iw - 14 + gap) / 190));
@@ -527,25 +582,31 @@ internal sealed partial class PlannerMode
         {
             var m = _shownMaterials[i];
             float cx = ix + i % columns * (cellW + gap), cy = top + i / columns * (cellH + gap);
+            var star = StarHit($"D.material.{m.MaterialId}.star", cx + cellW - 27, cy + 1);
             var hit = g.Hit($"D.material.{m.MaterialId}", cx, cy, cellW, cellH);
-            if (hit.Clicked && m.MaterialId != has) SetMaterials(s, d, m.MaterialId);
+            if (hit.Clicked && m.MaterialId != has) use = m.MaterialId;
+            if (star || (_favoritePressed && (hit.Hovered || hit.Focused))) marked = m.MaterialId;
             if (!g.InView(cy, cellH)) continue;
+            var favorite = s.FavoriteMaterials.Contains(m.MaterialId);
             var on = m.MaterialId == has;
             g.Rect(cx, cy, cellW, cellH, on ? GameLook.FocusFill : hit.Hovered ? GameLook.Hover : GameLook.Field);
             g.Outline(cx, cy, cellW, cellH, on || hit.Focused ? GameLook.Gold : GameLook.Edge, on || hit.Focused ? 2 : 1);
             g.ItemIcon(m.ItemId, cx + 27, cy + cellH / 2, 34);
             var label = ResolveMaterialName(m.MaterialId);
             var ink = on ? GameLook.FocusInk : GameLook.Ink;
-            var room = cellW - 58;
+            var room = cellW - (favorite ? 78 : 58);
             if (g.Measure(label, 16.5f, bold: on) <= room || g.WrappedHeight(label, room, 16) > 44) g.Text(label, cx + 51, cy + cellH / 2 - 1, 16.5f, ink, bold: on, maxW: room);
             else g.Wrapped(label, cx + 51, cy + (cellH - g.WrappedHeight(label, room, 16)) / 2 - 1, room, 16, ink);
+            DrawStar(cx + cellW - 27, cy + 1, favorite, hit.Hovered || hit.Focused);
         }
         g.EndScroll(top + rows * (cellH + gap));
+        FinishQuick();
     }
 
     /// <summary>Gives the selected parts this material, those that have one.</summary>
     private void SetMaterials(PlannerClientConfig s, Draft d, byte material)
     {
+        RememberMaterial(s, material);
         foreach (var part in PartsOf(d).ToList())
         {
             if (!IsChosen(part) || MaterialOfPart(d, part) is null) continue;

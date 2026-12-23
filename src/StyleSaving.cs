@@ -205,6 +205,7 @@ internal sealed partial class PlannerMode
     private void DeleteSavedStyle(PlannerClientConfig s, PlannerTool tool, string name)
     {
         SavedStyles(s, tool).RemoveAll(raw => raw.IndexOf("::", StringComparison.Ordinal) is var end and > 0 && raw[..end].Trim().Equals(name, StringComparison.OrdinalIgnoreCase));
+        s.FavoriteStyles.RemoveAll(o => IsKeyOf(o, tool, name));
         SaveConfigLater();
         log.Info($"deleted {ToolNoun(tool).ToLowerInvariant()} style '{name}'");
     }

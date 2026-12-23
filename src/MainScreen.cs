@@ -206,7 +206,10 @@ internal sealed partial class PlannerMode
         if (padLB) _mapFocus = !_mapFocus;
         if (padRB) StepGridSize(s, 1, wrap: true);
         if (padStart || (buildKey && !_arrowFocus && onMap && !IsDraggingHandle)) TriggerBuildRoad();
-        if (padY || ui.KeyPressed(UiKey.G, claim: true)) Flip(s.GridEnabled, v => s.GridEnabled = v);
+        // On a list of styles or materials Y marks a favorite.
+        var padMarks = gamepad && (!onMap || (!_mapFocus && _stylesOpen != StylesOpen.None));
+        _favoritePressed = ui.KeyPressed(UiKey.F, claim: true) | (padY && padMarks);
+        if ((padY && !padMarks) || ui.KeyPressed(UiKey.G, claim: true)) Flip(s.GridEnabled, v => s.GridEnabled = v);
         if (padX && !onMap)
         {
             UndoStyleChange(s);
@@ -583,12 +586,15 @@ internal sealed partial class PlannerMode
         var top = g.BeginScroll("L.list", LeftX - 4, y, LeftW + 8, end - y);
         var rowW = styles.Count * rowH > end - y ? LeftW - 14 : LeftW;
         StyleChoice? chosen = null;
+        var mark = "";
         for (var i = 0; i < styles.Count; i++)
         {
             var ry = top + i * rowH;
             var style = styles[i];
+            var star = StarHit($"L.list.{i}.star", LeftX + 9, ry + 7);
             var hit = g.Hit($"L.list.{i}", LeftX, ry, rowW, rowH - 1);
             if (hit.Clicked) chosen = style;
+            if (star || (_favoritePressed && (hit.Hovered || hit.Focused))) mark = style.Name;
             if (!g.InView(ry, rowH)) continue;
             var on = style.Name.Equals(active, StringComparison.OrdinalIgnoreCase);
             if (hit.Hovered || hit.Focused) g.Rect(LeftX, ry, rowW, rowH - 1, GameLook.Hover);
@@ -600,6 +606,7 @@ internal sealed partial class PlannerMode
             g.Line(LeftX, ry + rowH - 1, rowW, GameLook.RowLine);
             DrawCutaway(LeftX + 9, ry + 7, 92, 48, style.Road, style.Plot, person: false);
             g.Outline(LeftX + 9, ry + 7, 92, 48, GameLook.Divider);
+            DrawStar(LeftX + 9, ry + 7, style.Favorite, hit.Hovered || hit.Focused);
             g.Text(style.Name, LeftX + 112, ry + 20, 18, GameLook.Ink, bold: true, maxW: rowW - 140);
             g.Text(style.Saved ? "Saved by you. " + AcrossText(style.Road, style.Plot) : AcrossText(style.Road, style.Plot),
                 LeftX + 112, ry + 42, 15.5f, GameLook.Sub, maxW: rowW - 118);
@@ -607,6 +614,7 @@ internal sealed partial class PlannerMode
             if (hit.Focused) g.Outline(LeftX, ry, rowW, rowH - 1, GameLook.Gold, 2);
         }
         g.EndScroll(top + styles.Count * rowH);
+        if (mark.Length > 0) ToggleFavorite(s, tool, mark);
         if (chosen is null) return;
         chosen.Choose(s);
         _stylesOpen = StylesOpen.None;
@@ -1656,7 +1664,7 @@ internal sealed partial class PlannerMode
         if (_tab != PlannerTab.Map)
             return
             [
-                Mouse(_icons.MouseLeft, "Drag a part or its edge", 0), Mouse(_icons.MouseRight, "Move the picture", 3), Mouse(_icons.MouseWheel, "Zoom", 4), Key("Shift", "Select more", 2),
+                Mouse(_icons.MouseLeft, "Drag a part or its edge", 0), Mouse(_icons.MouseRight, "Move the picture", 3), Mouse(_icons.MouseWheel, "Zoom", 4), Key("Shift", "Select more", 2), Key("F", "Favorite", 5),
                 Key("Del", "Delete part", 2), Key("Z", "Undo", 1), Key("E", "Back to the map", 0), CloseHint(),
             ];
         var in3D = Is3DViewActive(s);
@@ -1684,7 +1692,7 @@ internal sealed partial class PlannerMode
     {
         static Hint Pad(UiPadButton button, string label, int rank) => new(null, [], button, label, rank);
         var drawing = _activeChain is not null || _activePlotPoints.Count > 0;
-        if (_tab != PlannerTab.Map) return [Pad(UiPadButton.FaceBottom, "Choose", 0), Pad(UiPadButton.FaceLeft, "Undo", 1), Pad(UiPadButton.FaceRight, "Back to the map", 0)];
+        if (_tab != PlannerTab.Map) return [Pad(UiPadButton.FaceBottom, "Choose", 0), Pad(UiPadButton.FaceTop, "Favorite", 2), Pad(UiPadButton.FaceLeft, "Undo", 1), Pad(UiPadButton.FaceRight, "Back to the map", 0)];
         return
         [
             Pad(UiPadButton.LeftStick, _mapFocus ? "Move" : "Choose", 4),
