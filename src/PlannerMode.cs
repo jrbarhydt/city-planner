@@ -232,12 +232,29 @@ internal sealed partial class PlannerMode(
         return _learnedMaterials is not { } learned || learned.Contains(materialId);
     }
 
+    /// <summary>Once: the road and bridge last used get the new, wider size of the built-in style they came from.</summary>
+    private static bool WidenKeptStyles(PlannerClientConfig s)
+    {
+        const int current = 1;
+        if (s.StyleSizes >= current) return false;
+        s.StyleSizes = current;
+        if (s.CurrentBoxes.Count == 0)
+        {
+            if (s.RoadWidthMetres == 3) s.RoadWidthMetres = 4;
+        }
+        else if (RoadProfile.FromConfig(s) is var road && RoadPreset.WidenKeptStyle(road))
+            road.SaveToConfig(s);
+        if (s.CurrentBridgeBoxes.Count > 0 && RoadProfile.BridgeFromConfig(s) is var bridge && RoadPreset.WidenKeptStyle(bridge))
+            bridge.SaveToConfig(s);
+        return true;
+    }
+
     private void EnsureSelectedMaterialAllowed()
     {
         var all = _materials;
         if (all is null || all.Count == 0) return;
         var s = config.Value;
-        var changed = false;
+        var changed = WidenKeptStyles(s);
 
         if (s.SelectedMaterial == 0 || !IsMaterialAllowed((byte)s.SelectedMaterial))
         {
@@ -1360,13 +1377,14 @@ internal sealed partial class PlannerMode(
                 return false;
             };
         }
-        _footprint = _chains.Count > 0 ? RoadGeometry.RasterizeMulti(_chains, map.SampleWorldSurfaceCellY, isOpenCanalEnd: isOpenCanalEnd) : default;
+        _footprint = default;
         if (_chains.Count > 0)
         {
             var roads = new List<PlannedChain>();
             foreach (var item in _networkItems)
                 if (item.Chain is { } road && RoadGeometry.IsPlainRoad(road.Profile) && !IsEntryBeingEdited(item.EntryId))
                     roads.Add(road);
+            _footprint = RoadGeometry.RasterizeMulti(_chains, map.SampleWorldSurfaceCellY, isOpenCanalEnd: isOpenCanalEnd, meet: roads);
             _footprint = RoadGeometry.JoinBuiltRoads(_footprint, _chains, roads, map.SampleWorldSurfaceCellY);
         }
 

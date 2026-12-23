@@ -281,9 +281,7 @@ internal sealed class RoadPlanner(
             for (var bi = 0; bi < profile.Boxes.Count; bi++)
             {
                 var box = profile.Boxes[bi];
-                if (!box.CoversLateral(cell.SignedLateralCells)) continue;
-                if (cell.IntersectedByRoadway && box.Kind is not (RoadBoxKind.Roadway or RoadBoxKind.Water or RoadBoxKind.Carve or RoadBoxKind.Foundation))
-                    continue;
+                if (!profile.Builds(box, cell)) continue;
 
                 // Y=0 corresponds to baseCellY; box [MinY..MaxY) spans baseCellY + MinY .. baseCellY + MaxY - 1.
                 var yLo = baseCellY + box.MinY;
@@ -2016,17 +2014,19 @@ internal sealed class RoadPlanner(
             return SampleSurface(cx, cz);
         }
 
-        var roadFp = hasChainBounds
-            ? RoadGeometry.RasterizeMulti(chains, SampleSurface, lockedCanalSurfaceY, openCanalEnds.Count > 0 ? openCanalEnds.Contains : null, SampleGround)
-            : default;
-        var plotFp = hasPlotBounds ? PlotGeometry.RasterizeMulti(plots, SampleSurface) : default;
-
+        var beside = new List<PlannedChain>();
         if (hasChainBounds && chains.Any(c => RoadGeometry.IsPlainRoad(c.Profile)))
-        {
-            var beside = new List<PlannedChain>();
             foreach (var item in registry.GetItemsInBounds(minX, maxX, minZ, maxZ))
                 if (item.Chain is { } road && RoadGeometry.IsPlainRoad(road.Profile) && !replacedIds.Contains(item.EntryId))
                     beside.Add(road);
+
+        var roadFp = hasChainBounds
+            ? RoadGeometry.RasterizeMulti(chains, SampleSurface, lockedCanalSurfaceY, openCanalEnds.Count > 0 ? openCanalEnds.Contains : null, SampleGround, beside)
+            : default;
+        var plotFp = hasPlotBounds ? PlotGeometry.RasterizeMulti(plots, SampleSurface) : default;
+
+        if (beside.Count > 0)
+        {
             var left = new HashSet<(int X, int Z)>();
             roadFp = RoadGeometry.JoinBuiltRoads(roadFp, chains, beside, SampleSurface, left);
             // What the road being replaced had there belongs to the other road now.
@@ -2194,7 +2194,7 @@ internal sealed class RoadPlanner(
                         var b = profile.Boxes[i];
                         if (b.Kind is RoadBoxKind.Roadway or RoadBoxKind.Water or RoadBoxKind.Carve or RoadBoxKind.Foundation)
                             continue;
-                        if (b.CoversLateral(rCell.SignedLateralCells)) { hasSideBox = true; break; }
+                        if (profile.Covers(b, rCell.SignedLateralCells)) { hasSideBox = true; break; }
                     }
                     if (hasSideBox)
                         inExistingOpenWater = ColumnHasExistingOpenWater(cx, cz);
@@ -2222,8 +2222,8 @@ internal sealed class RoadPlanner(
                 for (var bi = 0; bi < profile.Boxes.Count; bi++)
                 {
                     var box = profile.Boxes[bi];
-                    if (!box.CoversLateral(rCell.SignedLateralCells)) continue;
-                    if ((rCell.IntersectedByRoadway || inExistingOpenWater) &&
+                    if (!profile.Builds(box, rCell)) continue;
+                    if (inExistingOpenWater &&
                         box.Kind is not (RoadBoxKind.Roadway or RoadBoxKind.Water or RoadBoxKind.Carve or RoadBoxKind.Foundation))
                         continue;
 

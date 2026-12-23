@@ -77,6 +77,18 @@ public sealed record CrossSectionBox(
         return false;
     }
 
+    /// <summary>Like <see cref="CoversLateral"/>, without the column on the inner edge.</summary>
+    public bool OwnsLateral(float lateral) =>
+        Owns(MinX, MaxX, lateral) || (HasDistinctMirror && Owns(-MaxX, -MinX, lateral));
+
+    private static bool Owns(int min, int max, float lateral)
+    {
+        const float slack = 0.01f; // so rounding on curves can't move a column from one part to the next
+        if (min > 0) return lateral > min + slack && lateral <= max + slack;
+        if (max < 0) return lateral < max - slack && lateral >= min - slack;
+        return lateral >= min - slack && lateral <= max + slack;
+    }
+
     public bool IsFluidOrAir => Kind is RoadBoxKind.Water or RoadBoxKind.Carve;
 
     public RoadZone ToPreviewZone() => Kind switch
@@ -458,17 +470,34 @@ public sealed class RoadProfile
         return Boxes.Count > 0 ? 0 : -1;
     }
 
+    private bool IsCanal => LevelElevation || HasWater;
+
+    /// <summary>
+    /// Whether a part is in the column this far from the centre line. The column on the line between two parts belongs to the
+    /// inner one, so lanes get their full width. In canals it belongs to both, which keeps their walls two columns thick.
+    /// </summary>
+    public bool Covers(CrossSectionBox box, float signedLateralCells) => Covers(box, signedLateralCells, IsCanal);
+
+    private static bool Covers(CrossSectionBox box, float signedLateralCells, bool canal) =>
+        canal ? box.CoversLateral(signedLateralCells) : box.OwnsLateral(signedLateralCells);
+
+    /// <summary>Whether a part gets built in a column. Where another road's lanes run through, only lanes and what's under them do.</summary>
+    public bool Builds(CrossSectionBox box, RoadCell cell) =>
+        Covers(box, cell.SignedLateralCells) &&
+        (!cell.IntersectedByRoadway || box.Kind is RoadBoxKind.Roadway or RoadBoxKind.Water or RoadBoxKind.Carve or RoadBoxKind.Foundation);
+
     /// <summary>Classifies a column's signed lateral distance for map preview coloring and intersection priority.</summary>
     public bool TryClassifyPreview(float signedLateralCells, out RoadZone zone)
     {
         var found = false;
         var bestZone = RoadZone.Foundation;
         var bestTop = int.MinValue;
+        var canal = IsCanal;
 
         for (var i = 0; i < Boxes.Count; i++)
         {
             var b = Boxes[i];
-            if (!b.CoversLateral(signedLateralCells)) continue;
+            if (!Covers(b, signedLateralCells, canal)) continue;
             var z = b.ToPreviewZone();
             if (!found)
             {
@@ -663,15 +692,57 @@ internal sealed record RoadPreset(string Name, List<CrossSectionBox> Boxes, bool
 {
     public readonly record struct BuiltInSpec(string Name, string Description, Func<Func<string[], bool, byte>, List<CrossSectionBox>> Build, BridgeSpec? Bridge = null);
 
+    // Left and right edge of each part in the built-in styles before they were widened.
+    private static readonly (string Name, int[] Edges)[] NarrowSizes =
+    [
+        ("Plain Road", [-3, 3]),
+        ("Cobble Street", [-7, 7, -3, 3, 3, 4, 4, 7]),
+        ("City Avenue", [-9, 9, -4, 4, 4, 5, 5, 9]),
+        ("Grand Boulevard", [-11, 11, -6, 6, -1, 1, 6, 7, 7, 11]),
+        ("Elevated Bridge", [-4, 4, 4, 5]),
+        ("Timber Footbridge", [-2, 2, 2, 3]),
+        ("Venetian Canal Bridge", [-3, 3, -3, 3, 3, 4]),
+        ("Stone Arch Bridge", [-3, 3, -4, 4, 3, 4, 4, 5]),
+        ("Grand Viaduct", [-4, 4, -5, 5, 4, 5, 5, 6]),
+    ];
+
+    /// <summary>
+    /// Gives a style kept from an earlier version the new size of the built-in one it came from, with its own materials.
+    /// Styles whose size was changed are left alone.
+    /// </summary>
+    public static bool WidenKeptStyle(RoadProfile kept)
+    {
+        foreach (var (name, edges) in NarrowSizes)
+        {
+            if (edges.Length != kept.Boxes.Count * 2) continue;
+            var specs = kept.IsBridge ? BridgeBuiltInSpecs : BuiltInSpecs;
+            var at = Array.FindIndex(specs, s => s.Name == name);
+            if (at < 0) continue;
+            var wide = specs[at].Build((_, _) => 0);
+            var same = wide.Count == kept.Boxes.Count;
+            for (var i = 0; same && i < wide.Count; i++)
+            {
+                var b = kept.Boxes[i];
+                same = b.Kind == wide[i].Kind && b.MinX == edges[i * 2] && b.MaxX == edges[i * 2 + 1] &&
+                       b.MinY == wide[i].MinY && b.MaxY == wide[i].MaxY && b.Mirror == wide[i].Mirror;
+            }
+            if (!same) continue;
+            for (var i = 0; i < wide.Count; i++)
+                kept.Boxes[i] = kept.Boxes[i] with { MinX = wide[i].MinX, MaxX = wide[i].MaxX };
+            return true;
+        }
+        return false;
+    }
+
     public static readonly BuiltInSpec[] BuiltInSpecs =
     [
-        new("Plain Road", "3 m dirt road", pick =>
+        new("Plain Road", "4 m dirt road", pick =>
         [
-            new("Roadway", RoadBoxKind.Roadway, -3, 3, 0, 1,
+            new("Roadway", RoadBoxKind.Roadway, -4, 4, 0, 1,
                 pick(["Dirt Road", "Smooth Stone Road", "Rocky Stone Road"], true),
                 Mirror: false, FillToGround: true, CarveAbove: true),
         ]),
-        new("Cobble Street", "3 m stone road + flush curbs + sidewalks", pick =>
+        new("Cobble Street", "4 m stone road + flush curbs + sidewalks", pick =>
         {
             var roadMat = pick(["Rocky Stone Road", "Smooth Stone Road", "Dirt Road"], true);
             var curbMat = pick(["Refined Stone Block", "Rough Stone Block", "Stone"], false);
@@ -679,13 +750,13 @@ internal sealed record RoadPreset(string Name, List<CrossSectionBox> Boxes, bool
             var wallMat = pick(["Rough Stone Block", "Stone", "Refined Stone Block"], false);
             return
             [
-                new("Foundation", RoadBoxKind.Foundation, -7, 7, -2, 0, wallMat, Mirror: false, FillToGround: true, CarveAbove: false),
-                new("Roadway", RoadBoxKind.Roadway, -3, 3, 0, 1, roadMat, Mirror: false, FillToGround: false, CarveAbove: true),
-                new("Curb", RoadBoxKind.Curb, 3, 4, 0, 1, curbMat, Mirror: true, FillToGround: false, CarveAbove: true),
-                new("Sidewalk", RoadBoxKind.Sidewalk, 4, 7, 0, 1, walkMat, Mirror: true, FillToGround: false, CarveAbove: true),
+                new("Foundation", RoadBoxKind.Foundation, -9, 9, -2, 0, wallMat, Mirror: false, FillToGround: true, CarveAbove: false),
+                new("Roadway", RoadBoxKind.Roadway, -4, 4, 0, 1, roadMat, Mirror: false, FillToGround: false, CarveAbove: true),
+                new("Curb", RoadBoxKind.Curb, 4, 5, 0, 1, curbMat, Mirror: true, FillToGround: false, CarveAbove: true),
+                new("Sidewalk", RoadBoxKind.Sidewalk, 5, 9, 0, 1, walkMat, Mirror: true, FillToGround: false, CarveAbove: true),
             ];
         }),
-        new("City Avenue", "4 m avenue + raised curbs + sidewalks + wall", pick =>
+        new("City Avenue", "6 m avenue + raised curbs + sidewalks + wall", pick =>
         {
             var roadMat = pick(["Smooth Stone Road", "Rocky Stone Road", "Dirt Road"], true);
             var curbMat = pick(["Fancy Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
@@ -693,13 +764,13 @@ internal sealed record RoadPreset(string Name, List<CrossSectionBox> Boxes, bool
             var wallMat = pick(["Rough Stone Block", "Castle Wall Block", "Stone"], false);
             return
             [
-                new("Foundation", RoadBoxKind.Foundation, -9, 9, -2, 0, wallMat, Mirror: false, FillToGround: true, CarveAbove: false),
-                new("Roadway", RoadBoxKind.Roadway, -4, 4, 0, 1, roadMat, Mirror: false, FillToGround: false, CarveAbove: true),
-                new("Curb", RoadBoxKind.Curb, 4, 5, 0, 2, curbMat, Mirror: true, FillToGround: false, CarveAbove: true),
-                new("Sidewalk", RoadBoxKind.Sidewalk, 5, 9, 0, 2, walkMat, Mirror: true, FillToGround: false, CarveAbove: true),
+                new("Foundation", RoadBoxKind.Foundation, -12, 12, -2, 0, wallMat, Mirror: false, FillToGround: true, CarveAbove: false),
+                new("Roadway", RoadBoxKind.Roadway, -6, 6, 0, 1, roadMat, Mirror: false, FillToGround: false, CarveAbove: true),
+                new("Curb", RoadBoxKind.Curb, 6, 7, 0, 2, curbMat, Mirror: true, FillToGround: false, CarveAbove: true),
+                new("Sidewalk", RoadBoxKind.Sidewalk, 7, 12, 0, 2, walkMat, Mirror: true, FillToGround: false, CarveAbove: true),
             ];
         }),
-        new("Grand Boulevard", "6 m boulevard + flower median + sidewalks", pick =>
+        new("Grand Boulevard", "8 m boulevard + flower median + sidewalks", pick =>
         {
             var roadMat = pick(["Smooth Stone Road", "Limestone Road", "Rocky Stone Road"], true);
             var medMat = pick(["Flower Soil", "Farm Soil", "Fertile Springlands Dirt", "Springlands Dirt"], false);
@@ -708,11 +779,11 @@ internal sealed record RoadPreset(string Name, List<CrossSectionBox> Boxes, bool
             var wallMat = pick(["Rough Stone Block", "Castle Wall Block", "Stone"], false);
             return
             [
-                new("Foundation", RoadBoxKind.Foundation, -11, 11, -2, 0, wallMat, Mirror: false, FillToGround: true, CarveAbove: false),
-                new("Roadway", RoadBoxKind.Roadway, -6, 6, 0, 1, roadMat, Mirror: false, FillToGround: false, CarveAbove: true),
+                new("Foundation", RoadBoxKind.Foundation, -14, 14, -2, 0, wallMat, Mirror: false, FillToGround: true, CarveAbove: false),
+                new("Roadway", RoadBoxKind.Roadway, -8, 8, 0, 1, roadMat, Mirror: false, FillToGround: false, CarveAbove: true),
                 new("Planter Median", RoadBoxKind.Median, -1, 1, 0, 2, medMat, Mirror: false, FillToGround: false, CarveAbove: true),
-                new("Curb", RoadBoxKind.Curb, 6, 7, 0, 2, curbMat, Mirror: true, FillToGround: false, CarveAbove: true),
-                new("Sidewalk", RoadBoxKind.Sidewalk, 7, 11, 0, 2, walkMat, Mirror: true, FillToGround: false, CarveAbove: true),
+                new("Curb", RoadBoxKind.Curb, 8, 9, 0, 2, curbMat, Mirror: true, FillToGround: false, CarveAbove: true),
+                new("Sidewalk", RoadBoxKind.Sidewalk, 9, 14, 0, 2, walkMat, Mirror: true, FillToGround: false, CarveAbove: true),
             ];
         }),
         new("Elevated Bridge", "4 m floating stone bridge + side parapets", pick =>
@@ -722,7 +793,7 @@ internal sealed record RoadPreset(string Name, List<CrossSectionBox> Boxes, bool
             return
             [
                 new("Bridge Deck", RoadBoxKind.Roadway, -4, 4, 4, 5, deckMat, Mirror: false, FillToGround: false, CarveAbove: true),
-                new("Parapet", RoadBoxKind.Wall, 4, 5, 4, 7, wallMat, Mirror: true, FillToGround: false, CarveAbove: false),
+                new("Parapet", RoadBoxKind.Wall, 4, 6, 4, 7, wallMat, Mirror: true, FillToGround: false, CarveAbove: false),
             ];
         }),
     ];
@@ -796,7 +867,7 @@ internal sealed record RoadPreset(string Name, List<CrossSectionBox> Boxes, bool
             return
             [
                 new("Timber Deck", RoadBoxKind.Roadway, -2, 2, 0, 1, woodDeck, Mirror: false, FillToGround: false, CarveAbove: true),
-                new("Railing", RoadBoxKind.Wall, 2, 3, 0, 2, woodRail, Mirror: true, FillToGround: false, CarveAbove: false),
+                new("Railing", RoadBoxKind.Wall, 2, 4, 0, 2, woodRail, Mirror: true, FillToGround: false, CarveAbove: false),
             ];
         }, new BridgeSpec(DeckClearanceCells: 0, ArchRiseCells: 2, PierSpacingCells: 0, PierWidthCells: 2, PierMaterialId: 0, VaultedUnderside: false)),
 
@@ -808,8 +879,8 @@ internal sealed record RoadPreset(string Name, List<CrossSectionBox> Boxes, bool
             return
             [
                 new("Bridge Deck", RoadBoxKind.Roadway, -3, 3, 0, 1, deckMat, Mirror: false, FillToGround: false, CarveAbove: true),
-                new("Arch Rib", RoadBoxKind.Foundation, -3, 3, -1, 0, stoneMat, Mirror: false, FillToGround: false, CarveAbove: false),
-                new("Parapet", RoadBoxKind.Wall, 3, 4, 0, 2, railMat, Mirror: true, FillToGround: false, CarveAbove: false),
+                new("Arch Rib", RoadBoxKind.Foundation, -4, 4, -1, 0, stoneMat, Mirror: false, FillToGround: false, CarveAbove: false),
+                new("Parapet", RoadBoxKind.Wall, 3, 5, 0, 2, railMat, Mirror: true, FillToGround: false, CarveAbove: false),
             ];
         }, new BridgeSpec(DeckClearanceCells: 1, ArchRiseCells: 2, PierSpacingCells: 0, PierWidthCells: 2, PierMaterialId: 0, VaultedUnderside: true)),
 
@@ -822,9 +893,9 @@ internal sealed record RoadPreset(string Name, List<CrossSectionBox> Boxes, bool
             return
             [
                 new("Bridge Deck", RoadBoxKind.Roadway, -3, 3, 0, 1, deckMat, Mirror: false, FillToGround: false, CarveAbove: true),
-                new("Deck Beam", RoadBoxKind.Foundation, -4, 4, -1, 0, beamMat, Mirror: false, FillToGround: false, CarveAbove: false),
+                new("Deck Beam", RoadBoxKind.Foundation, -5, 5, -1, 0, beamMat, Mirror: false, FillToGround: false, CarveAbove: false),
                 new("Sidewalk", RoadBoxKind.Sidewalk, 3, 4, 0, 1, walkMat, Mirror: true, FillToGround: false, CarveAbove: true),
-                new("Parapet", RoadBoxKind.Wall, 4, 5, 0, 3, railMat, Mirror: true, FillToGround: false, CarveAbove: false),
+                new("Parapet", RoadBoxKind.Wall, 4, 6, 0, 3, railMat, Mirror: true, FillToGround: false, CarveAbove: false),
             ];
         }, new BridgeSpec(DeckClearanceCells: 1, ArchRiseCells: 3, PierSpacingCells: 16, PierWidthCells: 2, PierMaterialId: 0, VaultedUnderside: true)),
 
@@ -837,9 +908,9 @@ internal sealed record RoadPreset(string Name, List<CrossSectionBox> Boxes, bool
             return
             [
                 new("Viaduct Deck", RoadBoxKind.Roadway, -4, 4, 0, 1, deckMat, Mirror: false, FillToGround: false, CarveAbove: true),
-                new("Arch Masonry", RoadBoxKind.Foundation, -5, 5, -2, 0, beamMat, Mirror: false, FillToGround: false, CarveAbove: false),
+                new("Arch Masonry", RoadBoxKind.Foundation, -6, 6, -2, 0, beamMat, Mirror: false, FillToGround: false, CarveAbove: false),
                 new("Sidewalk", RoadBoxKind.Sidewalk, 4, 5, 0, 1, walkMat, Mirror: true, FillToGround: false, CarveAbove: true),
-                new("Battlement", RoadBoxKind.Wall, 5, 6, 0, 3, railMat, Mirror: true, FillToGround: false, CarveAbove: false),
+                new("Battlement", RoadBoxKind.Wall, 5, 7, 0, 3, railMat, Mirror: true, FillToGround: false, CarveAbove: false),
             ];
         }, new BridgeSpec(DeckClearanceCells: 3, ArchRiseCells: 2, PierSpacingCells: 12, PierWidthCells: 2, PierMaterialId: 0, VaultedUnderside: true)),
     ];

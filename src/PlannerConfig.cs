@@ -48,7 +48,10 @@ public sealed class PlannerClientConfig
     public bool ShowNetwork { get; set; } = true;
 
     [Comment("Default road width in metres (1 to 8).")]
-    public int RoadWidthMetres { get; set; } = 3;
+    public int RoadWidthMetres { get; set; } = 4;
+
+    [Comment("Which sizes of the built-in styles the current road and bridge were last brought up to.")]
+    public int StyleSizes { get; set; }
 
     [Comment("Follow existing terrain elevation instead of grading smooth slopes between waypoints (plain roads only).")]
     public bool HugTerrain { get; set; }
