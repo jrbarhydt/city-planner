@@ -54,7 +54,9 @@ internal static class BridgeAutoSplit
         var ravineThresholdCells = MathF.Max(2f, ravineDepthMetres * 2f);
         var checkHalf = Math.Clamp(roadHalfWidthCells, 1, 10);
 
-        var needsBridge = new bool[samples + 1];
+        var needsWater = new bool[samples + 1];
+        var needsRavine = new bool[samples + 1];
+        var sampleBuilding = new bool[samples + 1];
         var anyBridge = false;
         var ox = map.Snapshot.OriginCellX;
         var oz = map.Snapshot.OriginCellZ;
@@ -72,36 +74,72 @@ internal static class BridgeAutoSplit
 
             var cx = (int)MathF.Round(fx);
             var cz = (int)MathF.Round(fz);
+            var lx = cx - ox;
+            var lz = cz - oz;
+            if (lx >= 0 && lz >= 0 && lx < w && lz < d)
+                sampleBuilding[i] = map.Flags[lz * w + lx].HasFlag(TopoFlags.Building);
 
             // Check across the crossing road's full lateral width so wide boulevards on angled crossings
             // always start the bridge before ANY part of the roadway reaches the canal water or quay lip!
-            var hit = IsWaterOrCanalAt(cx, cz, map, ox, oz, w, d, plannedFootprint);
-            if (!hit && tLen > 1e-4f)
+            var hitWater = IsWaterOrCanalAt(cx, cz, map, ox, oz, w, d, plannedFootprint);
+            if (!hitWater && tLen > 1e-4f)
             {
-                for (var lat = 2; lat <= checkHalf && !hit; lat += 2)
+                for (var lat = 2; lat <= checkHalf && !hitWater; lat += 2)
                 {
                     if (IsWaterOrCanalAt((int)MathF.Round(fx + rx * lat), (int)MathF.Round(fz + rz * lat), map, ox, oz, w, d, plannedFootprint) ||
                         IsWaterOrCanalAt((int)MathF.Round(fx - rx * lat), (int)MathF.Round(fz - rz * lat), map, ox, oz, w, d, plannedFootprint))
-                        hit = true;
+                        hitWater = true;
                 }
-                if (!hit && checkHalf > 1)
+                if (!hitWater && checkHalf > 1)
                 {
                     if (IsWaterOrCanalAt((int)MathF.Round(fx + rx * checkHalf), (int)MathF.Round(fz + rz * checkHalf), map, ox, oz, w, d, plannedFootprint) ||
                         IsWaterOrCanalAt((int)MathF.Round(fx - rx * checkHalf), (int)MathF.Round(fz - rz * checkHalf), map, ox, oz, w, d, plannedFootprint))
-                        hit = true;
+                        hitWater = true;
                 }
             }
 
-            if (!hit && bridgeRavines && yA.HasValue && yB.HasValue && t > 0.04f && t < 0.96f)
+            if (hitWater)
+            {
+                needsWater[i] = true;
+                anyBridge = true;
+            }
+            else if (bridgeRavines && yA.HasValue && yB.HasValue && t > 0.04f && t < 0.96f)
             {
                 var gradedY = yA.Value + (yB.Value - yA.Value) * t;
                 if (map.SampleWorldSurfaceCellY(cx, cz) is { } groundY && (gradedY - groundY) >= ravineThresholdCells)
-                    hit = true;
+                {
+                    needsRavine[i] = true;
+                    anyBridge = true;
+                }
             }
+        }
 
-            if (hit)
+        if (!anyBridge)
+            return [new SplitPiece(a, control, b, IsBridge: false)];
+
+        // Filter out tiny isolated dry-ravine blips (< 3 cells = 1.5 m wide, such as a roof stairwell/hatch)
+        // so they never spawn spurious bridges or pull a nearby bridge deep inside a building roof.
+        var minRavineSamples = Math.Max(2, (int)MathF.Ceiling(3.0f / approxLenCells * samples));
+        var needsBridge = new bool[samples + 1];
+        anyBridge = false;
+        for (var i = 0; i <= samples; i++)
+        {
+            if (needsWater[i])
             {
                 needsBridge[i] = true;
+                anyBridge = true;
+            }
+        }
+        var ri = 0;
+        while (ri <= samples)
+        {
+            if (!needsRavine[ri]) { ri++; continue; }
+            var rStart = ri;
+            while (ri <= samples && needsRavine[ri]) ri++;
+            var rLen = ri - rStart;
+            if (rLen >= minRavineSamples)
+            {
+                for (var k = rStart; k < ri; k++) needsBridge[k] = true;
                 anyBridge = true;
             }
         }
@@ -109,8 +147,10 @@ internal static class BridgeAutoSplit
         if (!anyBridge)
             return [new SplitPiece(a, control, b, IsBridge: false)];
 
-        // Pad each bridge span slightly onto the dry banks/promenades (2.5 cells = 1.25 m) so abutments seat solidly on dry land.
+        // Pad each bridge span slightly onto dry banks/promenades (2.5 cells = 1.25 m) so abutments seat solidly,
+        // but stop right at the outer rim (~0.8 cells) when meeting a building roof/wall so bridges never cut through houses.
         var bankPadT = MathF.Min(0.22f, 2.5f / approxLenCells);
+        var buildingPadT = MathF.Min(bankPadT, 0.8f / approxLenCells);
         var mergeGapT = MathF.Min(0.18f, 4.5f / approxLenCells);
         var rawSpans = new List<SpanRange>();
         var idx = 0;
@@ -121,8 +161,13 @@ internal static class BridgeAutoSplit
             while (idx <= samples && needsBridge[idx]) idx++;
             var end = idx - 1;
 
-            var t0 = Math.Clamp(start / (float)samples - bankPadT, 0f, 1f);
-            var t1 = Math.Clamp(end / (float)samples + bankPadT, 0f, 1f);
+            var hitsBuildingAtStart = (start > 0 && sampleBuilding[start - 1]) || (start > 1 && sampleBuilding[start - 2]);
+            var hitsBuildingAtEnd = (end + 1 <= samples && sampleBuilding[end + 1]) || (end + 2 <= samples && sampleBuilding[end + 2]);
+            var padLeft = hitsBuildingAtStart ? buildingPadT : bankPadT;
+            var padRight = hitsBuildingAtEnd ? buildingPadT : bankPadT;
+
+            var t0 = Math.Clamp(start / (float)samples - padLeft, 0f, 1f);
+            var t1 = Math.Clamp(end / (float)samples + padRight, 0f, 1f);
             if (rawSpans.Count > 0 && t0 - rawSpans[^1].T1 <= mergeGapT)
                 rawSpans[^1] = new SpanRange(rawSpans[^1].T0, MathF.Max(rawSpans[^1].T1, t1));
             else

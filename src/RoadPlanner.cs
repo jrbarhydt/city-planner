@@ -316,8 +316,16 @@ internal sealed class RoadPlanner(
                     if (mat == 0) continue;
                     var isBlock = mat >= 128;
 
-                    var smoothTerrainTop = !isBlock && box.Kind == RoadBoxKind.Roadway && box.MinY == 0 && box.MaxY == 1;
-                    var topFill = smoothTerrainTop ? (byte)Math.Clamp((int)MathF.Round(frac * 255f), 64, 255) : (isBlock ? (byte)0 : (byte)255);
+                    // Terrain voxels with Fill < 128 drop below Enshrouded's marching-cubes isosurface threshold,
+                    // opening rectangular holes over stone-block foundations (Cobble Street, City Avenue, etc.).
+                    // Use full 255 fill whenever a building block sits directly underneath, and keep smooth terrain
+                    // slopes in 136..255 so the surface stays continuous with zero tears.
+                    var blockBelow = (colWrites.TryGetValue(yLo - 1, out var belowW) && belowW.Material >= 128) ||
+                        (yLo - 1 >= minY && yLo - 1 <= maxY && voxels[colOffset + (yLo - 1 - minY) * spanX].IsBuilding);
+                    var smoothTerrainTop = !isBlock && !blockBelow && box.Kind == RoadBoxKind.Roadway && box.MinY == 0 && box.MaxY == 1;
+                    var topFill = smoothTerrainTop
+                        ? (byte)Math.Clamp((int)MathF.Round(136f + frac * 119f), 136, 255)
+                        : (isBlock ? (byte)0 : (byte)255);
 
                     for (var wy = yLo; wy <= yHi; wy++)
                     {
@@ -2222,8 +2230,16 @@ internal sealed class RoadPlanner(
                         if (mat == 0) continue;
                         if (yLo < minSolidDeckY) minSolidDeckY = yLo;
                         var isBlock = mat >= 128;
-                        var smoothTerrainTop = !isBlock && !profile.IsBridge && box.Kind == RoadBoxKind.Roadway && box.MinY == 0 && box.MaxY == 1;
-                        var topFill = smoothTerrainTop ? (byte)Math.Clamp((int)MathF.Round(frac * 255f), 64, 255) : (isBlock ? (byte)0 : (byte)255);
+                        // Terrain voxels with Fill < 128 drop below Enshrouded's marching-cubes isosurface threshold,
+                        // opening rectangular holes over stone-block foundations (Cobble Street, City Avenue, etc.).
+                        // Use full 255 fill whenever a building block sits directly underneath, and keep smooth terrain
+                        // slopes in 136..255 so the surface stays continuous with zero tears.
+                        var blockBelow = (colWrites.TryGetValue(yLo - 1, out var belowW) && belowW.Voxel.Material >= 128) ||
+                            (yLo - 1 >= minY && yLo - 1 <= maxY && voxels[colOffset + (yLo - 1 - minY) * spanX].IsBuilding);
+                        var smoothTerrainTop = !isBlock && !blockBelow && !profile.IsBridge && box.Kind == RoadBoxKind.Roadway && box.MinY == 0 && box.MaxY == 1;
+                        var topFill = smoothTerrainTop
+                            ? (byte)Math.Clamp((int)MathF.Round(136f + frac * 119f), 136, 255)
+                            : (isBlock ? (byte)0 : (byte)255);
 
                         for (var wy = yLo; wy <= yHi; wy++)
                         {
