@@ -829,14 +829,17 @@ internal static class RoadGeometry
         if (!TryBoundsMulti(chains, out var minX, out var maxX, out var minZ, out var maxZ)) return planned;
         built = built.Where(b => TryBoundsMulti([b], out var x0, out var x1, out var z0, out var z1) &&
                                  x0 <= maxX && x1 >= minX && z0 <= maxZ && z1 >= minZ).ToList();
-        if (built.Count == 0 || RasterizeMulti(built, sampleSurfaceCellY, meet: chains).Columns is not { Count: > 0 } there) return planned;
+        // Only where the built roads run matters here. Their heights are read below, column by column: their ends can lie
+        // outside the ground that is loaded for this build.
+        if (built.Count == 0 || RasterizeMulti(built, (_, _) => 0f, meet: chains).Columns is not { Count: > 0 } there) return planned;
 
         var cols = new Dictionary<(int X, int Z), MultiRoadCell>(planned.Columns.Count);
         foreach (var (key, col) in planned.Columns)
         {
             var cell = col.Primary;
             if (col.Underpass is not null || !IsPlainRoad(chains[cell.ChainIndex].Profile) ||
-                !there.TryGetValue(key, out var other) || MathF.Abs(other.Primary.SurfaceY - cell.SurfaceY) > sameLevelCells ||
+                !there.TryGetValue(key, out var other) || sampleSurfaceCellY(key.X, key.Z) is not { } top ||
+                MathF.Abs(top - TopCells(built[other.Primary.ChainIndex].Profile, other.Primary) - cell.SurfaceY) > sameLevelCells ||
                 !Crosses(chains[cell.ChainIndex].Chain, built[other.Primary.ChainIndex].Chain, key.X, key.Z, CrossingSine))
             {
                 cols[key] = col;
@@ -1010,6 +1013,15 @@ internal static class RoadGeometry
 
     /// <summary>A road on the ground: not a bridge and not a canal.</summary>
     public static bool IsPlainRoad(RoadProfile p) => !p.IsBridge && !p.HasWater && !p.LevelElevation;
+
+    /// <summary>How far the highest part in a column stands above the road surface.</summary>
+    private static int TopCells(RoadProfile profile, RoadCell cell)
+    {
+        var top = int.MinValue;
+        foreach (var box in profile.Boxes)
+            if (!box.IsFluidOrAir && profile.Builds(box, cell)) top = Math.Max(top, box.MaxY);
+        return top == int.MinValue ? 0 : top - 1;
+    }
 
     private static bool Crosses(RoadChain a, RoadChain b, int x, int z, float sine)
     {

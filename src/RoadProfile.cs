@@ -951,8 +951,38 @@ internal sealed record RoadPreset(string Name, List<CrossSectionBox> Boxes, bool
             return fallbackMaterial;
         }
 
-        return spec.Build(Pick);
+        var boxes = spec.Build(Pick);
+
+        // With few materials unlocked, curb and sidewalk can end up the same. Then the sidewalk takes another stone.
+        var curb = boxes.Find(b => b.Kind == RoadBoxKind.Curb);
+        for (var i = 0; curb is not null && catalog is not null && i < boxes.Count; i++)
+        {
+            if (boxes[i].Kind != RoadBoxKind.Sidewalk || boxes[i].MaterialId != curb.MaterialId) continue;
+            foreach (var wanted in OtherWalks)
+            {
+                var other = Pick([wanted], false);
+                if (other == curb.MaterialId || !NameHas(other, wanted)) continue;
+                boxes[i] = boxes[i] with { MaterialId = other };
+                break;
+            }
+        }
+        return boxes;
+
+        bool NameHas(byte material, string wanted)
+        {
+            foreach (var m in catalog)
+                if (m.MaterialId == material)
+                    return Items.DisplayName(new ItemId(m.ItemId))?.Contains(wanted, StringComparison.OrdinalIgnoreCase) == true;
+            return false;
+        }
     }
+
+    private static readonly string[] OtherWalks =
+    [
+        "Weathered Stone Block", "Rough Stone Block", "Refined Stone Block", "Roughly Cut Stone Block", "Chalky Stone Block",
+        "Rough Flintstone Block", "Rough Sandstone Block", "Limestone Block", "Granite Block", "Fired Bricks", "Castle Wall", "Citywall",
+        "Stone Block", "Refined Wood Block", "Rough Wood Block",
+    ];
 
     public string Format()
     {
