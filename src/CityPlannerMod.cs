@@ -86,6 +86,7 @@ public sealed class CityPlannerMod : Mod
         if (_mode is not null)
         {
             _mode.Load(Context.DataDirectory);
+            Events.On<RenderFrameEvent>(_ => _mode.Follow());
             Events.On<RenderFrameEvent>(_mode.OnRenderFrame);
         }
 

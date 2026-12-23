@@ -6,6 +6,7 @@ Plan and build roads across your Enshrouded bases from a top-down topographic ma
 
 - **Planner Hammer:** Crafted at the Workbench (5 Wood Logs, 2 Metal Scraps). Holding it lets `Tab` (`LT` on controller) open the City Planner screen instead of normal build mode.
 - **Top-down topographic map:** Shaded relief with toggleable 2 m / 10 m contour lines, existing roads, buildings, water, Flame Altar boundary, and your live position/heading.
+- **3D view:** Switch the map to a live bird's-eye camera over your base (`M`, or `3D View` in Map Options). Plan, drag and build in it just like on the 2D map.
 - **Map navigation & grid:** Zoom (`100%` fit-to-base up to `1200%`), pan with `WASD` or right/middle-drag, and snap to `0.5 m`, `1 m`, `2 m`, `4 m`, or `8 m` grids (`0.5 m` = 1 voxel block).
 - **Interactive road planning:** Place connected road chains (and intersecting branches), click-and-hold any waypoint node to drag it live, adjust width (`1–8 m`), and choose **Graded Slope** (smooth ramps with embankments and 3 m headroom cuts) or **Hug Terrain**.
 - **Materials & crafting:** Supports both terrain road blocks and building blocks, with a search box and Survival recipe filtering (only learned recipes in Survival; all blocks in Creative). Automatically checks Bag → Base Magic Chests → other bases' Magic Chests (`OtherBases`), and can **Craft & Build** missing road blocks on the spot from raw ingredients.
@@ -22,9 +23,15 @@ Plan and build roads across your Enshrouded bases from a top-down topographic ma
   - `WASD` or Right/Middle-drag: pan map
   - Mouse wheel: zoom around cursor
   - `Z` / `Backspace`: undo last waypoint · `C`: clear plan · `U`: undo last road build · `G`: toggle grid · `R`: refresh map
+- **3D view (keyboard & mouse):**
+  - `M`: switch between 2D map and 3D view
+  - `WASD` or Right-drag: pan · Mouse wheel: zoom
+  - Middle-drag, `Alt` + Right-drag or arrow keys: turn and tilt
+  - `Q`: switch between angled and top-down · `N` button: face north
 - **Controller:**
   - `LT` (while holding Planner Hammer): open / close menu
   - Left stick / D-pad: move cursor · Right stick: pan · `LT` / `RT`: zoom
+  - In 3D view: Left stick / D-pad: pan · Right stick: turn and tilt · `A` places at the centre of the view
   - `A`: place waypoint · `B`: finish road / close · `X`: undo point / undo build · `Y`: toggle grid
   - `LB`: switch focus (Map / Sidebar) · `RB`: cycle grid size · `Start/Menu`: Build Road
 

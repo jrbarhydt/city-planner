@@ -96,6 +96,7 @@ internal sealed partial class PlannerMode(
     private int _panKeys;
     private volatile bool _deleteKeyPressed;
     private int _mapSeq;
+    private volatile bool _awaitingOpenScan; // until the scan asked for on opening answers, _map may be another base's
 
     // Diagnostics so we only log transitions.
     private bool? _gameInputLogged;
@@ -366,7 +367,11 @@ internal sealed partial class PlannerMode(
     public void OnMapSnapshot(MapSnapshot snapshot)
     {
         if (snapshot.Seq != (uint)Volatile.Read(ref _mapSeq))
+        {
+            // The server drops a request made while it still scans for an older one: ask again, or the 3D view would wait forever.
+            if (_awaitingOpenScan) RequestFreshMap();
             return;
+        }
 
         _scanning = false;
         if (!snapshot.Ok)
@@ -374,6 +379,8 @@ internal sealed partial class PlannerMode(
             _map = null;
             _basePixels = null;
             _scanStatus = snapshot.Message;
+            _awaitingOpenScan = false;
+            _cam3D.ClearTarget();
             log.Info($"map scan refused: {snapshot.Message}");
             return;
         }
@@ -392,8 +399,8 @@ internal sealed partial class PlannerMode(
         {
             _clearPlanOnNextFrame = true;
             ResetViewToMap(decoded);
-            _cam3D.ResetToMap(decoded);
         }
+        _awaitingOpenScan = false;
 
         var cfg = config.Value;
         if (!sameBase && !cfg.ElevationRangeAuto &&
@@ -532,6 +539,7 @@ internal sealed partial class PlannerMode(
         Interlocked.Exchange(ref _openedAt, Environment.TickCount64);
         Interlocked.Exchange(ref _wheelNotches, 0);
         Interlocked.Exchange(ref _panKeys, 0);
+        _awaitingOpenScan = true;
         RequestFreshMap();
         menu.Open();
     }
@@ -1654,10 +1662,11 @@ internal sealed partial class PlannerMode(
         return Items.DisplayName(new ItemId(itemId)) ?? $"0x{itemId:x8}";
     }
 
+    /// <summary>Draws the 3D overlays. Its own handler: Kiln turns a slow one off for good, and <see cref="Follow"/>
+    /// has to keep running.</summary>
     public void OnRenderFrame(RenderFrameEvent e)
     {
-        Follow();
-        if (_menu is { IsOpen: true } && _map is { } map)
+        if (_menu is { IsOpen: true } && !_awaitingOpenScan && _map is { } map)
         {
             var s = config.Value;
             if (Is3DViewActive(s))

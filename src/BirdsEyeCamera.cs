@@ -17,7 +17,8 @@ internal sealed class BirdsEyeCamera : IDisposable
         WorldPosition C1,
         WorldPosition C2,
         WorldPosition C3,
-        Color Color);
+        Color Color,
+        float Reach); // metres from C0 to the farthest corner
 
     private const double MinDistance = 10.0;
     private const double MaxDistance = 165.0;
@@ -26,6 +27,8 @@ internal sealed class BirdsEyeCamera : IDisposable
     private const double DefaultPitchRad = 60.0 * Math.PI / 180.0;
     private const double DefaultDistance = 42.0;
     private const long RenewIntervalMs = 45_000;
+    private const long RetryDelayMs = 1_500;
+    private const long ViewHoldMs = 250;
 
     private readonly Logger _log;
     private readonly object _gate = new();
@@ -47,7 +50,13 @@ internal sealed class BirdsEyeCamera : IDisposable
     private bool _poseDirty;
     private CameraPose? _desiredPose;
     private long _lastRenewMs;
+    private long _retryAfterMs;
+    private string? _lastFailure;
     private bool _disposed;
+
+    // The last good rendered view (render thread only).
+    private CameraVisualSnapshot? _lastView;
+    private long _lastViewMs;
 
     // Scratch buffer for 3D polylines on the render thread (avoids per-frame heap allocations).
     private readonly Vector2[] _polyScratch = new Vector2[128];
@@ -82,21 +91,28 @@ internal sealed class BirdsEyeCamera : IDisposable
         }
         _hasTarget = true;
         if (_wantActive)
-            PushPose(force: true);
+            PushPose();
+    }
+
+    /// <summary>Forgets the target (no map to look at) and lets the camera go.</summary>
+    public void ClearTarget()
+    {
+        _hasTarget = false;
+        Release();
     }
 
     /// <summary>Activates the 3D bird's-eye camera.</summary>
-    public void Activate(DecodedMap? map)
+    public void Activate(DecodedMap map)
     {
         if (_disposed || !Available) return;
         EnsureSubscribed();
-        if (map is not null && !_hasTarget)
+        if (!_hasTarget)
             ResetToMap(map);
 
-        var wasActive = _wantActive;
+        if (_wantActive) return;
         _wantActive = true;
         if (_hasTarget)
-            PushPose(force: !wasActive);
+            PushPose();
     }
 
     /// <summary>Releases the 3D camera smoothly back to the game's normal camera.</summary>
@@ -107,6 +123,8 @@ internal sealed class BirdsEyeCamera : IDisposable
             if (!_wantActive && _lease is null) return;
             _wantActive = false;
             _poseDirty = false;
+            _retryAfterMs = 0;
+            _lastFailure = null;
         }
         Client.Post(() => _ = PumpLeaseAsync());
     }
@@ -120,7 +138,7 @@ internal sealed class BirdsEyeCamera : IDisposable
         _targetX += cos * rightMetres + sin * forwardMetres;
         _targetZ += -sin * rightMetres + cos * forwardMetres;
         ClampTargetToMap(map);
-        PushPose(force: false);
+        PushPose();
     }
 
     /// <summary>Orbits camera yaw and pitch smoothly.</summary>
@@ -128,21 +146,21 @@ internal sealed class BirdsEyeCamera : IDisposable
     {
         _yaw = WrapAngle(_yaw + deltaYawRad);
         _pitch = Math.Clamp(_pitch + deltaPitchRad, MinPitchRad, MaxPitchRad);
-        PushPose(force: false);
+        PushPose();
     }
 
     /// <summary>Zooms closer or farther along the camera's orbit arm.</summary>
     public void ZoomByFactor(double factor)
     {
         _distance = Math.Clamp(_distance * factor, MinDistance, MaxDistance);
-        PushPose(force: false);
+        PushPose();
     }
 
     /// <summary>Snaps yaw back to North-up (0 deg).</summary>
     public void ResetNorth()
     {
         _yaw = 0.0;
-        PushPose(force: false);
+        PushPose();
     }
 
     /// <summary>Toggles between Cities: Skylines angled overview (~60 deg) and nearly straight top-down (~84 deg).</summary>
@@ -151,27 +169,27 @@ internal sealed class BirdsEyeCamera : IDisposable
         _pitch = _pitch > 74.0 * Math.PI / 180.0
             ? DefaultPitchRad
             : 84.0 * Math.PI / 180.0;
-        PushPose(force: false);
+        PushPose();
     }
 
     /// <summary>Called once per render frame while 3D view is active to keep the lease renewed and push any pending pose.</summary>
-    public void TickActive(DecodedMap? map)
+    public void TickActive(DecodedMap map)
     {
         if (!_wantActive || !Available) return;
-        if (map is not null && !_hasTarget)
+        if (!_hasTarget)
             ResetToMap(map);
 
         var now = Environment.TickCount64;
         var needRenew = false;
         lock (_gate)
         {
-            if (_lease is not null && now - _lastRenewMs >= RenewIntervalMs)
-                needRenew = true;
-            else if (_lease is null && !_opInFlight && _hasTarget)
+            if (now < _retryAfterMs || _opInFlight)
+                needRenew = false;
+            else if (_lease is null || _poseDirty || now - _lastRenewMs >= RenewIntervalMs)
                 needRenew = true;
         }
         if (needRenew && _hasTarget)
-            PushPose(force: true);
+            PushPose();
     }
 
     /// <summary>Reads the latest rendered frame's logical camera snapshot for exact 3D projection and ray picking.</summary>
@@ -180,8 +198,16 @@ internal sealed class BirdsEyeCamera : IDisposable
         if (!Available) return null;
         try
         {
+            var now = Environment.TickCount64;
             var res = Camera.GetVisual();
-            return res.Ok ? res.Snapshot : null;
+            if (res.Ok && res.Snapshot is { } fresh)
+            {
+                _lastView = fresh;
+                _lastViewMs = now;
+                return fresh;
+            }
+            // A snapshot can be busy for an instant: the last one keeps the overlays in place for that frame.
+            return now - _lastViewMs <= ViewHoldMs ? _lastView : null;
         }
         catch (KilnUnavailableException)
         {
@@ -300,7 +326,7 @@ internal sealed class BirdsEyeCamera : IDisposable
         var bMinZ = map.Snapshot.BaseMinCellZ;
         var bMaxZ = map.Snapshot.BaseMaxCellZ;
 
-        // Group cells by row Z, sort by X, and merge horizontal runs of matching color & elevation (up to 4 cells).
+        // Group cells by row Z, sort by X, and merge neighbours of matching color & elevation.
         var byRow = new Dictionary<int, List<(int X, RoadCell Cell, Color Color, double Y)>>();
         foreach (var ((cx, cz), cell) in overlay)
         {
@@ -332,58 +358,92 @@ internal sealed class BirdsEyeCamera : IDisposable
             row.Add((cx, cell, col, drawY));
         }
 
-        var quads = new List<BlueprintQuad3D>(Math.Min(overlay.Count, 4096));
-        const int maxRunCells = 4;
+        foreach (var row in byRow.Values)
+            row.Sort(static (p, q) => p.X.CompareTo(q.X));
 
-        foreach (var (cz, row) in byRow)
+        // Small tiles follow the ground best. A very large plan gets larger ones until it fits the render budget;
+        // no part of a plan is ever left out.
+        const int maxQuads = 3400;
+        ReadOnlySpan<(int MaxCells, double MaxStepMetres)> levels = [(4, 0.25), (8, 0.25), (16, 0.35), (32, 0.5), (64, 1.0)];
+        List<BlueprintQuad3D> quads = [];
+        foreach (var (maxCells, maxStep) in levels)
         {
-            row.Sort(static (a, b) => a.X.CompareTo(b.X));
+            quads = MergeQuads(byRow, maxCells, maxStep, gox, goz, cs);
+            if (quads.Count <= maxQuads) break;
+        }
+        return [.. quads];
+    }
+
+    // Merges cells of one colour and nearly one height into rectangles of at most maxCells x maxCells: runs along each
+    // row, then runs with the same ends in the rows after it.
+    private static List<BlueprintQuad3D> MergeQuads(
+        Dictionary<int, List<(int X, RoadCell Cell, Color Color, double Y)>> byRow,
+        int maxCells, double maxStep, double gox, double goz, double cs)
+    {
+        var quads = new List<BlueprintQuad3D>();
+        var open = new Dictionary<(int X0, int X1, uint Color), MergedTile>();
+        var stale = new List<(int X0, int X1, uint Color)>();
+
+        void Emit((int X0, int X1, uint Color) key, MergedTile t)
+        {
+            var x0 = gox + key.X0 * cs;
+            var x1 = gox + (key.X1 + 1) * cs;
+            var z0 = goz + t.Z0 * cs;
+            var z1 = goz + (t.Z1 + 1) * cs;
+            double dx = x1 - x0, dz = z1 - z0;
+            var dy = Math.Max(Math.Abs(t.RightY0 - t.LeftY0), Math.Max(Math.Abs(t.RightY1 - t.LeftY0), Math.Abs(t.LeftY1 - t.LeftY0)));
+            quads.Add(new BlueprintQuad3D(
+                new WorldPosition(x0, t.LeftY0, z0),
+                new WorldPosition(x1, t.RightY0, z0),
+                new WorldPosition(x1, t.RightY1, z1),
+                new WorldPosition(x0, t.LeftY1, z1),
+                t.Color,
+                (float)Math.Sqrt(dx * dx + dy * dy + dz * dz)));
+        }
+
+        foreach (var cz in byRow.Keys.Order())
+        {
+            var row = byRow[cz];
             var i = 0;
             while (i < row.Count)
             {
                 var start = row[i];
-                var endIdx = i;
-                while (endIdx + 1 < row.Count && (endIdx - i + 1) < maxRunCells)
+                var end = i;
+                while (end + 1 < row.Count && end - i + 1 < maxCells &&
+                       row[end + 1].X == row[end].X + 1 &&
+                       row[end + 1].Color.Rgba == start.Color.Rgba &&
+                       Math.Abs(row[end + 1].Y - start.Y) <= maxStep)
+                    end++;
+
+                var key = (start.X, row[end].X, start.Color.Rgba);
+                double yL = start.Y, yR = row[end].Y;
+                if (open.TryGetValue(key, out var t) && t.Z1 == cz - 1 && cz - t.Z0 < maxCells &&
+                    Math.Abs(yL - t.LeftY0) <= maxStep && Math.Abs(yR - t.RightY0) <= maxStep)
                 {
-                    var next = row[endIdx + 1];
-                    if (next.X != row[endIdx].X + 1 ||
-                        next.Color.Rgba != start.Color.Rgba ||
-                        Math.Abs(next.Y - start.Y) > 0.25)
-                        break;
-                    endIdx++;
+                    open[key] = t with { Z1 = cz, LeftY1 = yL, RightY1 = yR };
                 }
+                else
+                {
+                    if (t is not null) Emit(key, t);
+                    open[key] = new MergedTile(cz, cz, yL, yR, yL, yR, start.Color);
+                }
+                i = end + 1;
+            }
 
-                var x0 = gox + start.X * cs;
-                var x1 = gox + (row[endIdx].X + 1) * cs;
-                var z0 = goz + cz * cs;
-                var z1 = goz + (cz + 1) * cs;
-                var yL = start.Y;
-                var yR = row[endIdx].Y;
-
-                quads.Add(new BlueprintQuad3D(
-                    new WorldPosition(x0, yL, z0),
-                    new WorldPosition(x1, yR, z0),
-                    new WorldPosition(x1, yR, z1),
-                    new WorldPosition(x0, yL, z1),
-                    start.Color));
-
-                i = endIdx + 1;
+            stale.Clear();
+            foreach (var (key, t) in open)
+                if (t.Z1 != cz) stale.Add(key);
+            foreach (var key in stale)
+            {
+                Emit(key, open[key]);
+                open.Remove(key);
             }
         }
-
-        // Cap extreme city-wide plans so per-frame projection stays smooth under the render handler budget.
-        const int maxQuads = 3400;
-        if (quads.Count > maxQuads)
-        {
-            var decimated = new BlueprintQuad3D[maxQuads];
-            var step = quads.Count / (double)maxQuads;
-            for (var k = 0; k < maxQuads; k++)
-                decimated[k] = quads[(int)(k * step)];
-            return decimated;
-        }
-
-        return [.. quads];
+        foreach (var (key, t) in open) Emit(key, t);
+        return quads;
     }
+
+    private sealed record MergedTile(int Z0, int Z1, double LeftY0, double RightY0, double LeftY1, double RightY1, Color Color);
 
     /// <summary>
     /// Draws all world-locked 3D overlays (Info Views, Hazards, Flame Altar boundary, 3D snap grid, cursor guide rays,
@@ -671,9 +731,20 @@ internal sealed class BirdsEyeCamera : IDisposable
         BlueprintQuad3D[] quads)
     {
         Span<Vector2> pts = stackalloc Vector2[4];
+        var focalPx = size.Y / (2f * MathF.Tan(view.FieldOfViewDegrees * MathF.PI / 360f));
         for (var i = 0; i < quads.Length; i++)
         {
             var q = quads[i];
+            // One corner tells when the whole quad is off screen: at twice its reach or more, no other corner can be
+            // farther away than this margin.
+            var first = view.Project(q.C0, origin, size);
+            if (first.Pixel is { } p && first.DepthMetres >= 2f * q.Reach)
+            {
+                var perMetre = 2f * q.Reach / first.DepthMetres;
+                var marginX = perMetre * (focalPx + MathF.Abs(p.X - size.X * 0.5f));
+                var marginY = perMetre * (focalPx + MathF.Abs(p.Y - size.Y * 0.5f));
+                if (p.X < -marginX || p.X > size.X + marginX || p.Y < -marginY || p.Y > size.Y + marginY) continue;
+            }
             DrawProjectedQuad(draw, view, origin, size, q.C0, q.C1, q.C2, q.C3, q.Color, pts);
         }
     }
@@ -833,7 +904,7 @@ internal sealed class BirdsEyeCamera : IDisposable
         return CameraPose.LookAt(eye, target, Vector3.UnitY);
     }
 
-    private void PushPose(bool force)
+    private void PushPose()
     {
         if (_disposed || !_wantActive || !_hasTarget) return;
         var pose = BuildCurrentPose();
@@ -842,8 +913,7 @@ internal sealed class BirdsEyeCamera : IDisposable
         {
             _desiredPose = pose;
             _poseDirty = true;
-            if (!_opInFlight || force)
-                shouldPost = !_opInFlight;
+            shouldPost = !_opInFlight && Environment.TickCount64 >= _retryAfterMs;
         }
         if (shouldPost)
             Client.Post(() => _ = PumpLeaseAsync());
@@ -895,7 +965,7 @@ internal sealed class BirdsEyeCamera : IDisposable
                 }
                 else
                 {
-                    if (pose is null || (!_poseDirty && lease is not null))
+                    if (pose is null || (!_poseDirty && lease is not null) || Environment.TickCount64 < _retryAfterMs)
                         return;
                     _poseDirty = false;
                     _opInFlight = true;
@@ -933,13 +1003,14 @@ internal sealed class BirdsEyeCamera : IDisposable
                             {
                                 _lease = res.Lease;
                                 _lastRenewMs = Environment.TickCount64;
+                                _lastFailure = null;
                                 _log.Info($"3D bird's-eye camera active (lease {res.Lease.Value})");
                             }
                             else
                             {
                                 if (res.MayHaveApplied && res.Lease.Value != 0)
                                     _lease = res.Lease;
-                                _log.Warn($"3D camera SetLocal refused ({res.ReasonCode}: {res.Reason})");
+                                NoteFailure($"SetLocal refused ({res.ReasonCode}: {res.Reason})");
                             }
                             _opInFlight = false;
                         }
@@ -957,11 +1028,14 @@ internal sealed class BirdsEyeCamera : IDisposable
                             if (res.Ok)
                             {
                                 _lastRenewMs = Environment.TickCount64;
+                                _lastFailure = null;
                             }
                             else
                             {
-                                _lease = null;
-                                _log.Info($"3D camera Update refused ({res.ReasonCode}: {res.Reason}); will reacquire");
+                                // A refused update leaves the lease running: keep it, or nothing could end it any more.
+                                if (res.ReasonCode == CameraReason.UnknownLease)
+                                    _lease = null;
+                                NoteFailure($"Update refused ({res.ReasonCode}: {res.Reason})");
                             }
                             _opInFlight = false;
                         }
@@ -975,15 +1049,25 @@ internal sealed class BirdsEyeCamera : IDisposable
             }
             catch (Exception e)
             {
-                _log.Warn($"3D camera error ({e.GetType().Name}: {e.Message})");
+                // Keep the lease: Changed clears it when it ends, and Release still has to end it.
                 lock (_gate)
                 {
-                    _lease = null;
+                    NoteFailure($"{e.GetType().Name}: {e.Message}");
                     _opInFlight = false;
+                    if (_wantActive || _disposed) return;
                 }
-                return;
             }
         }
+    }
+
+    // Under _gate: hold off the next try, and log each reason once until the camera works again.
+    private void NoteFailure(string what)
+    {
+        _poseDirty = true;
+        _retryAfterMs = Environment.TickCount64 + RetryDelayMs;
+        if (_disposed || _lastFailure == what) return;
+        _lastFailure = what;
+        _log.Warn($"3D camera: {what}; trying again every {RetryDelayMs / 1000.0:0.#} s");
     }
 
     private async Task SafeEndAsync(CameraLease lease)

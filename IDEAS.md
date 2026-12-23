@@ -9,6 +9,7 @@
 - Right-side Map Options / Layers panel (Cities: Skylines / SimCity style) with Topographic / Slope / Elevation / Resources info views, Hazards, Landmarks, Crops, Obstacles, Trees, Grid, Contours, and Network layers.
 - Bridges tool with Bridge Details cutaway + 2D side-profile preview, walkable arch slopes, grounded spaced piers, and Auto-Bridge 3-way road splitting (`Road -> Bridge -> Road`) over canals, water, and optional ravines.
 - Multi-style unified blueprints, cross-style intersections, and persistent Network editing (click built or planned edges to adjust width live, drag nodes, restyle & rebuild, or remove/Delete with terrain restoration and water clearing).
+- Live 3D bird's-eye view (`Kiln.Camera`) with planning, Info Views and the snap grid drawn over the real base.
 
 ## Open Ideas
 - **Connecting canals at different elevations (sluice / weir / lock / waterfall):** Test how Enshrouded's simulated water behaves when joining two canals at different heights, and explore building a clean transition piece — such as a stepped weir, sluice gate, canal lock, or cascading waterfall drop — without draining the upper canal dry.
@@ -32,5 +33,4 @@
 - **Dry retaining walls (terraced hillside quays):** Single-sided stone retaining walls along hillside edges (separate from water canals) to support tiered hillside terraces cleanly.
 - **Unified popup/toast style across all mods:** Settle on one cohesive visual style for notifications and popups and apply it consistently across every mod.
 - **Optional outside-base building:** Build roads/canals/plots outside Flame Altar zones via Kiln save regions.
-- **Optional live 3D bird's-eye camera mode (`Kiln.Camera`):** Toggle between the top-down topographic map and a real overhead 3D camera.
 

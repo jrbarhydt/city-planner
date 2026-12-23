@@ -550,7 +550,8 @@ internal static class RoadGeometry
         IReadOnlyList<PlannedChain> planned,
         Func<int, int, float?> sampleSurfaceCellY,
         float? lockedCanalSurfaceY = null,
-        Func<RoadPoint, bool>? isOpenCanalEnd = null)
+        Func<RoadPoint, bool>? isOpenCanalEnd = null,
+        Func<int, int, float?>? sampleGroundCellY = null)
     {
         var working = new Dictionary<(int X, int Z), MultiRasterEntry>();
 
@@ -738,7 +739,7 @@ internal static class RoadGeometry
                             profile, maxRadiusSq, pad, effectiveHug, isFloating,
                             clipStart && s == 0, clipEnd && s == steps - 1,
                             startPlane, endPlane,
-                            spanT0, spanT1, totalChainArc, sampleSurfaceCellY);
+                            spanT0, spanT1, totalChainArc, sampleGroundCellY ?? sampleSurfaceCellY);
                     }
                 }
                 else
@@ -761,7 +762,7 @@ internal static class RoadGeometry
                     RasterizeCapsuleMulti(working, chainIdx, a.CellX, a.CellZ, yA.Value, b.CellX, b.CellZ, yB.Value,
                         profile, maxRadiusSq, pad, effectiveHug, isFloating, clipStart, clipEnd,
                         null, null,
-                        spanT0, spanT1, totalChainArc, sampleSurfaceCellY);
+                        spanT0, spanT1, totalChainArc, sampleGroundCellY ?? sampleSurfaceCellY);
                 }
             }
         }
@@ -783,7 +784,7 @@ internal static class RoadGeometry
         (float Ox, float Oz, float Dx, float Dz)? startPlane,
         (float Ox, float Oz, float Dx, float Dz)? endPlane,
         float spanT0, float spanT1, float totalSpanCells,
-        Func<int, int, float?> sampleSurfaceCellY)
+        Func<int, int, float?> sampleHugCellY)
     {
         var abx = bx - ax;
         var abz = bz - az;
@@ -830,7 +831,7 @@ internal static class RoadGeometry
                 if (!profile.TryClassifyPreview(signedLat, out var zone))
                     continue;
 
-                var targetY = hugTerrain ? (sampleSurfaceCellY(cx, cz) ?? (yA + (yB - yA) * t)) : (yA + (yB - yA) * t);
+                var targetY = hugTerrain ? (sampleHugCellY(cx, cz) ?? (yA + (yB - yA) * t)) : (yA + (yB - yA) * t);
                 var isPier = false;
                 var isAbutment = false;
                 var vaultDrop = 0;

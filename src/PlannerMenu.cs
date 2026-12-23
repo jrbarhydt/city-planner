@@ -303,10 +303,10 @@ internal sealed partial class PlannerMode
         var u = Math.Min(h, w / 1.78f);
 
         var view3D = Is3DViewActive(s);
-        if (view3D)
+        if (view3D && !_awaitingOpenScan && _map is { } map3D)
         {
-            _cam3D.Activate(_map);
-            _cam3D.TickActive(_map);
+            _cam3D.Activate(map3D);
+            _cam3D.TickActive(map3D);
         }
         else
         {
@@ -1440,7 +1440,7 @@ internal sealed partial class PlannerMode
             ui.DrawRect(UiLayer.Window, x, y, mapRight, mapBottom, gamepad && _mapFocus ? Gold : new Color(GoldSoft.R, GoldSoft.G, GoldSoft.B, 110), 0.006f * u, 1.2f);
         }
 
-        var map = _map;
+        var map = view3D && _awaitingOpenScan ? null : _map;
         var img = _mapImage;
         if (map is null || (!view3D && img is null) || map.Width <= 0 || map.Depth <= 0)
         {
@@ -1466,6 +1466,13 @@ internal sealed partial class PlannerMode
             _active3DView = _cam3D.TryGetRenderedView();
             _viewOrigin3D = Vector2.Zero;
             _viewSize3D = new Vector2(ui.Width, ui.Height);
+            if (_active3DView is null)
+            {
+                // No rendered view to project with (the game isn't drawing): nothing can be placed or picked this frame.
+                _cursor3D = null;
+                DrawTelemetryBar(ui, s, x, mapBottom + 0.008f * u, w, telemetryH, u, map, null);
+                return;
+            }
 
             UpdateHoveredNode(ui, map, drawX, drawY, drawW, drawH, u0, v0, u1, v1, gamepad, u);
             clickAction = Handle3DCameraInput(ui, s, map, drawX, drawY, drawW, drawH, gamepad, u);
@@ -3411,6 +3418,12 @@ internal sealed partial class PlannerMode
                     _cam3D.PanGround(map, pad.LeftStick.X * panSpeed * dt, pad.LeftStick.Y * panSpeed * dt);
                 if (pad.RightStick.LengthSquared() > 0.01f)
                     _cam3D.Orbit(pad.RightStick.X * 1.8 * dt, -pad.RightStick.Y * 1.2 * dt);
+
+                var step = s.GridEnabled ? s.GridSizeMetres : 0.5;
+                if (ui.KeyPressed(UiKey.GamepadDpadLeft, repeat: true, claim: true)) _cam3D.PanGround(map, -step, 0);
+                if (ui.KeyPressed(UiKey.GamepadDpadRight, repeat: true, claim: true)) _cam3D.PanGround(map, step, 0);
+                if (ui.KeyPressed(UiKey.GamepadDpadUp, repeat: true, claim: true)) _cam3D.PanGround(map, 0, step);
+                if (ui.KeyPressed(UiKey.GamepadDpadDown, repeat: true, claim: true)) _cam3D.PanGround(map, 0, -step);
             }
         }
 

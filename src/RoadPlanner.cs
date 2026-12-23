@@ -1993,8 +1993,31 @@ internal sealed class RoadPlanner(
             return float.IsNaN(h) ? null : h;
         }
 
+        // Hug Terrain follows the ground, not an eave, arch or bridge overhead. A planner road lying on the ground counts
+        // as ground, so crossing one doesn't cut a trench through it.
+        float? SampleGround(int cx, int cz)
+        {
+            const int maxRoadCells = 4;
+            var lx = cx - minX;
+            var lz = cz - minZ;
+            if (lx < 0 || lz < 0 || lx >= spanX || lz >= spanZ) return null;
+            var col = lz * sizeY * spanX + lx;
+            for (var ly = sizeY - 1; ly >= 0; ly--)
+            {
+                var v = voxels[col + ly * spanX];
+                if (!IsSolid(v) || v.IsBuilding) continue;
+                var top = ly;
+                while (top + 1 < sizeY && top - ly <= maxRoadCells &&
+                       voxels[col + (top + 1) * spanX].IsBuilding && registry.IsPlannerOwned(cx, minY + top + 1, cz))
+                    top++;
+                if (top > ly && top - ly <= maxRoadCells) return minY + top + 1f;
+                return minY + ly + Math.Clamp(v.Fill / 255f, 0.25f, 1.0f);
+            }
+            return SampleSurface(cx, cz);
+        }
+
         var roadFp = hasChainBounds
-            ? RoadGeometry.RasterizeMulti(chains, SampleSurface, lockedCanalSurfaceY, openCanalEnds.Count > 0 ? openCanalEnds.Contains : null)
+            ? RoadGeometry.RasterizeMulti(chains, SampleSurface, lockedCanalSurfaceY, openCanalEnds.Count > 0 ? openCanalEnds.Contains : null, SampleGround)
             : default;
         var plotFp = hasPlotBounds ? PlotGeometry.RasterizeMulti(plots, SampleSurface) : default;
 
@@ -2307,6 +2330,8 @@ internal sealed class RoadPlanner(
                             for (var wy = minSolidDeckY - 1; wy >= vLo; wy--)
                             {
                                 if (wy > maxY) continue;
+                                // Stop at a player's roof, or the arch would fill the room under it.
+                                if (wy >= minY && voxels[colOffset + (wy - minY) * spanX].IsBuilding && !registry.IsPlannerOwned(cx, wy, cz)) break;
                                 if (colWrites.TryGetValue(wy, out var ex) && ex.Voxel.Material != 0) continue;
                                 colWrites[wy] = (pierVox, ownerSlot);
                                 if (wy < checkLo) checkLo = wy;
@@ -2506,26 +2531,23 @@ internal sealed class RoadPlanner(
 
             // Preserve hand-built player buildings, while allowing new roads/canals/bridges to cut cleanly through
             // previously City Planner-built sidewalks, curbs, and quay walls (recorded in WorldData).
-            // Bridges skip individual non-planner building voxels cleanly (line below) instead of dropping the whole
-            // column, so skybridges and roof-to-ground ramps connect seamlessly onto rooftops and over parapets.
-            if (!isBridgePrimary)
+            // Bridges skip only the building voxels themselves instead of dropping the whole column, so skybridges and
+            // roof-to-ground ramps connect onto rooftops and over parapets; the overlap still counts for the warning.
+            var hasBuildingConflict = false;
+            var bLo = Math.Max(minY, checkLo);
+            var bHi = Math.Min(maxY, checkHi);
+            for (var wy = bLo; wy <= bHi; wy++)
             {
-                var hasBuildingConflict = false;
-                var bLo = Math.Max(minY, checkLo);
-                var bHi = Math.Min(maxY, checkHi);
-                for (var wy = bLo; wy <= bHi; wy++)
+                if (voxels[colOffset + (wy - minY) * spanX].IsBuilding && !registry.IsPlannerOwned(cx, wy, cz))
                 {
-                    if (voxels[colOffset + (wy - minY) * spanX].IsBuilding && !registry.IsPlannerOwned(cx, wy, cz))
-                    {
-                        hasBuildingConflict = true;
-                        break;
-                    }
+                    hasBuildingConflict = true;
+                    break;
                 }
-                if (hasBuildingConflict)
-                {
-                    buildingConflicts++;
-                    continue;
-                }
+            }
+            if (hasBuildingConflict)
+            {
+                buildingConflicts++;
+                if (!isBridgePrimary) continue;
             }
 
             var wroteLo = int.MaxValue;
