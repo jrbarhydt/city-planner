@@ -35,6 +35,7 @@ internal sealed partial class PlannerMode
     private int _dragChainIdx = -1;
     private int _dragIndex = -1;
     private DragKind _hoverKind;
+    private RoadPoint? _connectNode; // while drawing a line: the existing node under the pointer, which a click joins
     private int _hoverChainIdx = -1;
     private int _hoverIndex = -1;
 
@@ -1631,6 +1632,18 @@ internal sealed partial class PlannerMode
             cursorCell = (localX, localZ, map.Snapshot.OriginCellX + localX, map.Snapshot.OriginCellZ + localZ);
         }
 
+        // Joining an existing node wins over the grid and the Shift lock.
+        if (_connectNode is { } join)
+        {
+            var joinX = join.CellX - map.Snapshot.OriginCellX;
+            var joinZ = join.CellZ - map.Snapshot.OriginCellZ;
+            if (joinX >= 0 && joinZ >= 0 && joinX < map.Width && joinZ < map.Depth)
+            {
+                cursorCell = (joinX, joinZ, join.CellX, join.CellZ);
+                cardinalAxis = null;
+            }
+        }
+
         _cursor3D = view3D && cursorCell is { } gcur ? new CellCoord(gcur.WorldX, gcur.WorldZ) : null;
         _cursor3DCardinal = cardinalAxis is not null;
 
@@ -1685,7 +1698,7 @@ internal sealed partial class PlannerMode
             if (_tool == PlannerTool.Plots)
                 AddPlotPoint(new RoadPoint(cc.WorldX, cc.WorldZ));
             else
-                AddWaypoint(new RoadPoint(cc.WorldX, cc.WorldZ));
+                AddWaypoint(new RoadPoint(cc.WorldX, cc.WorldZ), joinsNode: _connectNode is not null);
         }
         else if (clickAction == MapClickAction.FinishChain)
         {
@@ -2480,6 +2493,11 @@ internal sealed partial class PlannerMode
                     if (WorldCellToScreen(map, bend.CellX, bend.CellZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1, out var bx, out var by))
                         DrawBendHandlePin(ui, bx, by, Math.Max(3.5f, 0.0046f * u), highlighted: true);
                 }
+                else if (_connectNode is not null)
+                {
+                    if (tail != target)
+                        DrawLiveAimWithAutoBridge(ui, s, activeProf, map, tail, null, target, drawX, drawY, drawW, drawH, u0, v0, u1, v1, u);
+                }
                 else if (tail != target)
                 {
                     DrawGuideLine(ui, map, tail, target, drawX, drawY, drawW, drawH, u0, v0, u1, v1, AccentBlue);
@@ -2558,10 +2576,11 @@ internal sealed partial class PlannerMode
 
                 var isDragged = _dragKind == DragKind.Anchor && ci == _dragChainIdx && i == _dragIndex;
                 var isHovered = _hoverKind == DragKind.Anchor && ci == _hoverChainIdx && i == _hoverIndex;
+                var isJoin = _connectNode == wp;
                 var isActiveTail = ReferenceEquals(pc, _activeChain) && i == chain.Points.Count - 1;
-                var r = isDragged ? pinR * 1.45f : isHovered ? pinR * 1.3f : isSel ? pinR * 1.12f : pinR;
-                var fill = isDragged || isHovered ? Gold : isActiveTail ? AccentBlue : White;
-                var rim = isDragged || isHovered || isActiveTail ? White : isSel ? Gold : pc.Profile.HasWater ? AccentBlue : GoldSoft;
+                var r = isDragged ? pinR * 1.45f : isHovered || isJoin ? pinR * 1.3f : isSel ? pinR * 1.12f : pinR;
+                var fill = isDragged || isHovered || isJoin ? Gold : isActiveTail ? AccentBlue : White;
+                var rim = isDragged || isHovered || isJoin || isActiveTail ? White : isSel ? Gold : pc.Profile.HasWater ? AccentBlue : GoldSoft;
 
                 ui.DrawRect(UiLayer.Window, wx - r - 1.5f, wy - r - 1.5f, wx + r + 1.5f, wy + r + 1.5f, new Color(0, 0, 0, 210), 2f, 0);
                 ui.DrawRect(UiLayer.Window, wx - r, wy - r, wx + r, wy + r, fill, 2f, 0);
@@ -2922,6 +2941,7 @@ internal sealed partial class PlannerMode
     private void UpdateHoveredNode(UiDraw ui, DecodedMap map, float drawX, float drawY, float drawW, float drawH,
         float u0, float v0, float u1, float v1, bool gamepad, float u)
     {
+        _connectNode = null;
         if (IsDraggingHandle) return;
         _hoverKind = DragKind.None;
         _hoverChainIdx = -1;
@@ -2929,7 +2949,7 @@ internal sealed partial class PlannerMode
         _hoverPlanEdgeKind = SelectedPlanKind.None;
         _hoverPlanEdgeIdx = -1;
         _hoverNetworkEntryId = 0;
-        if (gamepad || _building || _panning || _pendingBend.HasValue) return;
+        if (gamepad || _building || _panning) return;
         if (ui.Pointer is not { } ptr) return;
         if (ptr.X < drawX || ptr.X > drawX + drawW || ptr.Y < drawY || ptr.Y > drawY + drawH) return;
         if (_active3DView is not null && IsOver3DCameraHud(ptr, drawX + drawW, drawY, u)) return;
@@ -2939,6 +2959,44 @@ internal sealed partial class PlannerMode
 
         // While actively sketching a plot polygon/rectangle, avoid stealing clicks onto existing handles.
         if (_activePlotPoints.Count > 0) return;
+
+        // While drawing a line, a click on a node joins the line to it. Only the line's own last node can still be dragged.
+        if (_activeChain is { } drawing && _tool != PlannerTool.Plots)
+        {
+            var tail = drawing.Chain.Points[^1];
+            void TryNode(RoadPoint wp)
+            {
+                if (!WorldCellToScreen(map, wp.CellX, wp.CellZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1, out var sx, out var sy)) return;
+                var dSq = (ptr.X - sx) * (ptr.X - sx) + (ptr.Y - sy) * (ptr.Y - sy);
+                if (dSq >= bestDistSq) return;
+                bestDistSq = dSq;
+                _connectNode = wp;
+            }
+
+            TryNode(tail);
+            foreach (var pc in _chains)
+                foreach (var wp in pc.Chain.Points)
+                    TryNode(wp);
+            if (config.Value.ShowNetwork)
+                foreach (var item in _networkItems)
+                    if (item.Chain is { } built && !IsEntryBeingEdited(item.EntryId))
+                        foreach (var wp in built.Chain.Points)
+                            TryNode(wp);
+
+            if (_connectNode == tail)
+            {
+                _connectNode = null;
+                if (_pendingBend is null)
+                {
+                    _hoverKind = DragKind.Anchor;
+                    _hoverChainIdx = _chains.IndexOf(drawing);
+                    _hoverIndex = drawing.Chain.Points.Count - 1;
+                    if (_hoverChainIdx < 0) _hoverKind = DragKind.None;
+                }
+            }
+            return;
+        }
+        if (_pendingBend.HasValue) return;
 
         // Hit-test both plots and road/canal chains regardless of active tool so any planned item can be dragged or selected.
         if (_activeChain is null)

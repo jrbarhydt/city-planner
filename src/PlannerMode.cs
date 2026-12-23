@@ -1209,7 +1209,7 @@ internal sealed partial class PlannerMode(
         _actionFeedbackUntilMs = Environment.TickCount64 + 6500;
     }
 
-    private void AddWaypoint(RoadPoint pt)
+    private void AddWaypoint(RoadPoint pt, bool joinsNode = false)
     {
         if (_building) return;
         var s = config.Value;
@@ -1234,12 +1234,13 @@ internal sealed partial class PlannerMode(
         RoadPoint? segControl = null;
         if (s.CurvedRoads)
         {
-            if (_pendingBend is null)
+            // Clicking a node before placing a bend joins it with a straight piece.
+            if (_pendingBend is null && !joinsNode)
             {
                 _pendingBend = pt;
                 return;
             }
-            segControl = _pendingBend.Value;
+            segControl = _pendingBend;
             _pendingBend = null;
         }
         else
