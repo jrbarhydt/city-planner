@@ -21,12 +21,12 @@ Plan and build roads across your Enshrouded bases from a top-down topographic ma
   - Left-click map: place waypoint
   - Left-click a waypoint while drawing a line: connect the line to it
   - Left-click a planned or built road, canal, bridge or plot: edit it · `Del`: delete it
-  - Left-click & hold on a waypoint: drag node
-  - Right-click map: finish current road chain
+  - Left-click & hold on a waypoint: drag node (with the Plots tool, hold inside a plot to move all of it)
+  - Right-click map: finish current road chain; what you drew stays selected, and another right-click lets go of it
   - `Space`: build the plan
   - `WASD` or Right/Middle-drag: pan map
   - Mouse wheel: zoom around cursor
-  - `Z` / `Backspace`: undo last waypoint · `C`: clear plan · `U`: undo last road build · `G`: toggle grid · `R`: refresh map
+  - `Z` / `Backspace`: undo last waypoint · `C`: clear plan (`Z` brings it back) · `U`: undo last road build · `G`: toggle grid · `R`: refresh map
   - `H`: hide or show the side panels · `O`: Map Options · `E`: Details · `V`: straight or curved lines
 - **3D view (keyboard & mouse):**
   - `M`: switch between 2D map and 3D view

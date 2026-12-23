@@ -87,10 +87,12 @@ internal sealed partial class PlannerMode
         {
             _cam3D.Activate(map3D);
             _cam3D.TickActive(map3D);
+            HideGameHud(true);
         }
         else
         {
             _cam3D.Release();
+            HideGameHud(false);
             _active3DView = null;
             _cursor3D = null;
         }
@@ -199,7 +201,7 @@ internal sealed partial class PlannerMode
         if (padY || ui.KeyPressed(UiKey.G, claim: true)) Flip(s.GridEnabled, v => s.GridEnabled = v);
         if (padX)
         {
-            if (TotalWaypointCount() > 0) UndoLastPoint();
+            if (TotalWaypointCount() > 0 || CanUndoClear) UndoLastPoint();
             else if (_undoCount > 0) TriggerUndoBuild();
             else RequestFreshMap();
         }
@@ -221,6 +223,29 @@ internal sealed partial class PlannerMode
         return true;
     }
 
+    private static readonly GameHudPart[] HudOver3D =
+        [GameHudPart.Vitals, GameHudPart.Hotbar, GameHudPart.Compass, GameHudPart.Quests, GameHudPart.Oxygen, GameHudPart.Boss, GameHudPart.Crosshair];
+    private readonly List<IDisposable> _hiddenHud = [];
+    private bool _hudHidden;
+
+    /// <summary>The game's health bars, hotbar and compass would lie over the 3D view. Chat and notices stay.</summary>
+    private void HideGameHud(bool hide)
+    {
+        if (hide == _hudHidden) return;
+        _hudHidden = hide;
+        foreach (var part in _hiddenHud) part.Dispose();
+        _hiddenHud.Clear();
+        if (!hide || !Ui.GameHud.PartsAvailable) return;
+        try
+        {
+            foreach (var part in HudOver3D) _hiddenHud.Add(Ui.GameHud.Hide(part));
+        }
+        catch (KilnUnavailableException e)
+        {
+            log.Warn($"the game's HUD stays over the 3D view: {e.Message}");
+        }
+    }
+
     /// <summary>One step back. False when there is nothing left to go back from but the menu.</summary>
     private bool GoBack(PlannerClientConfig s)
     {
@@ -239,8 +264,8 @@ internal sealed partial class PlannerMode
             _stylesOpen = StylesOpen.None;
             return true;
         }
-        if (_activeChain is not null) return FinishActiveChain();
-        if (_activePlotPoints.Count > 0 && FinishActivePlot()) return true;
+        if (_activeChain is not null) return FinishActiveChain(edit: true);
+        if (_activePlotPoints.Count > 0 && FinishActivePlot(edit: true)) return true;
         if (!IsEditing) return false;
         EndEditing(s);
         return true;
@@ -460,7 +485,11 @@ internal sealed partial class PlannerMode
 
                 var help = built
                     ? "Drag its points on the map to move it. The world changes when you press Rebuild."
-                    : "Drag its points on the map to reshape it. A new style or width shows straight away.";
+                    : IsJustDrawn
+                        ? $"What you change here also goes for the next {ToolNoun(_tool).ToLowerInvariant()}. Click the map to start it."
+                        : _tool == PlannerTool.Plots
+                            ? "Drag it on the map to move it, or its corners to reshape it. A new style shows straight away."
+                            : "Drag its points on the map to reshape it. A new style or width shows straight away.";
                 var hh = g.WrappedHeight(help, LeftW, 17);
                 if (last - 14 - hh > y) g.Wrapped(help, LeftX, last - 14 - hh, LeftW, 17, GameLook.Sub);
             }
@@ -503,7 +532,7 @@ internal sealed partial class PlannerMode
             g.Rect(LeftX, y, LeftW, 39, GameLook.Gold);
             g.Icon(Icon.Edit, LeftX + 24, y + 19, 21, GameLook.FocusInk);
             g.Text($"Editing {ItemName(item)}", LeftX + 43, y + 19, 19, GameLook.FocusInk, bold: true);
-            g.Text(ReplacingId(item) != 0 ? "Built" : "Planned", LeftX + LeftW - 13, y + 19, 16, GameLook.FocusInk, align: 1);
+            g.Text(ReplacingId(item) != 0 ? "Built" : IsJustDrawn ? "Just drawn" : "Planned", LeftX + LeftW - 13, y + 19, 16, GameLook.FocusInk, align: 1);
         }
         else
         {
@@ -796,12 +825,12 @@ internal sealed partial class PlannerMode
 
         var full = g.Measure("Contours", 17) + 45;
         var wide = x + full + 10 <= right;
-        if (g.Toggle("B.contours", x, y, wide ? full : h, h, Icon.Contours, wide ? "Contours" : "", s.ShowContours))
+        if (g.Toggle("B.contours", x, y, wide ? full : h, h, Icon.Contours, wide ? "Contours" : "", s.ShowContours, enabled: !view3D))
         {
             Flip(s.ShowContours, v => s.ShowContours = v);
             RequestBaseMapRerender();
         }
-        g.Tooltip("Lines of equal height");
+        g.Tooltip(view3D ? "Only on the 2D map" : "Lines of equal height");
         return menuX;
     }
 
@@ -909,9 +938,9 @@ internal sealed partial class PlannerMode
         // The foot: undo and clear, then the build button.
         var points = TotalWaypointCount();
         var row = _bottom - 125;
-        if (g.Button("R.undo", x, row, 134, 39, "Undo Point", key: "Z", pad: UiPadButton.FaceLeft, enabled: !_building && points > 0, size: 15.5f))
+        if (g.Button("R.undo", x, row, 134, 39, CanUndoClear ? "Undo Clear" : "Undo Point", key: "Z", pad: UiPadButton.FaceLeft, enabled: !_building && (points > 0 || CanUndoClear), size: 15.5f))
             UndoLastPoint();
-        g.Tooltip("Takes back the last point you placed");
+        g.Tooltip(CanUndoClear ? "Brings back the plan you cleared" : "Takes back the last point you placed");
         var undos = _undoCount;
         if (g.Button("R.unbuild", x + 140, row, 164, 39, undos > 0 ? $"Undo Build ({undos})" : "Undo Build", key: "U", enabled: !_building && undos > 0, size: 15.5f))
             TriggerUndoBuild();
@@ -974,9 +1003,9 @@ internal sealed partial class PlannerMode
         var onlyPlots = plots == total;
         if (onlyPlots) Fact(x, 222, "Around it", $"{preview.MaxSlopePercent:0.#} m", GameLook.Ink);
         else Fact(x, 222, "Max slope", $"{preview.MaxSlopePercent:0.#}%", preview.MaxSlopePercent > 30f ? GameLook.Bad : preview.MaxSlopePercent > 15f ? GameLook.Warn : GameLook.Ink);
-        Fact(x + 207, 222, "Placed", $"{preview.CellsToPlace:N0}", GameLook.Ink);
+        Fact(x + 207, 222, "To place", $"{preview.CellsToPlace:N0}", GameLook.Ink);
         Fact(x, 252, "Water", $"{preview.WaterCellsToFill:N0}", GameLook.Ink);
-        Fact(x + 207, 252, "Cut", $"{preview.CellsToCarve:N0}", GameLook.Ink);
+        Fact(x + 207, 252, "To cut", $"{preview.CellsToCarve:N0}", GameLook.Ink);
 
         // Warnings and the last build keep their room; the materials scroll in what is left.
         var warnings = new List<string>(3);
@@ -998,7 +1027,8 @@ internal sealed partial class PlannerMode
             g.Heading("Materials", x, y, RightW, free ? "Free in Creative" : shortOf > 0 ? $"{shortOf} short" : "All in stock",
                 free || shortOf == 0 ? GameLook.Ok : preview.AllAffordable ? GameLook.Warn : GameLook.Bad);
             g.Text("Name", x + 6, y + 26, 16, GameLook.Muted);
-            g.Text("Need", x + (free ? 386 : 224), y + 26, 16, GameLook.Muted, align: 1);
+            // In Creative nothing is needed, and the server doesn't count it.
+            if (!free) g.Text("Need", x + 224, y + 26, 16, GameLook.Muted, align: 1);
             if (!free)
             {
                 g.Icon(Icon.Bag, x + 252, y + 26, 19, GameLook.Muted);
@@ -1057,9 +1087,9 @@ internal sealed partial class PlannerMode
             g.Rect(x, y, 3, h, GameLook.Bad);
         }
         g.ItemIcon(m.ItemId, x + 18, cy, 25);
-        g.Text(ResolveMaterialName(m.MaterialId), x + 36, cy, 16.5f, GameLook.Ink, maxW: free ? 270 : 146);
-        g.Text($"{m.ItemsNeeded:N0}", x + (free ? w - 6 : 224), cy, 17, GameLook.Ink, bold: true, align: 1);
+        g.Text(ResolveMaterialName(m.MaterialId), x + 36, cy, 16.5f, GameLook.Ink, maxW: free ? w - 42 : 146);
         if (free) return;
+        g.Text($"{m.ItemsNeeded:N0}", x + 224, cy, 17, GameLook.Ink, bold: true, align: 1);
         void Stock(int n, float at) => g.Text(n > 0 ? $"{n:N0}" : "-", x + at, cy, 16, GameLook.Sub, align: 1);
         Stock(m.ItemsInBag, 262);
         Stock(m.ItemsInBaseChests, 302);
@@ -1638,13 +1668,13 @@ internal sealed partial class PlannerMode
         var list = new List<Hint>
         {
             Mouse(_icons.MouseLeft, IsEditing ? "Move a point" : "Place", 0),
-            Mouse(_icons.MouseRight, "Finish, drag to pan", 2),
+            Mouse(_icons.MouseRight, drawing ? "Finish, drag to pan" : IsEditing ? "Done, drag to pan" : "Drag to pan", 2),
             Mouse(_icons.MouseWheel, in3D ? "Zoom, hold to turn" : "Zoom", 3),
         };
         list.Add(new Hint(null, ["W", "A", "S", "D"], null, "Pan", 8));
-        list.Add(Key("Shift", _tool == PlannerTool.Plots && !s.PolygonPlots ? "Square" : "Straight", drawing ? 1 : 7));
-        if (!IsEditing) list.Add(Key("V", _tool == PlannerTool.Plots ? "Shape" : s.CurvedRoads ? "Straight line" : "Curve", 5));
-        else list.Add(Key("Esc", "Done", 0));
+        list.Add(Key("Shift", _tool == PlannerTool.Plots && !s.PolygonPlots ? "Square" : "Lock direction", drawing ? 1 : 7));
+        if (!IsEditing || IsJustDrawn) list.Add(Key("V", _tool == PlannerTool.Plots ? "Shape" : "Straight or curved", 5));
+        if (IsEditing) list.Add(Key("Esc", "Done", 0));
         list.Add(Key("G", "Grid", 9));
         if (in3D) list.Add(Key("Q", "Tilt", 6));
         list.Add(Key("M", in3D ? "2D" : "3D", 4));

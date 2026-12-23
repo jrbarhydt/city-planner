@@ -1093,7 +1093,7 @@ internal sealed class BirdsEyeCamera : IDisposable
     {
         if (outside)
             return new Color(216, 86, 86, isEdge ? (byte)205 : (byte)128);
-        if (flags.HasFlag(TopoFlags.Building) && !cell.IsBridgeDeck)
+        if (flags.HasFlag(TopoFlags.Building) && !cell.IsBridgeDeck && !cell.OnBuilt)
             return new Color(242, 94, 74, isEdge ? (byte)215 : (byte)150);
         if (cell.IsBridgeDeck)
         {

@@ -35,6 +35,8 @@ internal sealed partial class PlannerMode
     private CutDragMode _cutDragMode;
     private int _cutDragBoxIdx = -1;
     private bool _cutDragMirroredSide;
+    private bool _padDrag;      // the plot's pad is dragged, not one of its parts
+    private int _padDragFrom;   // its height, or its thickness, when that began
     private int _cutDragStartCellX;
     private int _cutDragStartCellY;
     private CrossSectionBox? _cutDragOriginBox;
@@ -61,6 +63,7 @@ internal sealed partial class PlannerMode
         _cutDragBoxIdx = -1;
         _cutDragOriginBox = null;
         _cutDragMirroredSide = false;
+        _padDrag = false;
         _cutPanning = false;
     }
 
@@ -236,7 +239,7 @@ internal sealed partial class PlannerMode
 
         if (DrawButton(ui, "br_vault", spec.VaultedUnderside ? "Arch Vault: ON" : "Arch Vault: OFF", col2X, curY, halfW, btnH, u, spec.VaultedUnderside))
             UpdateSpec(spec with { VaultedUnderside = !spec.VaultedUnderside });
-        ui.Tooltip("Shapes curved stone arch vaults under each bridge span between piers and abutments.");
+        Tip(ui, "Shapes curved stone arch vaults under each bridge span between piers and abutments.");
     }
 
     private void DrawBoxMaterialPicker(UiDraw ui, PlannerClientConfig s, RoadProfile profile, float x, float y, float w, float h, float u, bool creative, DetailsKind kind)
@@ -865,7 +868,7 @@ internal sealed partial class PlannerMode
                     ApplyProfileChange(s, next, immediatePreview: true, presetName: null, kind: DetailsKind.Canal);
                 }
             }
-            ui.Tooltip("Wraps quay walls around canal ends so water stays sealed inside a closed basin.");
+            Tip(ui, "Wraps quay walls around canal ends so water stays sealed inside a closed basin.");
             if (DrawButton(ui, "canal_seal_off", "Open Ends", ix + halfW + gap, curY, halfW, btnH, u, !p.SealEnds))
             {
                 if (p.SealEnds)
@@ -874,7 +877,7 @@ internal sealed partial class PlannerMode
                     ApplyProfileChange(s, next, immediatePreview: true, presetName: null, kind: DetailsKind.Canal);
                 }
             }
-            ui.Tooltip("Leaves canal ends open flat to connect cleanly into lakes, rivers, or existing canals.");
+            Tip(ui, "Leaves canal ends open flat to connect cleanly into lakes, rivers, or existing canals.");
             curY += btnH + 0.008f * u;
         }
         else if (!isBridge)
@@ -903,7 +906,7 @@ internal sealed partial class PlannerMode
                 }
             }
             if (p.HasDetails)
-                ui.Tooltip("Detailed roads (multi-box or floating) always use Graded Slope.");
+                Tip(ui, "Detailed roads (multi-box or floating) always use Graded Slope.");
             curY += btnH + 0.008f * u;
         }
 
@@ -1169,7 +1172,7 @@ internal sealed partial class PlannerMode
             var by = curY + row * (btnH + gap);
             if (DrawButton(ui, $"preset_bi_{i}", spec.Name, bx, by, bw, btnH, u, activeName.Equals(spec.Name, StringComparison.OrdinalIgnoreCase)))
                 ApplyBuiltInPreset(s, spec, creative, kind);
-            ui.Tooltip(spec.Description);
+            Tip(ui, spec.Description);
         }
         var builtInRows = (specs.Length + 1) / 2;
         curY += builtInRows * (btnH + gap) + 0.004f * u;
@@ -1343,6 +1346,12 @@ internal sealed partial class PlannerMode
         RoadBoxKind.Wall => ZoneWallFill,
         _ => ZoneCustomFill,
     };
+
+    private void Tip(UiDraw ui, string text)
+    {
+        using (ui.FontSize(19 * _g.K))
+            ui.Tooltip(text);
+    }
 
     private uint FindMaterialItemId(byte materialId)
     {

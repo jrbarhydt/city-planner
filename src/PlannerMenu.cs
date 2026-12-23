@@ -27,7 +27,11 @@ internal sealed partial class PlannerMode
     private bool _leftButtonWasDown;
     private bool _padAWasDown;
 
-    private enum DragKind : byte { None = 0, Anchor = 1, Bend = 2, PlotCorner = 3, PlotGate = 4 }
+    private enum DragKind : byte { None = 0, Anchor = 1, Bend = 2, PlotCorner = 3, PlotGate = 4, PlotMove = 5 }
+    private Vector2 _plotMovePressed;            // where the button went down
+    private RoadPoint? _plotMoveFrom;            // the map cell there
+    private List<RoadPoint> _plotMovePoints = []; // and the plot's corners
+    private bool _plotMoving;                    // the pointer went far enough to be a drag, not a click
 
     // Click-hold anchor & curve bend handle drag state.
     private DragKind _dragKind;
@@ -126,6 +130,7 @@ internal sealed partial class PlannerMode
         _menu.Closed += () =>
         {
             _cam3D.Release();
+            HideGameHud(false);
             _active3DView = null;
             _cursor3D = null;
             _orbiting3D = false;
@@ -137,6 +142,7 @@ internal sealed partial class PlannerMode
             _placing?.PutBack(config.Value);
             _placing = null;
             _edited = null;
+            _justDrawn = null;
             if (_configDirty)
             {
                 _configDirty = false;
@@ -428,7 +434,12 @@ internal sealed partial class PlannerMode
         // Apply active anchor/bend/plot-corner drag (zero PNG flicker during drag), gate click, or click-to-place / finish.
         if (IsDraggingHandle)
         {
-            if (_dragKind == DragKind.PlotCorner && _dragChainIdx < _plots.Count)
+            if (_dragKind == DragKind.PlotMove)
+            {
+                if (_dragChainIdx < _plots.Count && cursorCell is { } dragCell)
+                    DragPlot(_plots[_dragChainIdx], new RoadPoint(dragCell.WorldX, dragCell.WorldZ), ui.Pointer);
+            }
+            else if (_dragKind == DragKind.PlotCorner && _dragChainIdx < _plots.Count)
             {
                 if (cursorCell is { } dragCell)
                 {
@@ -465,10 +476,11 @@ internal sealed partial class PlannerMode
 
             if (clickAction == MapClickAction.EndDrag)
             {
+                var changed = _dragKind != DragKind.PlotMove || _plotMoving;
                 _dragKind = DragKind.None;
                 _dragChainIdx = -1;
                 _dragIndex = -1;
-                OnPlanEdited(immediatePreview: true, recompositePng: true);
+                if (changed) OnPlanEdited(immediatePreview: true, recompositePng: true);
             }
         }
         else if ((clickAction == MapClickAction.Place || padPlace) && cursorCell is { } cc)
@@ -482,10 +494,8 @@ internal sealed partial class PlannerMode
         }
         else if (clickAction == MapClickAction.FinishChain)
         {
-            if (_tool == PlannerTool.Plots)
-                FinishActivePlot();
-            else
-                FinishActiveChain();
+            var finished = _tool == PlannerTool.Plots ? FinishActivePlot(edit: true) : FinishActiveChain(edit: true);
+            if (!finished && IsEditing) EndEditing(s);
         }
 
         // Draw previously built Network layer (when enabled in Map Options) underneath active planned items.
@@ -565,6 +575,7 @@ internal sealed partial class PlannerMode
 
     private RoadPoint? TryGetCardinalOrigin()
     {
+        if (_dragKind == DragKind.PlotMove) return _plotMoveFrom;
         if (IsDraggingHandle && _dragKind == DragKind.PlotCorner && _dragChainIdx >= 0 && _dragChainIdx < _plots.Count)
         {
             var p = _plots[_dragChainIdx].Shape;
@@ -598,6 +609,49 @@ internal sealed partial class PlannerMode
         if (_activeChain is { Chain.Points.Count: > 0 } active)
             return active.Chain.Points[^1];
         return null;
+    }
+
+    private void TakePlot(int plotIdx, Vector2 pointer)
+    {
+        _dragKind = DragKind.PlotMove;
+        _dragChainIdx = plotIdx;
+        _dragIndex = 0;
+        _plotMovePressed = pointer;
+        _plotMoveFrom = null;
+        _plotMovePoints = [.. _plots[plotIdx].Shape.Points];
+        _plotMoving = false;
+    }
+
+    private void DragPlot(PlannedPlot plot, RoadPoint at, Vector2? pointer)
+    {
+        _plotMoveFrom ??= at;
+        if (!_plotMoving && pointer is { } p && Vector2.Distance(p, _plotMovePressed) > 6f) _plotMoving = true;
+        if (!_plotMoving) return;
+        int dx = at.CellX - _plotMoveFrom.Value.CellX, dz = at.CellZ - _plotMoveFrom.Value.CellZ;
+        var points = plot.Shape.Points;
+        var first = new RoadPoint(_plotMovePoints[0].CellX + dx, _plotMovePoints[0].CellZ + dz);
+        if (points[0] == first) return;
+        for (var i = 0; i < points.Count; i++)
+            points[i] = new RoadPoint(_plotMovePoints[i].CellX + dx, _plotMovePoints[i].CellZ + dz);
+        MarkSelectedEditTouched();
+        OnPlanEdited(immediatePreview: false, recompositePng: false);
+    }
+
+    /// <summary>The map point under the pointer lies inside the plot's outline on the screen.</summary>
+    private bool IsInPlot(DecodedMap map, PlotShape shape, Vector2 p, float drawX, float drawY, float drawW, float drawH, float u0, float v0, float u1, float v1)
+    {
+        var inside = false;
+        var pts = shape.Points;
+        if (pts.Count < 3) return false;
+        var b = WorldCellToUnclampedScreen(map, pts[^1].CellX, pts[^1].CellZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1);
+        foreach (var pt in pts)
+        {
+            var a = WorldCellToUnclampedScreen(map, pt.CellX, pt.CellZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1);
+            if (a.X < -9e4f || b.X < -9e4f) return false; // a corner behind the camera
+            if (a.Y > p.Y != b.Y > p.Y && p.X < (b.X - a.X) * (p.Y - a.Y) / (b.Y - a.Y) + a.X) inside = !inside;
+            b = a;
+        }
+        return inside;
     }
 
     private bool DragPlotCorner(int plotIdx, int cornerIdx, RoadPoint moved)
@@ -708,14 +762,17 @@ internal sealed partial class PlannerMode
             if (n < 3) continue;
 
             var isSel = _selPlanKind == SelectedPlanKind.Plot && _selPlanIdx == pi;
-            var isEdgeHov = _hoverPlanEdgeKind == SelectedPlanKind.Plot && _hoverPlanEdgeIdx == pi;
-            var outlineCol = (_dragKind == DragKind.PlotCorner && _dragChainIdx == pi) || isSel
+            var isEdgeHov = (_hoverPlanEdgeKind == SelectedPlanKind.Plot && _hoverPlanEdgeIdx == pi) || (_hoverKind == DragKind.PlotMove && _hoverChainIdx == pi);
+            var outlineCol = (_dragKind is DragKind.PlotCorner or DragKind.PlotMove && _dragChainIdx == pi) || isSel
                 ? Gold
                 : isEdgeHov
                     ? White
                     : new Color(184, 242, 192, 210);
             for (var i = 0; i < n; i++)
                 DrawGuideLine(ui, map, plot.Points[i], plot.Points[(i + 1) % n], drawX, drawY, drawW, drawH, u0, v0, u1, v1, outlineCol);
+
+            if (_hoverKind == DragKind.PlotMove && _hoverChainIdx == pi && !IsDraggingHandle && ui.Pointer is { } over)
+                DrawFloatingTag(ui, over.X, over.Y, $"Drag to move {ItemName(pp)}", Gold, drawX, drawY, mapRight, mapBottom, u);
 
             // Edge midpoint gate handles when this plot's profile has an entrance opening.
             if (hasGate)
@@ -874,8 +931,8 @@ internal sealed partial class PlannerMode
             var isEdgeHov = _hoverPlanEdgeKind == SelectedPlanKind.Chain && _hoverPlanEdgeIdx == ci;
             if (!isSel && !isEdgeHov) continue;
 
-            var edgeCol = isEdgeHov ? White : new Color(Gold.R, Gold.G, Gold.B, 175);
-            var thick = isEdgeHov ? 2.4f : 1.7f;
+            var edgeCol = isEdgeHov || isSel ? White : new Color(Gold.R, Gold.G, Gold.B, 175);
+            var thick = isEdgeHov || isSel ? 2.6f : 1.7f;
             for (var si = 0; si < chain.SegmentCount; si++)
                 DrawNetworkEdge(ui, map, chain.Points[si], chain.ControlAt(si), chain.Points[si + 1], drawX, drawY, drawW, drawH, u0, v0, u1, v1, edgeCol, thick);
         }
@@ -1264,6 +1321,7 @@ internal sealed partial class PlannerMode
         _hoverPlanEdgeKind = SelectedPlanKind.None;
         _hoverPlanEdgeIdx = -1;
         _hoverNetworkEntryId = 0;
+        _hoverBuiltInside = false;
         if (gamepad || _building || _panning) return;
         if (ui.Pointer is not { } ptr) return;
         if (ptr.X < drawX || ptr.X > drawX + drawW || ptr.Y < drawY || ptr.Y > drawY + drawH) return;
@@ -1517,12 +1575,33 @@ internal sealed partial class PlannerMode
                 }
             }
         }
+
+        // Inside a plot: with the Plots tool it can be dragged as a whole. Other tools draw there.
+        if (_tool != PlannerTool.Plots || _hoverKind != DragKind.None || _hoverPlanEdgeKind != SelectedPlanKind.None || _hoverNetworkEntryId != 0) return;
+        for (var pi = _plots.Count - 1; pi >= 0; pi--)
+        {
+            if (!IsInPlot(map, _plots[pi].Shape, ptr, drawX, drawY, drawW, drawH, u0, v0, u1, v1)) continue;
+            _hoverKind = DragKind.PlotMove;
+            _hoverChainIdx = pi;
+            _hoverIndex = 0;
+            return;
+        }
+        if (!config.Value.ShowNetwork) return;
+        foreach (var item in _networkItems)
+        {
+            if (item.Plot is not { } built || IsEntryBeingEdited(item.EntryId) || !IsInPlot(map, built.Shape, ptr, drawX, drawY, drawW, drawH, u0, v0, u1, v1)) continue;
+            _hoverNetworkEntryId = item.EntryId;
+            _hoverBuiltInside = true;
+            return;
+        }
     }
+
+    private bool _hoverBuiltInside;
 
     private enum MapClickAction { None, Place, FinishChain, EndDrag }
 
     /// <summary>The left button went down on the map: takes hold of what is under the pointer, or places a point.</summary>
-    private MapClickAction PressMap()
+    private MapClickAction PressMap(Vector2 pointer)
     {
         if (_hoverKind == DragKind.PlotGate)
         {
@@ -1537,7 +1616,7 @@ internal sealed partial class PlannerMode
         {
             if (_activeChain is null)
             {
-                SelectAndSyncPlanItem(_hoverKind == DragKind.PlotCorner ? SelectedPlanKind.Plot : SelectedPlanKind.Chain, _hoverChainIdx);
+                SelectAndSyncPlanItem(_hoverKind is DragKind.PlotCorner or DragKind.PlotMove ? SelectedPlanKind.Plot : SelectedPlanKind.Chain, _hoverChainIdx);
                 _dragChainIdx = _selPlanIdx;
             }
             else
@@ -1546,6 +1625,7 @@ internal sealed partial class PlannerMode
             }
             _dragKind = _hoverKind;
             _dragIndex = _hoverIndex;
+            if (_dragKind == DragKind.PlotMove) TakePlot(_dragChainIdx, pointer);
         }
         else if (_hoverPlanEdgeKind != SelectedPlanKind.None)
         {
@@ -1554,6 +1634,7 @@ internal sealed partial class PlannerMode
         else if (_hoverNetworkEntryId != 0)
         {
             SelectBuiltNetworkItem(_hoverNetworkEntryId);
+            if (_hoverBuiltInside && _selPlanKind == SelectedPlanKind.Plot && _selPlanIdx >= 0) TakePlot(_selPlanIdx, pointer);
         }
         else
         {
@@ -1609,7 +1690,7 @@ internal sealed partial class PlannerMode
 
             if (leftDown && !_leftButtonWasDown && overMap && !_panning)
             {
-                action = PressMap();
+                action = PressMap(ptr);
             }
             if (!leftDown && _leftButtonWasDown && IsDraggingHandle)
                 action = MapClickAction.EndDrag;
@@ -1738,7 +1819,7 @@ internal sealed partial class PlannerMode
 
             if (leftDown && !_leftButtonWasDown && overMap && !_panning && !_orbiting3D)
             {
-                action = PressMap();
+                action = PressMap(ptr);
             }
             if (!leftDown && _leftButtonWasDown && IsDraggingHandle)
                 action = MapClickAction.EndDrag;

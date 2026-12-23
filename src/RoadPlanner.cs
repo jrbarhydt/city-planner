@@ -2021,6 +2021,20 @@ internal sealed class RoadPlanner(
             : default;
         var plotFp = hasPlotBounds ? PlotGeometry.RasterizeMulti(plots, SampleSurface) : default;
 
+        if (hasChainBounds && chains.Any(c => RoadGeometry.IsPlainRoad(c.Profile)))
+        {
+            var beside = new List<PlannedChain>();
+            foreach (var item in registry.GetItemsInBounds(minX, maxX, minZ, maxZ))
+                if (item.Chain is { } road && RoadGeometry.IsPlainRoad(road.Profile) && !replacedIds.Contains(item.EntryId))
+                    beside.Add(road);
+            var left = new HashSet<(int X, int Z)>();
+            roadFp = RoadGeometry.JoinBuiltRoads(roadFp, chains, beside, SampleSurface, left);
+            // What the road being replaced had there belongs to the other road now.
+            if (left.Count > 0)
+                foreach (var cell in pendingReverts.Keys.Where(c => left.Contains((c.X, c.Z))).ToList())
+                    pendingReverts.Remove(cell);
+        }
+
         // Collect all unique (cx, cz) touched by plots and/or chains.
         var allKeys = new HashSet<(int X, int Z)>();
         if (plotFp.Columns is not null)

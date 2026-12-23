@@ -52,7 +52,8 @@ public readonly record struct RoadCell(
     bool IsBridgePier = false,
     bool IsBridgeAbutment = false,
     int BridgeVaultDrop = 0,
-    bool IsBridgeDeck = false);
+    bool IsBridgeDeck = false,
+    bool OnBuilt = false); // lies on something City Planner built, which may be cut or replaced
 
 /// <summary>A column in a multi-style blueprint that can hold both a surface/overpass layer and an underpass channel (e.g. bridge over canal).</summary>
 public readonly record struct MultiRoadCell(
@@ -771,6 +772,90 @@ internal static class RoadGeometry
         foreach (var (key, entry) in working)
             cols[key] = entry.Multi;
         return new MultiFootprint(cols, roadSegs, canalSegs, bridgeSegs, totalLengthM, maxSlope);
+    }
+
+    /// <summary>
+    /// Lets a planned road meet the roads that are already built as it would if they were in the same plan: where they cross,
+    /// the lanes of either stay open and only curbs, sidewalks, medians and walls give way. A road that runs along a built
+    /// one covers it instead.
+    /// </summary>
+    /// <param name="left">Gets the columns that are left as they are built.</param>
+    public static MultiFootprint JoinBuiltRoads(
+        MultiFootprint planned, IReadOnlyList<PlannedChain> chains, IReadOnlyList<PlannedChain> built,
+        Func<int, int, float?> sampleSurfaceCellY, HashSet<(int X, int Z)>? left = null)
+    {
+        const float sameLevelCells = 3f;
+        const float crossingSine = 0.42f; // about 25 degrees
+        if (planned.Columns is null || planned.Columns.Count == 0 || built.Count == 0) return planned;
+        if (!TryBoundsMulti(chains, out var minX, out var maxX, out var minZ, out var maxZ)) return planned;
+        built = built.Where(b => TryBoundsMulti([b], out var x0, out var x1, out var z0, out var z1) &&
+                                 x0 <= maxX && x1 >= minX && z0 <= maxZ && z1 >= minZ).ToList();
+        if (built.Count == 0 || RasterizeMulti(built, sampleSurfaceCellY).Columns is not { Count: > 0 } there) return planned;
+
+        var cols = new Dictionary<(int X, int Z), MultiRoadCell>(planned.Columns.Count);
+        foreach (var (key, col) in planned.Columns)
+        {
+            var cell = col.Primary;
+            if (col.Underpass is not null || !IsPlainRoad(chains[cell.ChainIndex].Profile) ||
+                !there.TryGetValue(key, out var other) || MathF.Abs(other.Primary.SurfaceY - cell.SurfaceY) > sameLevelCells ||
+                !Crosses(chains[cell.ChainIndex].Chain, built[other.Primary.ChainIndex].Chain, key.X, key.Z, crossingSine))
+            {
+                cols[key] = col;
+                continue;
+            }
+            if ((int)other.Primary.Zone < (int)cell.Zone)
+            {
+                left?.Add(key);
+                continue;
+            }
+            var lanes = cell.Zone == RoadZone.Roadway || other.Primary.Zone == RoadZone.Roadway;
+            cols[key] = lanes ? col with { Primary = cell with { IntersectedByRoadway = true } } : col;
+        }
+        return planned with { Columns = cols };
+    }
+
+    /// <summary>A road on the ground: not a bridge and not a canal.</summary>
+    public static bool IsPlainRoad(RoadProfile p) => !p.IsBridge && !p.HasWater && !p.LevelElevation;
+
+    private static bool Crosses(RoadChain a, RoadChain b, int x, int z, float sine)
+    {
+        var (ax, az) = DirectionNear(a, x, z);
+        var (bx, bz) = DirectionNear(b, x, z);
+        return MathF.Abs(ax * bz - az * bx) > sine;
+    }
+
+    /// <summary>Which way the line runs where it is nearest to a cell.</summary>
+    private static (float X, float Z) DirectionNear(RoadChain chain, int x, int z)
+    {
+        var best = float.MaxValue;
+        (float X, float Z) way = (0f, 0f);
+        for (var i = 0; i < chain.SegmentCount; i++)
+        {
+            var a = chain.Points[i];
+            var b = chain.Points[i + 1];
+            var control = chain.ControlAt(i);
+            var steps = control is null ? 1 : 12;
+            float px = a.CellX, pz = a.CellZ;
+            for (var k = 1; k <= steps; k++)
+            {
+                var (nx, nz) = control is { } c ? EvalQuad(a, c, b, k / (float)steps) : (b.CellX, b.CellZ);
+                float dx = nx - px, dz = nz - pz;
+                var len = Hypot(dx, dz);
+                if (len > 1e-3f)
+                {
+                    var t = Math.Clamp(((x - px) * dx + (z - pz) * dz) / (len * len), 0f, 1f);
+                    var d = Hypot(x - px - dx * t, z - pz - dz * t);
+                    if (d < best)
+                    {
+                        best = d;
+                        way = (dx / len, dz / len);
+                    }
+                }
+                px = nx;
+                pz = nz;
+            }
+        }
+        return way;
     }
 
     private static void RasterizeCapsuleMulti(

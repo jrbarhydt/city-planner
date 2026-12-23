@@ -71,6 +71,7 @@ internal sealed partial class PlannerMode(
     private int _hoverPlanEdgeIdx = -1;
     private long _loadedUntouchedEntryId;
     private bool _styleEditedSinceSelect;
+    private readonly List<PlannedChain> _line = []; // the pieces of the line being drawn, or just drawn: a road and its bridges
     private volatile List<BuiltNetworkItem> _networkItems = [];
     private volatile RoadPreviewResult? _preview;
     private volatile bool _previewLoading;
@@ -882,6 +883,17 @@ internal sealed partial class PlannerMode(
     private void CancelSelectedPlanItem()
     {
         CancelNodeDrag();
+        if (IsJustDrawn && _selPlanKind == SelectedPlanKind.Chain)
+        {
+            // The whole line goes, with the bridges in it.
+            _chains.RemoveAll(_line.Contains);
+            _line.Clear();
+            _activeChain = null;
+            _pendingBend = null;
+            ClearPlanSelection();
+            OnPlanEdited(immediatePreview: true);
+            return;
+        }
         if (_selPlanKind == SelectedPlanKind.Chain && _selPlanIdx >= 0 && _selPlanIdx < _chains.Count)
         {
             if (_chains[_selPlanIdx].ReplacingEntryId == _loadedUntouchedEntryId)
@@ -981,6 +993,7 @@ internal sealed partial class PlannerMode(
     private void TriggerUndoBuild()
     {
         if (_building || _undoCount <= 0) return;
+        _cleared = null;
         var seq = (uint)Interlocked.Increment(ref _buildSeq);
         _building = true;
         SetFeedback("Undoing last build...", isError: false);
@@ -1008,6 +1021,8 @@ internal sealed partial class PlannerMode(
             var hug = _tool == PlannerTool.Roads && s.HugTerrain && !prof.HasDetails;
             _activeChain = new PlannedChain(prof, hug, chain, StyleLabel(s, _tool));
             _chains.Add(_activeChain);
+            _line.Clear();
+            _line.Add(_activeChain);
             ClearPlanSelection();
             _pendingBend = null;
             OnPlanEdited(immediatePreview: false, recompositePng: false);
@@ -1070,6 +1085,7 @@ internal sealed partial class PlannerMode(
                             var rc = new RoadChain([piece.A, piece.B], [piece.Control]);
                             currentRoad = new PlannedChain(roadProf.Clone(), roadHug, rc, roadStyle);
                             _chains.Add(currentRoad);
+                            _line.Add(currentRoad);
                         }
                     }
                     else
@@ -1084,12 +1100,14 @@ internal sealed partial class PlannerMode(
                             var bc = new RoadChain([piece.A, piece.B], [piece.Control]);
                             var bridgeChain = new PlannedChain(bridgeProfBase.Clone(), hugTerrain: false, bc, bridgeStyle);
                             _chains.Add(bridgeChain);
+                            _line.Add(bridgeChain);
                         }
                     }
                 }
 
                 // Keep the trailing Road chain active so the player can seamlessly keep clicking past the bridge!
                 _activeChain = currentRoad;
+                if (currentRoad is null) EditJustDrawn();
                 OnPlanEdited(immediatePreview: true);
                 return;
             }
@@ -1101,7 +1119,8 @@ internal sealed partial class PlannerMode(
         OnPlanEdited(immediatePreview: true);
     }
 
-    private bool FinishActiveChain()
+    /// <param name="edit">Keep what was drawn selected, so a change of style goes to it.</param>
+    private bool FinishActiveChain(bool edit = false)
     {
         if (_pendingBend is not null)
         {
@@ -1116,6 +1135,7 @@ internal sealed partial class PlannerMode(
                 ClearPlanSelection();
         }
         _activeChain = null;
+        if (edit) EditJustDrawn();
         OnPlanEdited(immediatePreview: false);
         return true;
     }
@@ -1140,6 +1160,7 @@ internal sealed partial class PlannerMode(
             var styleName = StyleLabel(s, PlannerTool.Plots);
             _plots.Add(new PlannedPlot(PlotProfile.FromConfig(s).Clone(), PlotShape.FromRectangle(a, pt), styleName));
             _activePlotPoints.Clear();
+            EditJustDrawn();
             OnPlanEdited(immediatePreview: true);
             return;
         }
@@ -1150,7 +1171,7 @@ internal sealed partial class PlannerMode(
             var first = _activePlotPoints[0];
             if (Math.Abs(pt.CellX - first.CellX) <= 2 && Math.Abs(pt.CellZ - first.CellZ) <= 2)
             {
-                FinishActivePlot();
+                FinishActivePlot(edit: true);
                 return;
             }
         }
@@ -1160,7 +1181,7 @@ internal sealed partial class PlannerMode(
         _activePlotPoints.Add(pt);
     }
 
-    private bool FinishActivePlot()
+    private bool FinishActivePlot(bool edit = false)
     {
         if (_activePlotPoints.Count >= 3)
         {
@@ -1171,6 +1192,7 @@ internal sealed partial class PlannerMode(
                 var s = config.Value;
                 var styleName = StyleLabel(s, PlannerTool.Plots);
                 _plots.Add(new PlannedPlot(PlotProfile.FromConfig(s).Clone(), poly, styleName));
+                if (edit) EditJustDrawn();
                 OnPlanEdited(immediatePreview: true);
             }
             return true;
@@ -1187,6 +1209,11 @@ internal sealed partial class PlannerMode(
     {
         if (_building) return;
         CancelNodeDrag();
+        if (CanUndoClear)
+        {
+            UndoClear();
+            return;
+        }
 
         if (_activePlotPoints.Count > 0)
         {
@@ -1258,13 +1285,35 @@ internal sealed partial class PlannerMode(
         }
     }
 
-    private void ClearRoadPlan() => ClearRoadPlanInternal(rerender: true, allTools: true);
+    private (List<PlannedChain> Chains, List<PlannedPlot> Plots)? _cleared; // what Clear took away, until something is built or undone
+    private bool CanUndoClear => _cleared is not null && TotalWaypointCount() == 0;
+
+    private void ClearRoadPlan()
+    {
+        if (_building || TotalWaypointCount() == 0) return;
+        DiscardUntouchedLoadedEdit();
+        var chains = _chains.Where(c => c.Chain.Points.Count >= 2).ToList();
+        List<PlannedPlot> plots = [.. _plots];
+        ClearRoadPlanInternal(rerender: true, allTools: true);
+        if (chains.Count + plots.Count > 0) _cleared = (chains, plots);
+    }
+
+    private void UndoClear()
+    {
+        if (_cleared is not { } was) return;
+        _cleared = null;
+        _chains.AddRange(was.Chains);
+        _plots.AddRange(was.Plots);
+        OnPlanEdited(immediatePreview: true);
+    }
 
     private void ClearRoadPlanInternal(bool rerender, bool allTools = true)
     {
         CancelNodeDrag();
         ClearPlanSelection();
         _loadedUntouchedEntryId = 0;
+        _cleared = null;
+        _line.Clear();
         if (allTools || _tool != PlannerTool.Plots)
         {
             _chains.Clear();
@@ -1312,6 +1361,14 @@ internal sealed partial class PlannerMode(
             };
         }
         _footprint = _chains.Count > 0 ? RoadGeometry.RasterizeMulti(_chains, map.SampleWorldSurfaceCellY, isOpenCanalEnd: isOpenCanalEnd) : default;
+        if (_chains.Count > 0)
+        {
+            var roads = new List<PlannedChain>();
+            foreach (var item in _networkItems)
+                if (item.Chain is { } road && RoadGeometry.IsPlainRoad(road.Profile) && !IsEntryBeingEdited(item.EntryId))
+                    roads.Add(road);
+            _footprint = RoadGeometry.JoinBuiltRoads(_footprint, _chains, roads, map.SampleWorldSurfaceCellY);
+        }
 
         var totalCols = (_plotFootprint.Columns?.Count ?? 0) + (_footprint.Columns?.Count ?? 0);
         if (totalCols == 0)
@@ -1320,18 +1377,41 @@ internal sealed partial class PlannerMode(
             return;
         }
 
+        var built = BuiltColumns(map);
         var merged = new Dictionary<(int X, int Z), RoadCell>(totalCols);
         if (_plotFootprint.Columns is not null)
         {
             foreach (var (key, pcol) in _plotFootprint.Columns)
-                merged[key] = new RoadCell(pcol.SurfaceY, pcol.SignedEdgeDistCells, pcol.Zone, false);
+                merged[key] = new RoadCell(pcol.SurfaceY, pcol.SignedEdgeDistCells, pcol.Zone, false, OnBuilt: built.Contains(key));
         }
         if (_footprint.Columns is not null)
         {
             foreach (var (key, mcol) in _footprint.Columns)
-                merged[key] = mcol.Primary;
+                merged[key] = mcol.Primary with { OnBuilt = built.Contains(key) };
         }
         _combinedOverlay = merged;
+    }
+
+    private HashSet<(int X, int Z)> _builtColumns = [];
+    private object? _builtColumnsFor;
+
+    /// <summary>Where City Planner has built before. The map shows it as buildings, but a new plan may cut it.</summary>
+    private HashSet<(int X, int Z)> BuiltColumns(DecodedMap map)
+    {
+        var items = _networkItems;
+        if (ReferenceEquals(_builtColumnsFor, items)) return _builtColumns;
+        _builtColumnsFor = items;
+        _builtColumns = [];
+        var chains = new List<PlannedChain>();
+        var plots = new List<PlannedPlot>();
+        foreach (var item in items)
+        {
+            if (item.Chain is { } chain) chains.Add(chain);
+            if (item.Plot is { } plot) plots.Add(plot);
+        }
+        if (chains.Count > 0 && RoadGeometry.RasterizeMulti(chains, map.SampleWorldSurfaceCellY).Columns is { } a) _builtColumns.UnionWith(a.Keys);
+        if (plots.Count > 0 && PlotGeometry.RasterizeMulti(plots, map.SampleWorldSurfaceCellY).Columns is { } b) _builtColumns.UnionWith(b.Keys);
+        return _builtColumns;
     }
 
     private void OnPlanEdited(bool immediatePreview, bool recompositePng = true)

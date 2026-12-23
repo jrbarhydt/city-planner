@@ -264,7 +264,9 @@ internal sealed class GameLook : IDisposable
 
     public void Tooltip(string text)
     {
-        if (_lastDrawn) _ui.Tooltip(text);
+        if (!_lastDrawn) return;
+        using (_ui.FontSize(Px(19)))
+            _ui.Tooltip(text);
     }
 
     /// <summary>The focus was on this control, or on one whose name starts with this, in the last frame.</summary>
@@ -330,14 +332,15 @@ internal sealed class GameLook : IDisposable
     }
 
     /// <summary>A button that stays on: lit, with a gold line under it.</summary>
-    public bool Toggle(string id, float x, float y, float w, float h, ArtPiece icon, string label, bool on)
+    public bool Toggle(string id, float x, float y, float w, float h, ArtPiece icon, string label, bool on, bool enabled = true)
     {
-        var hit = Hit(id, x, y, w, h);
+        var hit = Hit(id, x, y, w, h, enabled);
+        on &= enabled;
         Rect(x, y, w, h, on ? On : hit.Hovered ? Hover : Field);
         Outline(x, y, w, h, FieldEdge);
         if (on) Rect(x, y + h - 3, w, 3, TabRule);
         if (hit.Focused) FocusRing(x, y, w, h);
-        var ink = on ? Ink : hit.Hovered ? Sub : Muted;
+        var ink = !enabled ? Muted.WithAlpha(110) : on ? Ink : hit.Hovered ? Sub : Muted;
         var tw = label.Length > 0 ? Measure(label, 17) + 7 : 0;
         var at = x + (w - tw - 20) / 2;
         Icon(icon, at + 10, y + h / 2 - 1, 20, ink);

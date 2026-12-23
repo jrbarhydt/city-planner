@@ -175,7 +175,7 @@ internal sealed partial class PlannerMode
         ui.DrawText(UiLayer.Window, x + pad, headerY + 0.002f * u, cutTitle, Gold, 0.015f * u);
         var hdrW = ui.MeasureText(cutTitle, 0.015f * u).Width;
         ui.DrawText(UiLayer.Window, x + pad + hdrW + 0.012f * u, headerY + 0.003f * u,
-            "Click Pad / Foundation or drag Perimeter boxes · RMB pan", Soft, 0.0138f * u);
+            "Drag the pad up or down. Drag a part to move it, its edge to resize it.", Soft, 0.0138f * u);
 
         var zBtnH = 0.023f * u;
         var zBtnW = 0.026f * u;
@@ -193,9 +193,8 @@ internal sealed partial class PlannerMode
         if (DrawButton(ui, "plot_cut_zout", "-", zRight - fitW - 2 * (zGap + zBtnW), headerY - 1f, zBtnW, zBtnH, u, false))
             _cutZoom = Math.Clamp(_cutZoom / 1.25f, 0.55f, 2.4f);
 
-        var elevSign = p.ElevationOffsetCells > 0 ? "+" : "";
-        var gateInfo = p.GateWidthCells > 0 ? $"Gate {p.GateWidthMetres:0.#}m" : "Closed";
-        var summaryText = $"Terrace {elevSign}{p.ElevationOffsetMetres:0.#}m · {gateInfo}";
+        var gateInfo = p.GateWidthCells > 0 ? $"Gate {p.GateWidthMetres:0.#} m" : "No gate";
+        var summaryText = $"{PadHeightText(p)} · {gateInfo}";
         var stw = ui.MeasureText(summaryText, 0.014f * u).Width;
         ui.DrawText(UiLayer.Window, zRight - fitW - 2 * (zGap + zBtnW) - stw - 0.014f * u, headerY + 0.002f * u, summaryText, White, 0.014f * u);
 
@@ -207,14 +206,18 @@ internal sealed partial class PlannerMode
         var canvasH = Math.Max(60f, canvasY1 - canvasY0);
 
         var maxHalfX = MathF.Max(10f, p.MaxOuterCells + 5f);
-        var naturalGroundYCell = 1 - p.ElevationOffsetCells;
-        var maxYCell = Math.Max(7, naturalGroundYCell + 3);
-        var minYCell = Math.Min(-4, naturalGroundYCell - 3);
+        // The ground stays where it is and the plot moves. A pad that isn't raised takes the place of the top layer of ground.
+        const int naturalGroundYCell = 1;
+        var lift = p.ElevationOffsetCells;
+        if (_padDrag) lift = _cutDragMode == CutDragMode.Move ? _padDragFrom : lift; // the view keeps still during a drag
+        var maxYCell = Math.Max(naturalGroundYCell + 3, 7 + lift);
+        var minYCell = Math.Min(naturalGroundYCell - 3, lift - 4);
         foreach (var b in p.PerimeterBoxes)
         {
-            if (b.MaxY + 2 > maxYCell) maxYCell = b.MaxY + 2;
-            if (b.MinY - 2 < minYCell) minYCell = b.MinY - 2;
+            if (b.MaxY + lift + 2 > maxYCell) maxYCell = b.MaxY + lift + 2;
+            if (b.MinY + lift - 2 < minYCell) minYCell = b.MinY + lift - 2;
         }
+        lift = p.ElevationOffsetCells;
         var spanYCells = Math.Max(10, maxYCell - minYCell);
         var baseCellPx = MathF.Min(canvasW / (2f * maxHalfX), canvasH / spanYCells);
         var cellPx = Math.Clamp(baseCellPx * _cutZoom, 10f, 0.056f * u);
@@ -256,7 +259,7 @@ internal sealed partial class PlannerMode
         int ScreenToCellX(float sx) => (int)MathF.Round((sx - centerX) / cellPx);
         int ScreenToCellY(float sy) => (int)MathF.Round((originY - sy) / cellPx);
 
-        // 1. Natural terrain ground level (shifts visually when Terrace Elevation Offset changes!).
+        // 1. The ground around the plot.
         var natGroundScreenY = CellToY(naturalGroundYCell);
         var clampedNatY = Math.Clamp(natGroundScreenY, canvasY0, canvasY1);
         if (clampedNatY < canvasY1)
@@ -264,7 +267,7 @@ internal sealed partial class PlannerMode
         if (natGroundScreenY >= canvasY0 && natGroundScreenY <= canvasY1)
             ui.DrawRect(UiLayer.Window, canvasX0, natGroundScreenY - 1f, canvasX1, natGroundScreenY + 1.5f, GroundGrass, 0, 0);
 
-        // Horizontal grid lines + elevation ruler (relative to plot pad top = 0 m).
+        // Horizontal grid lines, and metres above the ground.
         var firstGy = (int)MathF.Floor((originY - canvasY1) / cellPx);
         var lastGy = (int)MathF.Ceiling((originY - canvasY0) / cellPx);
         for (var cy = firstGy; cy <= lastGy; cy++)
@@ -335,12 +338,33 @@ internal sealed partial class PlannerMode
                 OnPlanEdited(immediatePreview: true);
             }
         }
+        else if (_padDrag)
+        {
+            if (leftDown && ptr is { } mp)
+            {
+                var dy = ScreenToCellY(mp.Y) - _cutDragStartCellY;
+                int height = p.ElevationOffsetCells, thick = p.PadThicknessCells;
+                if (_cutDragMode == CutDragMode.Move) height = Math.Clamp(_padDragFrom + dy, PlotProfile.MinOffsetCells, PlotProfile.MaxOffsetCells);
+                else thick = Math.Clamp(_padDragFrom - dy, 1, 4);
+                if (height != p.ElevationOffsetCells || thick != p.PadThicknessCells)
+                {
+                    p.ElevationOffsetCells = lift = height;
+                    p.PadThicknessCells = thick;
+                    ApplyPlotProfileChange(s, p, immediatePreview: false, presetName: null);
+                }
+            }
+            if (!leftDown)
+            {
+                CancelCutawayDrag();
+                OnPlanEdited(immediatePreview: true);
+            }
+        }
 
         // Compute screen rects for Interior Pad, Pad Foundation, and Perimeter Boxes.
-        var padMinYCell = 1 - p.PadThicknessCells;
-        var padX0 = Math.Clamp(CellToX(-9f), canvasX0, canvasX1);
+        var padMinYCell = lift + 1 - p.PadThicknessCells;
+        var padX0 = canvasX0; // the plot goes on past the picture
         var padX1 = Math.Clamp(CellToX(0f), canvasX0, canvasX1);
-        var padY0 = Math.Clamp(CellToY(1f), canvasY0, canvasY1);
+        var padY0 = Math.Clamp(CellToY(lift + 1f), canvasY0, canvasY1);
         var padY1 = Math.Clamp(CellToY(padMinYCell), canvasY0, canvasY1);
 
         var foundY0 = padY1;
@@ -350,7 +374,7 @@ internal sealed partial class PlannerMode
         for (var i = 0; i < p.PerimeterBoxes.Count; i++)
         {
             var b = p.PerimeterBoxes[i];
-            perimRects.Add((i, CellToX(b.MinX), CellToY(b.MaxY), CellToX(b.MaxX), CellToY(b.MinY)));
+            perimRects.Add((i, CellToX(b.MinX), CellToY(b.MaxY + lift), CellToX(b.MaxX), CellToY(b.MinY + lift)));
         }
 
         // Hit-test Perimeter Boxes first (selected handles first), then Interior Pad, then Pad Foundation.
@@ -386,10 +410,18 @@ internal sealed partial class PlannerMode
                 }
             }
 
-            if (hoverLayer == int.MinValue && hp.X >= padX0 && hp.X <= padX1 && hp.Y >= padY0 && hp.Y <= padY1)
+            // The lower edge of the pad has room to grab below it too: a thin pad is only a few pixels high.
+            var padEdge = Math.Min(6f, (padY1 - padY0) * 0.3f);
+            if (hoverLayer == int.MinValue && hp.X >= padX0 && hp.X <= padX1 && hp.Y >= padY0 - 4f && hp.Y <= padY1 + 5f)
+            {
                 hoverLayer = PlotLayerPad;
+                hoverMode = hp.Y >= padY1 - padEdge ? CutDragMode.ResizeBottom : CutDragMode.Move;
+            }
             else if (hoverLayer == int.MinValue && p.FillPadToGround && hp.X >= padX0 && hp.X <= padX1 && hp.Y >= foundY0 && hp.Y <= foundY1)
+            {
                 hoverLayer = PlotLayerFoundation;
+                hoverMode = CutDragMode.Move;
+            }
 
             if (leftJustPressed && hoverLayer != int.MinValue)
             {
@@ -403,8 +435,19 @@ internal sealed partial class PlannerMode
                     _cutDragStartCellY = ScreenToCellY(hp.Y);
                     _cutDragOriginBox = p.PerimeterBoxes[hoverLayer];
                 }
+                else
+                {
+                    _padDrag = true;
+                    _cutDragMode = hoverMode;
+                    _cutDragStartCellY = ScreenToCellY(hp.Y);
+                    _padDragFrom = hoverMode == CutDragMode.Move ? p.ElevationOffsetCells : p.PadThicknessCells;
+                }
             }
         }
+
+        // A lowered pad lies in a hole.
+        if (p.CarvePadAbove && padY0 > clampedNatY + 1f)
+            ui.DrawRect(UiLayer.Window, padX0, clampedNatY - 1f, padX1, padY0, CutawayBg, 0, 0);
 
         // 3. Draw Interior Pad Foundation (when FillPadToGround is ON) and Interior Pad.
         if (p.FillPadToGround && padX1 - padX0 > 2f && foundY1 - foundY0 > 2f)
@@ -514,7 +557,21 @@ internal sealed partial class PlannerMode
             var tag = $"{ab.Name} ({verb}) · {ab.WidthMetres:0.#}×{ab.HeightMetres:0.#}m · Y {ab.MinY * 0.5f:+0.#;-0.#;0}..{ab.MaxY * 0.5f:+0.#;-0.#;0}m";
             DrawFloatingTag(ui, tp.X, tp.Y, tag, _cutDragMode != CutDragMode.None ? Gold : AccentBlue, canvasX0, canvasY0, canvasX1, canvasY1, u);
         }
+        else if (activeMode != CutDragMode.None && (_padDrag || hoverLayer is PlotLayerPad or PlotLayerFoundation) && ptr is { } pp)
+        {
+            var thickness = activeMode == CutDragMode.ResizeBottom;
+            var now = thickness ? $"Pad {p.PadThicknessCells * 0.5f:0.#} m thick" : PadHeightText(p);
+            var tag = _padDrag ? now : now + (thickness ? " · drag for a thicker pad" : " · drag up or down");
+            DrawFloatingTag(ui, pp.X, pp.Y, tag, _padDrag ? Gold : AccentBlue, canvasX0, canvasY0, canvasX1, canvasY1, u);
+        }
     }
+
+    private static string PadHeightText(PlotProfile p) => p.ElevationOffsetCells switch
+    {
+        0 => "Level with the ground",
+        > 0 => $"Raised {p.ElevationOffsetMetres:0.#} m",
+        _ => $"Lowered {-p.ElevationOffsetMetres:0.#} m",
+    };
 
     private void DrawPlotControlsCard(UiDraw ui, PlannerClientConfig s, PlotProfile p, float x, float y, float w, float h, float u)
     {
@@ -544,7 +601,7 @@ internal sealed partial class PlannerMode
             ApplyPlotProfileChange(s, p, immediatePreview: true, presetName: null);
         }
         var elevSign = p.ElevationOffsetCells > 0 ? "+" : "";
-        var elevLbl = $"Elev {elevSign}{p.ElevationOffsetMetres:0.#}m";
+        var elevLbl = $"Height {elevSign}{p.ElevationOffsetMetres:0.#}m";
         if (DrawButton(ui, "plot_elev_rst", elevLbl, ix + stepBtnW + gap, curY, valW, btnH, u, p.ElevationOffsetCells != 0))
         {
             if (p.ElevationOffsetCells != 0)
@@ -553,7 +610,7 @@ internal sealed partial class PlannerMode
                 ApplyPlotProfileChange(s, p, immediatePreview: true, presetName: null);
             }
         }
-        ui.Tooltip("Terrace height offset relative to natural plot ground. Click to reset to 0 m.");
+        Tip(ui, "How far the pad is above the ground. You can also drag the pad in the picture. Click to put it level with the ground.");
         if (DrawButton(ui, "plot_elev_inc", "+", ix + stepBtnW + gap + valW + gap, curY, stepBtnW, btnH, u, false, enabled: p.ElevationOffsetCells < PlotProfile.MaxOffsetCells))
         {
             p.ElevationOffsetCells++;
@@ -564,7 +621,7 @@ internal sealed partial class PlannerMode
         var gx = ix + halfW + gap * 2;
         if (DrawButton(ui, "plot_gate_dec", "-", gx, curY, stepBtnW, btnH, u, false, enabled: p.GateWidthCells > 0))
         {
-            p.GateWidthCells = Math.Max(0, p.GateWidthCells - 2);
+            p.GateWidthCells = p.GateWidthCells <= 4 ? 0 : p.GateWidthCells - 2;
             ApplyPlotProfileChange(s, p, immediatePreview: true, presetName: null);
         }
         var gateLbl = p.GateWidthCells > 0 ? $"Gate {p.GateWidthMetres:0.#}m" : "Gate: None";
@@ -573,10 +630,10 @@ internal sealed partial class PlannerMode
             p.GateWidthCells = p.GateWidthCells > 0 ? 0 : 4;
             ApplyPlotProfileChange(s, p, immediatePreview: true, presetName: null);
         }
-        ui.Tooltip("Opening width punched through perimeter walls on one side of the plot. Click an edge handle on the Map to move the gate.");
+        Tip(ui, "Opening width punched through perimeter walls on one side of the plot. Click an edge handle on the Map to move the gate.");
         if (DrawButton(ui, "plot_gate_inc", "+", gx + stepBtnW + gap + valW + gap, curY, stepBtnW, btnH, u, false, enabled: p.GateWidthCells < PlotProfile.MaxGateCells))
         {
-            p.GateWidthCells = Math.Min(PlotProfile.MaxGateCells, p.GateWidthCells + 2);
+            p.GateWidthCells = Math.Clamp(p.GateWidthCells + 2, 4, PlotProfile.MaxGateCells);
             ApplyPlotProfileChange(s, p, immediatePreview: true, presetName: null);
         }
         curY += btnH + 0.008f * u;
@@ -789,7 +846,7 @@ internal sealed partial class PlannerMode
             var by = curY + row * (btnH + gap);
             if (DrawButton(ui, $"plot_preset_bi_{i}", spec.Name, bx, by, bw, btnH, u, s.ActivePlotPreset.Equals(spec.Name, StringComparison.OrdinalIgnoreCase)))
                 ApplyBuiltInPlotPreset(s, spec, creative);
-            ui.Tooltip(spec.Description);
+            Tip(ui, spec.Description);
         }
         var builtInRows = (specs.Length + 1) / 2;
         curY += builtInRows * (btnH + gap) + 0.004f * u;

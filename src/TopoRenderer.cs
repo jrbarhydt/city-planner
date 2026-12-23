@@ -388,7 +388,7 @@ internal static class TopoRenderer
                     tr = 210; tg = 86; tb = 86;
                     mix = isEdge ? 0.85f : 0.45f;
                 }
-                else if (f.HasFlag(TopoFlags.Building))
+                else if (f.HasFlag(TopoFlags.Building) && !cell.OnBuilt)
                 {
                     // Building conflict warning (buildings are preserved when building).
                     tr = 242; tg = 94; tb = 74;

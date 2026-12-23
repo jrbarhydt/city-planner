@@ -45,7 +45,42 @@ internal sealed partial class PlannerMode
     private object? _edited;        // the PlannedChain or PlannedPlot whose style stands in the settings now
     private PlacingStyle? _placing; // the player's own settings meanwhile
 
+    private object? _justDrawn;     // selected since it was drawn: its style is still the player's own, also for the next one
+
     private bool IsEditing => _edited is not null;
+    private bool IsJustDrawn => _edited is not null && ReferenceEquals(_edited, _justDrawn);
+
+    /// <summary>Selects what was just drawn, until the player starts another one or stops editing.</summary>
+    private void EditJustDrawn()
+    {
+        if (_tool == PlannerTool.Plots)
+        {
+            if (_plots.Count == 0) return;
+            _justDrawn = _plots[^1];
+            SelectPlanItem(SelectedPlanKind.Plot, _plots.Count - 1);
+            return;
+        }
+        for (var i = _chains.Count - 1; i >= 0; i--)
+        {
+            if (!_line.Contains(_chains[i]) || ToolOf(_chains[i].Profile) != _tool || _chains[i].Chain.Points.Count < 2) continue;
+            _justDrawn = _chains[i];
+            SelectPlanItem(SelectedPlanKind.Chain, i);
+            return;
+        }
+    }
+
+    /// <summary>A line that crosses water is several roads with bridges between them. They get a new style together.</summary>
+    private void RestyleLine(PlannerClientConfig s)
+    {
+        foreach (var piece in _line)
+        {
+            if (!_chains.Contains(piece)) continue;
+            if (ToolOf(piece.Profile) == _tool)
+                GiveStyle(s, piece);
+            else if (piece.Profile.IsBridge && _tool == PlannerTool.Roads && s.AutoBridgeMatchWidth)
+                piece.Profile = piece.Profile.WithAutoWidth(ActiveProfile(s).RoadwayHalfCells());
+        }
+    }
 
     private object? SelectedItem()
     {
@@ -80,7 +115,9 @@ internal sealed partial class PlannerMode
             _placing?.PutBack(s);
             _placing = null;
             _edited = item;
-            if (item is not null)
+            if (!ReferenceEquals(item, _justDrawn))
+                _justDrawn = null;
+            if (item is not null && _justDrawn is null)
             {
                 _placing = new PlacingStyle(s);
                 LoadStyle(s, item);
@@ -97,11 +134,12 @@ internal sealed partial class PlannerMode
         _styleEditedSinceSelect = false;
         if (_edited is not null)
         {
+            if (IsJustDrawn) RestyleLine(s);
             RestyleSelectedPlanItem(s);
         }
         else if (_activeChain is { } drawing && ToolOf(drawing.Profile) == _tool)
         {
-            GiveStyle(s, drawing);
+            RestyleLine(s);
             OnPlanEdited(immediatePreview: true);
         }
     }
