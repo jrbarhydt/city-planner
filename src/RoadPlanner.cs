@@ -1702,6 +1702,7 @@ internal sealed class RoadPlanner(
             var checkHi = int.MinValue;
             var waterLo = int.MaxValue;
             var waterHi = int.MinValue;
+            var waterOwner = int.MinValue;
 
             // Helper to apply one RoadCell layer using its own PlannedChain's RoadProfile.
             void ApplyRoadLayer(RoadCell rCell)
@@ -1852,6 +1853,7 @@ internal sealed class RoadPlanner(
                             {
                                 if (wyLo < waterLo) waterLo = wyLo;
                                 if (wyHiEx > waterHi) waterHi = wyHiEx;
+                                waterOwner = ownerSlot;
                             }
                         }
                     }
@@ -2005,6 +2007,7 @@ internal sealed class RoadPlanner(
                     colWrites[y] = (material == 0 ? Voxel.Air : Voxel.Of(material, fill), plotOwnerSlot);
                 (carveLo, carveHi) = (plotColumn.CarveLo, plotColumn.CarveHi);
                 (waterLo, waterHi) = (plotColumn.WaterLo, plotColumn.WaterHi);
+                waterOwner = plotOwnerSlot;
                 (checkLo, checkHi) = (plotColumn.CheckLo, plotColumn.CheckHi);
                 anyCarve = carveHi >= carveLo;
                 anyWork = anyCarve || colWrites.Count > 0;
@@ -2090,10 +2093,11 @@ internal sealed class RoadPlanner(
 
                 if (target.Material == 0)
                 {
+                    // Also what the replaced item had dug out already: removing the new one must bring that ground back.
+                    if (hasRevert || IsSolid(patchOld)) RecordOwnerVoxel(ownerSlot, cx, wy, cz, recordedOldMat, 0, placedWater: false);
                     if (!IsSolid(patchOld)) continue;
                     cellsToCarve++;
                     patches?.Add(new CellPos(cx, wy, cz), Voxel.Air, patchOld);
-                    RecordOwnerVoxel(ownerSlot, cx, wy, cz, recordedOldMat, 0, placedWater: false);
                     continue;
                 }
 
@@ -2122,6 +2126,9 @@ internal sealed class RoadPlanner(
                     var isWaterCell = wy < waterHi && (!colWrites.TryGetValue(wy, out var written) || written.Voxel.Material == 0);
                     if (isWaterCell)
                     {
+                        // Where there was only air nothing is dug, but removing the item must take the water out there too.
+                        if (waterOwner != int.MinValue && !IsSolid(voxels[colOffset + (wy - minY) * spanX]))
+                            RecordOwnerVoxel(waterOwner, cx, wy, cz, 0, 0, placedWater: true);
                         if (wStart < 0) wStart = wy;
                     }
                     else if (wStart >= 0)
@@ -2144,9 +2151,6 @@ internal sealed class RoadPlanner(
                     if ((old.IsBuilding && !registry.IsPlannerOwned(cx, wy, cz)) || !IsSolid(old)) continue;
                     var hasRevert = pendingReverts.Remove((cx, wy, cz), out var revPair);
                     var patchOld = hasRevert ? revPair.WorldOld : old;
-                    if (!IsSolid(patchOld)) continue;
-                    cellsToCarve++;
-                    patches?.Add(new CellPos(cx, wy, cz), Voxel.Air, patchOld);
                     // Headroom carved inside an underpass canal's clearance belongs to the canal (NOT the bridge overhead),
                     // so restyling or removing the bridge never resurrects pre-canal grass!
                     var carveOwner = underOwnerSlot != int.MinValue && wy >= underCarveLo && wy <= underCarveHi
@@ -2154,6 +2158,9 @@ internal sealed class RoadPlanner(
                         : primaryOwnerSlot;
                     if (carveOwner != int.MinValue)
                         RecordOwnerVoxel(carveOwner, cx, wy, cz, old.Material, 0, placedWater: false);
+                    if (!IsSolid(patchOld)) continue; // the replaced item had dug it out already
+                    cellsToCarve++;
+                    patches?.Add(new CellPos(cx, wy, cz), Voxel.Air, patchOld);
                 }
             }
         }

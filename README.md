@@ -33,7 +33,8 @@ Plan and build roads across your Enshrouded bases from a top-down topographic ma
   - `H`: hide or show the side panels · `O`: Map Options · `E`: Details · `V`: straight or curved lines
 - **Details page (keyboard & mouse):**
   - Drag a part, or its edge, to move or resize it · Right-drag: move the picture · Mouse wheel: zoom
-  - `Del`: delete the selected part · `Z` / `Backspace`: undo · `E`: back to the map
+  - `Shift` + Click: select several parts, to move, delete or give a material to all of them at once
+  - `Del`: delete the selected parts · `Z` / `Backspace`: undo · `E`: back to the map
 - **3D view (keyboard & mouse):**
   - `M`: switch between 2D map and 3D view
   - `WASD` or Right-drag: pan · Mouse wheel: zoom

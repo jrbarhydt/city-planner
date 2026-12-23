@@ -128,7 +128,7 @@ internal sealed partial class PlannerMode
             }
             _styleEditedSinceSelect = false;
             _stylesOpen = StylesOpen.None;
-            _part = PartNone; // the Details page picks one
+            ChoosePart(PartNone, add: false); // the Details page picks one
             CancelCutawayDrag();
             return;
         }

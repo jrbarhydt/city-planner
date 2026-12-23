@@ -1644,7 +1644,7 @@ internal sealed partial class PlannerMode
         if (_tab != PlannerTab.Map)
             return
             [
-                Mouse(_icons.MouseLeft, "Drag a part or its edge", 0), Mouse(_icons.MouseRight, "Move the picture", 3), Mouse(_icons.MouseWheel, "Zoom", 4),
+                Mouse(_icons.MouseLeft, "Drag a part or its edge", 0), Mouse(_icons.MouseRight, "Move the picture", 3), Mouse(_icons.MouseWheel, "Zoom", 4), Key("Shift", "Select more", 2),
                 Key("Del", "Delete part", 2), Key("Z", "Undo", 1), Key("E", "Back to the map", 0), Key("Tab", "Close", 0),
             ];
         var in3D = Is3DViewActive(s);

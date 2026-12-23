@@ -21,6 +21,9 @@ internal sealed partial class PlannerMode
     }
 
     private int _part;          // the part that is chosen: a box of the style, or one of the Part… numbers
+    private readonly HashSet<int> _alsoParts = []; // more parts, chosen with Shift
+    private readonly List<(int Part, CrossSectionBox From)> _cutDragGroup = []; // where the chosen parts were when their drag began
+    private bool _cutDragMoved;
     private float _cutZoom = 1f;
     private Vector2 _cutPan;    // in units
     private bool _cutPanning;
@@ -74,7 +77,31 @@ internal sealed partial class PlannerMode
         _cutDragPart = PartNone;
         _cutDragOriginBox = null;
         _cutDragMirroredSide = false;
+        _cutDragGroup.Clear();
         _cutPanning = false;
+    }
+
+    private bool IsChosen(int part) => part == _part || _alsoParts.Contains(part);
+
+    /// <summary>Selects a part. With Shift it is added to the ones that are selected, or taken out again.</summary>
+    private void ChoosePart(int part, bool add)
+    {
+        if (!add)
+        {
+            _part = part;
+            _alsoParts.Clear();
+        }
+        else if (part == _part)
+        {
+            if (_alsoParts.Count == 0) return;
+            _part = _alsoParts.First();
+            _alsoParts.Remove(_part);
+        }
+        else if (!_alsoParts.Remove(part))
+        {
+            _alsoParts.Add(_part);
+            _part = part;
+        }
     }
 
     private void FitCrossSection()
@@ -137,6 +164,8 @@ internal sealed partial class PlannerMode
             if (left && ptr is { } to) DragPart(s, d, ToCell(to));
             if (!left)
             {
+                // A click on one of several, without a drag, selects only that one.
+                if (_cutDragGroup.Count > 0 && !_cutDragMoved && !ui.HeldMods.HasFlag(KeyMods.Shift)) ChoosePart(_cutDragPart, add: false);
                 CancelCutawayDrag();
                 OnPlanEdited(immediatePreview: true);
             }
@@ -150,9 +179,21 @@ internal sealed partial class PlannerMode
         if (_cutDragMode == CutDragMode.None && !_cutPanning && over && ptr is { } p)
         {
             (hover, hoverMode, hoverMirrored) = PartAt(d, p, ToX, ToY);
-            if (pressed && hover != PartNone)
+            var several = _alsoParts.Count > 0 && hover >= 0 && IsChosen(hover);
+            if (several) hoverMode = CutDragMode.Move;
+            var shift = ui.HeldMods.HasFlag(KeyMods.Shift);
+            if (pressed && hover != PartNone && (shift || !several)) ChoosePart(hover, shift);
+            // Shift that takes a part out doesn't drag it.
+            if (pressed && hover != PartNone && IsChosen(hover))
             {
-                _part = hover;
+                _cutDragMoved = false;
+                _cutDragGroup.Clear();
+                if (_alsoParts.Count > 0 && hover >= 0)
+                {
+                    hoverMode = CutDragMode.Move;
+                    for (var i = 0; i < d.Parts.Count; i++)
+                        if (IsChosen(i)) _cutDragGroup.Add((i, d.Parts[i]));
+                }
                 _cutDragPart = hover;
                 _cutDragMode = hoverMode;
                 _cutDragMirroredSide = hoverMirrored;
@@ -204,22 +245,39 @@ internal sealed partial class PlannerMode
         {
             var above = cy - (int)groundAt;
             var sy = ToY(cy);
-            if (above % every != 0 || sy < y + 12 || sy > y + h - 12) continue;
+            if (above % every != 0 || sy < y + 22 || sy > y + h - 26) continue;
             Label(above == 0 ? "Ground" : $"{above * 0.5f:+0.#;-0.#} m", x + 11, sy - 11, 15, above == 0 ? GameLook.Ok : GameLook.Sub);
+        }
+
+        // And how far it is from the middle, or from the plot's edge.
+        for (var cx = -80; cx <= 80; cx += 2)
+        {
+            var sx = ToX(cx);
+            if (cx % every != 0 || sx < x + 70 || sx > x + w - 26) continue;
+            g.Rect(sx, y + h - 7, 1.5f, 7, GameLook.Sub);
+            var far = plot is null ? Math.Abs(cx) : cx;
+            Label(cx != 0 ? $"{far * 0.5f:0.#} m" : plot is null ? "Middle" : "Edge", sx, y + h - 17, 15, cx == 0 ? GameLook.Ok : GameLook.Sub, align: 0.5f);
         }
 
         if (plot is not null) DrawPadHeight(plot, x, w, ToX, ToY);
         else DrawTotalWidth(d.Road!, y, h, ToX, ToY);
         foreach (var b in _editBoxes)
-            if (b.Part == _part && b.Look is not (CutLook.Lining or CutLook.Support))
+            if (b.Part != PartNone && IsChosen(b.Part) && b.Look is not (CutLook.Lining or CutLook.Support))
                 DrawChosen(b, x, y, w, h, ToX, ToY, hover == _part && hoverMirrored == b.Mirrored ? hoverMode : _cutDragMode);
+
+        // In the same layer as the picture, or it would lie over these.
+        DrawInset(d, x + w, y);
+        var acting = _cutDragMode != CutDragMode.None;
+        if ((acting ? _cutDragPart : hover) is var told and not PartNone && ptr is { } tip)
+        {
+            var text = _alsoParts.Count > 0 && told >= 0 && IsChosen(told)
+                ? acting ? $"{_alsoParts.Count + 1} parts" : $"{_alsoParts.Count + 1} parts, drag to move them"
+                : TellPart(d, told, acting ? _cutDragMode : hoverMode, acting);
+            DrawPartTip(text, tip, x, y, w, h, acting);
+        }
 
         ui.EndChild();
         g.Outline(x, y, w, h, GameLook.Divider);
-
-        var acting = _cutDragMode != CutDragMode.None;
-        if ((acting ? _cutDragPart : hover) is var told and not PartNone && ptr is { } tip)
-            DrawPartTip(TellPart(d, told, acting ? _cutDragMode : hoverMode, acting), tip, x, y, w, h, acting);
     }
 
     /// <summary>Text that can lie over anything.</summary>
@@ -242,7 +300,7 @@ internal sealed partial class PlannerMode
         }
         x0 -= plot is null ? 2.5f : 3;
         x1 += plot is null ? 2.5f : 6;
-        y0 -= 1.6f;
+        y0 -= 2.6f; // room for the numbers below
         y1 += 1.2f;
         // Not so large that a plain road fills the picture.
         var scale = Math.Clamp(Math.Min(w / (x1 - x0), h / (y1 - y0)), 7, 46) * _cutZoom;
@@ -273,7 +331,7 @@ internal sealed partial class PlannerMode
         float bx0 = Math.Max(x + 1, toX(b.X0)), bx1 = Math.Min(x + w - 1, toX(b.X1)), by0 = toY(b.Y1), by1 = toY(b.Y0);
         if (bx1 - bx0 < 1) return;
         g.Outline(bx0, by0, bx1 - bx0, by1 - by0, b.Mirrored ? GameLook.Gold.WithAlpha(150) : GameLook.Gold, 2.4f);
-        if (b.Part is PartSteps or PartFoundation) return;
+        if (b.Part is PartSteps or PartFoundation || _alsoParts.Count > 0) return;
 
         void Handle(float hx, float hy, params ReadOnlySpan<CutDragMode> of)
         {
@@ -331,7 +389,7 @@ internal sealed partial class PlannerMode
         }
         if (x0 >= x1) return;
         var g = _g;
-        var at = Math.Min(toY(low) + 27, y + h - 20);
+        var at = Math.Min(toY(low) + 27, y + h - 46);
         float sx = toX(x0), ex = toX(x1);
         g.Rect(sx, at - 1, ex - sx, 2.5f, GameLook.Trim);
         g.Rect(sx - 1, at - 8, 2.5f, 17, GameLook.Trim);
@@ -388,7 +446,7 @@ internal sealed partial class PlannerMode
             for (var i = _editBoxes.Count - 1; i >= 0; i--)
             {
                 var b = _editBoxes[i];
-                if (b.Part == PartNone || b.Look is CutLook.Support or CutLook.Post || (chosenOnly && b.Part != _part)) continue;
+                if (b.Part == PartNone || b.Look is CutLook.Support or CutLook.Post || (chosenOnly && (b.Part != _part || _alsoParts.Count > 0))) continue;
                 float x0 = toX(b.X0), x1 = toX(b.X1), y0 = toY(b.Y1), y1 = toY(b.Y0);
                 if (b.Part >= 0 && b.Look != CutLook.Lining)
                 {
@@ -431,6 +489,12 @@ internal sealed partial class PlannerMode
     private void DragPart(PlannerClientConfig s, Draft d, Vector2 to)
     {
         int dx = (int)MathF.Round(to.X - _cutDragStart.X), dy = (int)MathF.Round(to.Y - _cutDragStart.Y);
+        if (dx != 0 || dy != 0) _cutDragMoved = true;
+        if (_cutDragGroup.Count > 0)
+        {
+            if (_cutDragMoved && MoveParts(d, _cutDragGroup, dx, dy, rightSide: _cutDragStart.X >= 0)) ApplyDraft(s, d, immediate: false);
+            return;
+        }
         if (_cutDragPart >= 0)
         {
             if (_cutDragPart >= d.Parts.Count || _cutDragOriginBox is not { } from) return;
@@ -455,6 +519,37 @@ internal sealed partial class PlannerMode
         p.ElevationOffsetCells = height;
         p.PadThicknessCells = thick;
         ApplyDraft(s, d, immediate: false, name: null);
+    }
+
+    /// <summary>Moves several parts together, as far as all of them can go. False when nothing changes.</summary>
+    /// <param name="from">The parts, and where they were.</param>
+    /// <param name="rightSide">Which side the move is for. Parts that lie on both sides move the other way on the other one.</param>
+    private static bool MoveParts(Draft d, List<(int Part, CrossSectionBox From)> from, int dx, int dy, bool rightSide)
+    {
+        var bothSides = from.Exists(g => g.From.HasDistinctMirror);
+        int Way(CrossSectionBox b)
+        {
+            if (b.HasDistinctMirror) return b.MinX + b.MaxX >= 0 == rightSide ? 1 : -1;
+            // Outwards on both sides: what lies in the middle stays there.
+            return bothSides && b.MinX == -b.MaxX ? 0 : 1;
+        }
+
+        foreach (var (_, b) in from)
+        {
+            dy = Math.Clamp(dy, CrossSectionBox.MinCoordY - b.MinY, CrossSectionBox.MaxCoordY - b.MaxY);
+            var way = Way(b);
+            if (way != 0) dx = way * Math.Clamp(dx * way, CrossSectionBox.MinCoordX - b.MinX, CrossSectionBox.MaxCoordX - b.MaxX);
+        }
+        var changed = false;
+        foreach (var (part, b) in from)
+        {
+            if (part >= d.Parts.Count) continue;
+            var x = dx * Way(b);
+            var next = b with { MinX = b.MinX + x, MaxX = b.MaxX + x, MinY = b.MinY + dy, MaxY = b.MaxY + dy };
+            changed |= next != d.Parts[part];
+            d.Parts[part] = next;
+        }
+        return changed;
     }
 
     private static CrossSectionBox ApplyCutawayDrag(CrossSectionBox orig, CutDragMode mode, bool mirroredSide, int dx, int dy)

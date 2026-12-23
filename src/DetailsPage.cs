@@ -12,6 +12,7 @@ internal sealed partial class PlannerMode
 
     private PlannerTab _tab = PlannerTab.Map;
     private PlannerTool _partTool; // the tool that the selected part belongs to
+    private int _partNames;
     private float _partsHeight;   // of what the right side holds, in the last frame
     private string _trashAsked = ""; // the saved style whose bin was clicked once
     private readonly List<RoadMaterial> _shownMaterials = [];
@@ -20,8 +21,14 @@ internal sealed partial class PlannerMode
     {
         KeepForUndo(s);
         var d = DraftOf(s, _tool);
-        if (_partTool != _tool || !HasPart(d, _part)) _part = FirstPart(d);
+        if (_partTool != _tool || !HasPart(d, _part)) ChoosePart(FirstPart(d), add: false);
         _partTool = _tool;
+        // Another style, or parts that were added or taken away: the numbers of the others stand for something else now.
+        var names = new HashCode();
+        foreach (var b in d.Parts) names.Add(b.Name);
+        if (names.ToHashCode() is var now && now != _partNames) _alsoParts.Clear();
+        _partNames = now;
+        _alsoParts.RemoveWhere(part => !HasPart(d, part));
 
         const float midX = 428;
         var rightX = _w - 24 - RightW - 36;
@@ -217,7 +224,6 @@ internal sealed partial class PlannerMode
         var picY = y + 72;
         var picH = h - 72 - 68;
         DrawCrossSection(s, d, ix, picY, iw, picH);
-        DrawInset(d, ix + iw, picY);
 
         // ---- adding a part ----
         var adds = AddableParts(_tool);
@@ -265,19 +271,19 @@ internal sealed partial class PlannerMode
         if (kind is { } k)
         {
             d.Parts.Add(NewPart(d, k));
-            _part = d.Parts.Count - 1;
+            ChoosePart(d.Parts.Count - 1, add: false);
             ApplyDraft(s, d);
         }
         else if (d.Plot is { } plot)
         {
             if (plot.Steps == GateSteps.None) plot.Steps = GateSteps.Stairs;
             if (plot.GateWidthCells == 0) plot.GateWidthCells = 4;
-            _part = PartSteps;
+            ChoosePart(PartSteps, add: false);
             ApplyDraft(s, d);
         }
         else if (d.Road?.Bridge is { } bridge)
         {
-            _part = PartPiers;
+            ChoosePart(PartPiers, add: false);
             ApplyBridge(s, d.Road, bridge with { PierSpacingCells = 16 }, "");
         }
     }
@@ -427,16 +433,21 @@ internal sealed partial class PlannerMode
         var g = _g;
         g.Frame(x, y, w, h, PointerIn(x, y, w, h));
         float ix = x + 24, iw = w - 48;
-        var name = PartName(d, _part);
+        var several = _alsoParts.Count > 0;
+        // Of several parts, the first one that has a material.
+        var lead = several && MaterialOfPart(d, _part) is null ? PartsOf(d).FirstOrDefault(p => IsChosen(p) && MaterialOfPart(d, p) is not null, _part) : _part;
+        var name = several ? $"{_alsoParts.Count + 1} Parts" : PartName(d, _part);
         var at = ix + g.Text($"Material for {name}", ix, y + 40, 20, GameLook.Ink, bold: true, maxW: iw * 0.36f) + 16;
-        if (MaterialOfPart(d, _part) is not { } has)
+        if (MaterialOfPart(d, lead) is not { } has)
         {
-            g.Wrapped(d.Parts[_part].Kind == RoadBoxKind.Water
+            g.Wrapped(d.Parts[lead].Kind == RoadBoxKind.Water
                     ? "Water needs no material. Choose a wall, the bed or a path to change what it is made of. Blocks keep the water in."
                     : "This part is dug out, so it needs no material. Choose another part to change what it is made of.",
                 ix, y + 72, iw, 18, GameLook.Sub);
             return;
         }
+        // Different materials: none of them is marked, so that any of them can be clicked.
+        if (several && PartsOf(d).Any(p => IsChosen(p) && MaterialOfPart(d, p) is { } other && other != has)) has = 0;
 
         (string Label, MaterialFilter Filter)[] tabs = [("ALL", MaterialFilter.All), ("ROADS", MaterialFilter.Roads), ("BLOCKS", MaterialFilter.Blocks), ("TERRAIN", MaterialFilter.Terrain)];
         for (var i = 0; i < tabs.Length; i++)
@@ -458,10 +469,10 @@ internal sealed partial class PlannerMode
         var rowY = y + 72;
         at = ix;
         var (follows, own) = Follows(d, _part);
-        if (follows.Length > 0)
+        if (follows.Length > 0 && !several)
         {
             var bw = g.Measure(follows, 16, bold: true) + 58;
-            if (g.Button("D.follow", at, rowY, bw, 42, follows, icon: Icon.Refresh, enabled: own, size: 16)) SetMaterial(s, d, _part, 0);
+            if (g.Button("D.follow", at, rowY, bw, 42, follows, icon: Icon.Refresh, enabled: own, size: 16)) SetMaterials(s, d, 0);
             g.Tooltip(own ? "Follows that part again when its material changes" : "It follows that part now");
             at += bw + 16;
         }
@@ -478,7 +489,7 @@ internal sealed partial class PlannerMode
             g.ItemIcon(FindMaterialItemId(m), at + 21, rowY + 21, 32);
             if (hit.Focused) g.FocusRing(at, rowY, 42, 42);
             g.Tooltip(ResolveMaterialName(m));
-            if (hit.Clicked && m != has) SetMaterial(s, d, _part, m);
+            if (hit.Clicked && m != has) SetMaterials(s, d, m);
             at += 50;
         }
 
@@ -517,7 +528,7 @@ internal sealed partial class PlannerMode
             var m = _shownMaterials[i];
             float cx = ix + i % columns * (cellW + gap), cy = top + i / columns * (cellH + gap);
             var hit = g.Hit($"D.material.{m.MaterialId}", cx, cy, cellW, cellH);
-            if (hit.Clicked && m.MaterialId != has) SetMaterial(s, d, _part, m.MaterialId);
+            if (hit.Clicked && m.MaterialId != has) SetMaterials(s, d, m.MaterialId);
             if (!g.InView(cy, cellH)) continue;
             var on = m.MaterialId == has;
             g.Rect(cx, cy, cellW, cellH, on ? GameLook.FocusFill : hit.Hovered ? GameLook.Hover : GameLook.Field);
@@ -532,21 +543,19 @@ internal sealed partial class PlannerMode
         g.EndScroll(top + rows * (cellH + gap));
     }
 
-    private void SetMaterial(PlannerClientConfig s, Draft d, int part, byte material)
+    /// <summary>Gives the selected parts this material, those that have one.</summary>
+    private void SetMaterials(PlannerClientConfig s, Draft d, byte material)
     {
-        if (part == PartPiers && d.Road?.Bridge is { } bridge)
+        foreach (var part in PartsOf(d).ToList())
         {
-            ApplyBridge(s, d.Road, bridge with { PierMaterialId = material }, "");
-            return;
+            if (!IsChosen(part) || MaterialOfPart(d, part) is null) continue;
+            if (part == PartPad) d.Plot!.PadMaterial = material;
+            else if (part == PartFoundation) d.Plot!.PadFoundationMaterial = material;
+            else if (part == PartSteps) d.Plot!.StepMaterial = material;
+            else if (part >= 0) d.Parts[part] = d.Parts[part] with { MaterialId = material };
         }
-        if (d.Plot is { } plot)
-        {
-            if (part == PartPad) plot.PadMaterial = material;
-            else if (part == PartFoundation) plot.PadFoundationMaterial = material;
-            else if (part == PartSteps) plot.StepMaterial = material;
-        }
-        if (part >= 0) d.Parts[part] = d.Parts[part] with { MaterialId = material };
-        ApplyDraft(s, d);
+        if (IsChosen(PartPiers) && d.Road?.Bridge is { } bridge) ApplyBridge(s, d.Road, bridge with { PierMaterialId = material }, "");
+        else ApplyDraft(s, d);
     }
 
     /// <summary>Null for a part that has no material.</summary>
@@ -646,12 +655,12 @@ internal sealed partial class PlannerMode
         g.Heading("Parts", ix, at, iw, $"{PartsOf(d).Count()}");
         at += 14;
         const float rowH = 42;
-        var chosen = _part;
+        var clicked = PartNone;
         foreach (var part in PartsOf(d))
         {
             var hit = g.Hit($"D.part.{part}", ix, at, iw, rowH - 1);
-            if (hit.Clicked) chosen = part;
-            var on = part == _part;
+            if (hit.Clicked) clicked = part;
+            var on = IsChosen(part);
             if (g.InView(at, rowH))
             {
                 if (on) g.Rect(ix, at, iw, rowH - 1, GameLook.SelBar.WithAlpha(58));
@@ -669,9 +678,9 @@ internal sealed partial class PlannerMode
         }
 
         at += 22;
-        g.Heading(PartName(d, _part), ix, at, iw, "Selected");
+        g.Heading(_alsoParts.Count > 0 ? $"{_alsoParts.Count + 1} Parts" : PartName(d, _part), ix, at, iw, "Selected");
         at += 13;
-        at = _part switch
+        at = _alsoParts.Count > 0 ? DrawSeveralOptions(s, d, ix, at, iw) : _part switch
         {
             PartPad or PartFoundation => DrawPadOptions(s, d, ix, at, iw),
             PartSteps => DrawStepOptions(s, d, ix, at, iw),
@@ -694,7 +703,7 @@ internal sealed partial class PlannerMode
         at += 10;
         _partsHeight = at - top;
         g.EndScroll(at);
-        _part = HasPart(d, chosen) ? chosen : _part;
+        if (HasPart(d, clicked)) ChoosePart(clicked, g.Ui.HeldMods.HasFlag(KeyMods.Shift));
     }
 
     private int StepRow(string id, float x, ref float y, float w, ArtPiece icon, string label, string value, bool less, bool more)
@@ -755,6 +764,28 @@ internal sealed partial class PlannerMode
         y += 8;
         y += _g.Wrapped(note, x, y, w, 16.5f, GameLook.Sub) + 10;
         if (_g.Button("D.delete", x, y, w, 42, $"Remove {PartName(d, PartSteps)}", GameLook.Look.Danger, Icon.Trash, "Del", size: 17)) DeletePart(s, d);
+        return y + 42;
+    }
+
+    private float DrawSeveralOptions(PlannerClientConfig s, Draft d, float x, float y, float w)
+    {
+        var g = _g;
+        y += 8;
+        y += g.Wrapped("Drag them in the picture, or choose one material for all of them. Shift-click adds a part or takes it out.", x, y, w, 16.5f, GameLook.Sub) + 10;
+        List<(int Part, CrossSectionBox From)> boxes = [];
+        for (var i = 0; i < d.Parts.Count; i++)
+            if (IsChosen(i)) boxes.Add((i, d.Parts[i]));
+        var outwards = d.Plot is not null || boxes.Exists(b => b.From.HasDistinctMirror);
+        var half = (w - 8) / 2;
+        int dx = 0, dy = 0;
+        if (g.Button("D.inward", x, y, half, 40, outwards ? "Inward" : "Left", enabled: boxes.Count > 0, size: 16.5f)) dx = -1;
+        if (g.Button("D.outward", x + half + 8, y, half, 40, outwards ? "Outward" : "Right", enabled: boxes.Count > 0, size: 16.5f)) dx = 1;
+        y += 46;
+        if (g.Button("D.up", x, y, half, 40, "Up", enabled: boxes.Count > 0, size: 16.5f)) dy = 1;
+        if (g.Button("D.down", x + half + 8, y, half, 40, "Down", enabled: boxes.Count > 0, size: 16.5f)) dy = -1;
+        y += 46;
+        if ((dx != 0 || dy != 0) && MoveParts(d, boxes, dx, dy, rightSide: true)) ApplyDraft(s, d);
+        if (g.Button("D.delete", x, y, w, 42, $"Delete {_alsoParts.Count + 1} Parts", GameLook.Look.Danger, Icon.Trash, "Del", size: 17)) DeletePart(s, d);
         return y + 42;
     }
 
@@ -861,6 +892,11 @@ internal sealed partial class PlannerMode
     private void DeletePart(PlannerClientConfig s, Draft d)
     {
         CancelCutawayDrag();
+        if (_alsoParts.Count > 0)
+        {
+            DeleteParts(s, d);
+            return;
+        }
         if (_part == PartPiers && d.Road?.Bridge is { } bridge)
         {
             _part = 0;
@@ -878,6 +914,19 @@ internal sealed partial class PlannerMode
             _part = d.Parts.Count == 0 ? PartPad : Math.Min(_part, d.Parts.Count - 1);
             ApplyDraft(s, d);
         }
+    }
+
+    /// <summary>All that are selected. A pad and its foundation can't go, and a road keeps at least one part.</summary>
+    private void DeleteParts(PlannerClientConfig s, Draft d)
+    {
+        var gone = PartsOf(d).Where(IsChosen).ToList();
+        if (d.Plot is null && gone.Count(part => part >= 0) == d.Parts.Count) gone.Remove(FirstPart(d));
+        var piers = gone.Contains(PartPiers) ? d.Road?.Bridge : null;
+        if (gone.Contains(PartSteps)) d.Plot!.Steps = GateSteps.None;
+        foreach (var part in gone.Where(part => part >= 0).OrderDescending()) d.Parts.RemoveAt(part);
+        ChoosePart(PartNone, add: false); // the page picks another one
+        if (piers is not null) ApplyBridge(s, d.Road!, piers with { PierSpacingCells = 0 }, "");
+        else ApplyDraft(s, d);
     }
 
     // ---- the plot being edited ----
