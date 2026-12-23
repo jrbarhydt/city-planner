@@ -22,6 +22,7 @@ Plan and build roads across your Enshrouded bases from a top-down topographic ma
   - Left-click a waypoint while drawing a line: connect the line to it
   - Left-click a planned or built road, canal, bridge or plot: edit it · `Del`: delete it
   - Left-click & hold on a waypoint: drag node (with the Plots tool, hold inside a plot to move all of it)
+  - On a plot's outline: click `+` to add a gate, drag a gate along the wall or to another side, right-click it to remove it
   - Right-click map: finish current road chain; what you drew stays selected, and another right-click lets go of it
   - `Space`: build the plan
   - `WASD` or Right/Middle-drag: pan map

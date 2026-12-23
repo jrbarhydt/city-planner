@@ -235,9 +235,17 @@ internal sealed partial class PlannerMode(
     /// <summary>Once: the road and bridge last used get the new, wider size of the built-in style they came from.</summary>
     private static bool WidenKeptStyles(PlannerClientConfig s)
     {
-        const int current = 1;
+        const int current = 2;
         if (s.StyleSizes >= current) return false;
+        var before = s.StyleSizes;
         s.StyleSizes = current;
+        // The plot in hand is from before there were stairs. They only show where the plot is higher or lower than the ground.
+        if (PlotProfile.TryParseData(s.CurrentPlotProfile, 0, out var plot) && plot is not null)
+        {
+            plot.Steps = GateSteps.Stairs;
+            plot.SaveToConfig(s);
+        }
+        if (before >= 1) return true;
         if (s.CurrentBoxes.Count == 0)
         {
             if (s.RoadWidthMetres == 3) s.RoadWidthMetres = 4;

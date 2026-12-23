@@ -592,7 +592,7 @@ internal sealed class PlannerRegistry(Logger log)
         return string.Join("\t",
             pp.Profile.FallbackMaterial.ToString(CultureInfo.InvariantCulture),
             pp.Shape.IsRectangle ? "1" : "0",
-            pp.Shape.GateEdgeIndex.ToString(CultureInfo.InvariantCulture),
+            pp.Shape.FormatGates(),
             profStr,
             pts);
     }
@@ -607,11 +607,11 @@ internal sealed class PlannerRegistry(Logger log)
             if (parts.Length < 5) return false;
             if (!byte.TryParse(parts[0], CultureInfo.InvariantCulture, out var fb)) return false;
             var isRect = parts[1] == "1";
-            if (!int.TryParse(parts[2], CultureInfo.InvariantCulture, out var gate)) return false;
+            if (PlotShape.ParseGates(parts[2]) is not { } gates) return false;
             if (!PlotProfile.TryParseData(parts[3], fb, out var prof) || prof is null) return false;
             var pts = ParsePoints(parts[4]);
             if (pts.Count < 3) return false;
-            item = new BuiltNetworkItem(rec.Id, null, new PlannedPlot(prof, new PlotShape(isRect, pts, gate), rec.StyleName));
+            item = new BuiltNetworkItem(rec.Id, null, new PlannedPlot(prof, new PlotShape(isRect, pts, gates), rec.StyleName));
             return true;
         }
         else

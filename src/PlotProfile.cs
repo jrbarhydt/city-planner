@@ -3,21 +3,29 @@ using Kiln;
 
 namespace CityPlanner;
 
+/// <summary>An opening in a plot's wall: which side it is on, and how far along it (0 to 1).</summary>
+public readonly record struct PlotGate(int Edge, float At);
+
+public enum GateSteps : byte { None = 0, Stairs = 1, Ramp = 2 }
+
 /// <summary>One planned building plot on the map (axis-aligned rectangle or freeform polygon).</summary>
 public sealed class PlotShape
 {
     public bool IsRectangle { get; set; }
     public List<RoadPoint> Points { get; }
-    public int GateEdgeIndex { get; set; }
+    public List<PlotGate> Gates { get; }
 
-    public PlotShape(bool isRectangle, List<RoadPoint>? points = null, int gateEdgeIndex = 0)
+    public const int MaxGates = 8;
+
+    /// <param name="gates">Left out: one gate in the middle of the first side.</param>
+    public PlotShape(bool isRectangle, List<RoadPoint>? points = null, List<PlotGate>? gates = null)
     {
         IsRectangle = isRectangle;
         Points = points ?? [];
-        GateEdgeIndex = gateEdgeIndex;
+        Gates = gates ?? [new PlotGate(0, 0.5f)];
     }
 
-    public static PlotShape FromRectangle(RoadPoint a, RoadPoint b, int gateEdgeIndex = 0)
+    public static PlotShape FromRectangle(RoadPoint a, RoadPoint b)
     {
         var x0 = Math.Min(a.CellX, b.CellX);
         var x1 = Math.Max(a.CellX, b.CellX);
@@ -29,10 +37,28 @@ public sealed class PlotShape
             new(x1, z0),
             new(x1, z1),
             new(x0, z1),
-        ], gateEdgeIndex);
+        ]);
     }
 
-    public PlotShape Clone() => new(IsRectangle, [.. Points], GateEdgeIndex);
+    public PlotShape Clone() => new(IsRectangle, [.. Points], [.. Gates]);
+
+    public string FormatGates() => string.Join(",", Gates.Take(MaxGates).Select(g =>
+        g.Edge.ToString(CultureInfo.InvariantCulture) + ":" + g.At.ToString("0.####", CultureInfo.InvariantCulture)));
+
+    /// <summary>Also reads the single side number that was kept before a plot could have more gates.</summary>
+    public static List<PlotGate>? ParseGates(string raw)
+    {
+        var gates = new List<PlotGate>();
+        foreach (var part in raw.Split(',', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var pair = part.Split(':');
+            var at = 0.5f;
+            if (!int.TryParse(pair[0], CultureInfo.InvariantCulture, out var edge)) return null;
+            if (pair.Length > 1 && !float.TryParse(pair[1], CultureInfo.InvariantCulture, out at)) return null;
+            if (gates.Count < MaxGates) gates.Add(new PlotGate(edge, float.IsFinite(at) ? Math.Clamp(at, 0f, 1f) : 0.5f));
+        }
+        return gates;
+    }
 }
 
 /// <summary>One planned building plot paired with its own profile snapshot so mixed plot styles can coexist in one blueprint.</summary>
@@ -66,6 +92,12 @@ public sealed class PlotProfile
     public bool CarvePadAbove { get; set; }
     public int ElevationOffsetCells { get; set; }
     public int GateWidthCells { get; set; }
+    /// <summary>What leads from a gate to the ground when the pad is higher or lower.</summary>
+    public GateSteps Steps { get; set; }
+    /// <summary>0: taken from the pad or its foundation.</summary>
+    public byte StepMaterial { get; set; }
+    /// <summary>Posts on the corners and beside the gates.</summary>
+    public bool Posts { get; set; }
     public List<CrossSectionBox> PerimeterBoxes { get; }
 
     public PlotProfile(
@@ -77,7 +109,10 @@ public sealed class PlotProfile
         bool carvePadAbove,
         int elevationOffsetCells,
         int gateWidthCells,
-        List<CrossSectionBox> perimeterBoxes)
+        List<CrossSectionBox> perimeterBoxes,
+        GateSteps steps = GateSteps.Stairs,
+        byte stepMaterial = 0,
+        bool posts = false)
     {
         FallbackMaterial = fallbackMaterial;
         PadMaterial = padMaterial;
@@ -88,11 +123,42 @@ public sealed class PlotProfile
         ElevationOffsetCells = Math.Clamp(elevationOffsetCells, MinOffsetCells, MaxOffsetCells);
         GateWidthCells = Math.Clamp(gateWidthCells, 0, MaxGateCells);
         PerimeterBoxes = perimeterBoxes;
+        Steps = steps;
+        StepMaterial = stepMaterial;
+        Posts = posts;
     }
 
     public byte EffectivePadMaterial => PadMaterial != 0 ? PadMaterial : FallbackMaterial;
     public byte EffectiveFoundationMaterial => PadFoundationMaterial != 0 ? PadFoundationMaterial : EffectivePadMaterial;
     public byte EffectivePerimeterMaterial(CrossSectionBox box) => box.MaterialId != 0 ? box.MaterialId : EffectiveFoundationMaterial;
+
+    /// <summary>Stairs are made of blocks and ramps of ground, which can slope, where the plot has them.</summary>
+    public byte EffectiveStepMaterial
+    {
+        get
+        {
+            if (StepMaterial != 0) return StepMaterial;
+            var ground = Steps == GateSteps.Ramp;
+            foreach (var m in (ReadOnlySpan<byte>)[EffectivePadMaterial, EffectiveFoundationMaterial])
+                if (m != 0 && m < 128 == ground) return m;
+            if (!ground)
+                foreach (var b in PerimeterBoxes)
+                    if (!b.IsFluidOrAir && EffectivePerimeterMaterial(b) >= 128) return EffectivePerimeterMaterial(b);
+            return EffectivePadMaterial;
+        }
+    }
+
+    /// <summary>The highest part around the plot, whose height and material the posts follow.</summary>
+    public CrossSectionBox? HighestPart
+    {
+        get
+        {
+            CrossSectionBox? top = null;
+            foreach (var b in PerimeterBoxes)
+                if (!b.IsFluidOrAir && (top is null || b.MaxY > top.MaxY)) top = b;
+            return top;
+        }
+    }
 
     public bool HasWater
     {
@@ -172,7 +238,8 @@ public sealed class PlotProfile
         CarvePadAbove,
         ElevationOffsetCells,
         GateWidthCells,
-        PerimeterBoxes.Select(b => b with { }).ToList());
+        PerimeterBoxes.Select(b => b with { }).ToList(),
+        Steps, StepMaterial, Posts);
 
     public string FormatData()
     {
@@ -183,7 +250,10 @@ public sealed class PlotProfile
             FillPadToGround ? "1" : "0",
             CarvePadAbove ? "1" : "0",
             ElevationOffsetCells.ToString(CultureInfo.InvariantCulture),
-            GateWidthCells.ToString(CultureInfo.InvariantCulture));
+            GateWidthCells.ToString(CultureInfo.InvariantCulture),
+            ((int)Steps).ToString(CultureInfo.InvariantCulture),
+            StepMaterial.ToString(CultureInfo.InvariantCulture),
+            Posts ? "1" : "0");
         var boxes = string.Join(";", PerimeterBoxes.Take(MaxPerimeterBoxes).Select(b => b.Clamped().Format()));
         return $"{header}##{boxes}";
     }
@@ -205,6 +275,15 @@ public sealed class PlotProfile
         if (!int.TryParse(h[5], CultureInfo.InvariantCulture, out var elevOff)) return false;
         if (!int.TryParse(h[6], CultureInfo.InvariantCulture, out var gateW)) return false;
 
+        // Plots from before there were steps have none.
+        var steps = GateSteps.None;
+        byte stepMat = 0;
+        if (h.Length >= 10)
+        {
+            if (byte.TryParse(h[7], CultureInfo.InvariantCulture, out var kind) && kind <= (byte)GateSteps.Ramp) steps = (GateSteps)kind;
+            byte.TryParse(h[8], CultureInfo.InvariantCulture, out stepMat);
+        }
+
         var boxes = new List<CrossSectionBox>();
         var boxPart = raw[(sep + 2)..];
         if (!string.IsNullOrWhiteSpace(boxPart))
@@ -214,7 +293,7 @@ public sealed class PlotProfile
                     boxes.Add(b with { Mirror = false });
         }
 
-        profile = new PlotProfile(fallbackMaterial, padMat, foundMat, padThick, fillGround, carveAbove, elevOff, gateW, boxes);
+        profile = new PlotProfile(fallbackMaterial, padMat, foundMat, padThick, fillGround, carveAbove, elevOff, gateW, boxes, steps, stepMat, h.Length >= 10 && h[9] == "1");
         return true;
     }
 
@@ -347,7 +426,7 @@ internal sealed record PlotPreset(string Name, PlotProfile Profile, bool BuiltIn
                     new("Retaining Wall", RoadBoxKind.Foundation, 0, 2, -4, 1, foundMat, Mirror: false, FillToGround: true, CarveAbove: false),
                     new("Parapet Wall", RoadBoxKind.Wall, 0, 1, 1, 6, wallMat, Mirror: false, FillToGround: false, CarveAbove: true),
                     new("Battlement Cap", RoadBoxKind.Curb, 0, 1, 6, 7, capMat, Mirror: false, FillToGround: false, CarveAbove: false),
-                ]);
+                ], posts: true);
         }),
     ];
 

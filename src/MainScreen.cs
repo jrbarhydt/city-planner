@@ -672,8 +672,26 @@ internal sealed partial class PlannerMode
                 plot.ElevationOffsetCells > PlotProfile.MinOffsetCells, plot.ElevationOffsetCells < PlotProfile.MaxOffsetCells);
             var gate = Step("L.gate", Icon.Gate, "Gate width", plot.GateWidthCells > 0 ? $"{plot.GateWidthMetres:0.#} m" : "None",
                 plot.GateWidthCells > 0, plot.GateWidthCells < PlotProfile.MaxGateCells);
-            if (raise != 0 || gate != 0)
+            var steps = -1;
+            var posts = false;
+            if (plot.GateWidthCells > 0)
             {
+                steps = Choice("L.steps", Icon.Slope, "At the gate", ["None", "Stairs", "Ramp"], (int)plot.Steps);
+                g.Tooltip("Leads down from a raised plot or up from a sunken one, as far as the ground there. On level ground there is nothing to build.");
+            }
+            if (plot.HighestPart is not null)
+                posts = Switched("L.posts", Icon.Elevation, "Posts", plot.Posts, "Posts on the corners and on both sides of each gate, a little higher than the wall.");
+            if (raise != 0 || gate != 0 || steps >= 0 || posts)
+            {
+                if (posts) plot.Posts = !plot.Posts;
+                if (steps >= 0)
+                {
+                    plot.Steps = (GateSteps)steps;
+                    plot.StepMaterial = 0;
+                    // A ramp needs a material that can slope.
+                    if (plot.Steps == GateSteps.Ramp && plot.EffectiveStepMaterial >= 128)
+                        plot.StepMaterial = _materials?.Where(m => m.IsRoadTerrain && IsMaterialAllowed(m.MaterialId)).Select(m => m.MaterialId).FirstOrDefault() ?? 0;
+                }
                 plot.ElevationOffsetCells += raise;
                 if (gate != 0)
                 {

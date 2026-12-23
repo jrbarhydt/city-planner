@@ -1335,7 +1335,7 @@ internal sealed class RoadPlanner(
                 {
                     anyCarve = true;
                     var cLo = padHi + 1;
-                    var cHi = padHi + PlotGeometry.PlotHeadroomCells;
+                    var cHi = padHi + PlotGeometry.HeadroomCells(profile);
                     if (cLo < carveLo) carveLo = cLo;
                     if (cHi > carveHi) carveHi = cHi;
                     if (cHi > checkHi) checkHi = cHi;
@@ -2128,6 +2128,74 @@ internal sealed class RoadPlanner(
             var waterLo = int.MaxValue;
             var waterHi = int.MinValue;
 
+            // Stairs, ramps and posts of a plot, and the crossing where a gate leads over a moat.
+            void ApplyPlotPart(PlotColumnEntry col, PlotProfile p, int owner)
+            {
+                var baseY = (int)MathF.Floor(col.SurfaceY);
+
+                void Put(int y, byte mat, byte terrainFill = 255)
+                {
+                    if (y < minY || y > maxY) return;
+                    colWrites[y] = (Voxel.Of(mat, mat >= 128 ? (byte)0 : terrainFill), owner);
+                    if (y < checkLo) checkLo = y;
+                    if (y > checkHi) checkHi = y;
+                    anyWork = true;
+                }
+
+                void FillDown(int y, byte mat)
+                {
+                    for (var end = y - RoadGeometry.MaxEmbankmentCells * 2; y > end && y >= minY; y--)
+                    {
+                        if (y > maxY || colWrites.ContainsKey(y)) continue;
+                        var old = voxels[colOffset + (y - minY) * spanX];
+                        if (IsSolid(old) || old.IsBuilding) break;
+                        Put(y, mat);
+                    }
+                }
+
+                void ClearAbove(int y)
+                {
+                    anyCarve = true;
+                    carveLo = Math.Min(carveLo, y + 1);
+                    carveHi = Math.Max(carveHi, y + PlotGeometry.HeadroomCells(p));
+                    checkHi = Math.Max(checkHi, y + RoadGeometry.HeadroomCells);
+                }
+
+                if (col.Part == PlotPart.Step)
+                {
+                    var mat = p.EffectiveStepMaterial;
+                    var slopes = p.Steps == GateSteps.Ramp && mat < 128;
+                    Put(baseY, mat, slopes ? (byte)Math.Clamp((int)MathF.Round(136f + (col.SurfaceY - baseY) * 119f), 136, 255) : (byte)255);
+                    if (slopes) Put(baseY - 1, mat);
+                    FillDown(slopes ? baseY - 2 : baseY - 1, slopes ? mat : p.EffectiveFoundationMaterial);
+                    ClearAbove(baseY);
+                }
+                else if (col.Part == PlotPart.StepWall)
+                {
+                    var mat = p.HighestPart is { } wall ? p.EffectivePerimeterMaterial(wall) : p.EffectiveFoundationMaterial;
+                    for (var y = baseY; y <= col.PartTop; y++) Put(y, mat);
+                }
+                else if (col.Part == PlotPart.Post && p.HighestPart is { } highest)
+                {
+                    var body = highest;
+                    foreach (var b in p.PerimeterBoxes)
+                        if (b.Kind == RoadBoxKind.Wall && (body.Kind != RoadBoxKind.Wall || b.HeightCells > body.HeightCells)) body = b;
+                    for (var y = baseY; y < col.PartTop; y++) Put(y, p.EffectivePerimeterMaterial(body));
+                    Put(col.PartTop, p.EffectivePerimeterMaterial(highest));
+                    FillDown(baseY - 1, p.EffectivePerimeterMaterial(body));
+                }
+                else if (col.InGate)
+                {
+                    ClearAbove(baseY);
+                    foreach (var b in p.PerimeterBoxes)
+                    {
+                        if (!b.IsFluidOrAir || b.MinY > 0 || col.SignedEdgeDistCells < b.MinX || col.SignedEdgeDistCells > b.MaxX) continue;
+                        Put(baseY, p.EffectiveFoundationMaterial >= 128 ? p.EffectiveFoundationMaterial : p.EffectiveStepMaterial);
+                        break;
+                    }
+                }
+            }
+
             // Helper to apply one RoadCell layer using its own PlannedChain's RoadProfile.
             void ApplyRoadLayer(RoadCell rCell)
             {
@@ -2462,7 +2530,7 @@ internal sealed class RoadPlanner(
                     {
                         anyCarve = true;
                         var cLo = padHi + 1;
-                        var cHi = padHi + PlotGeometry.PlotHeadroomCells;
+                        var cHi = padHi + PlotGeometry.HeadroomCells(pProf);
                         if (cLo < carveLo) carveLo = cLo;
                         if (cHi > carveHi) carveHi = cHi;
                         if (cHi > checkHi) checkHi = cHi;
@@ -2529,6 +2597,9 @@ internal sealed class RoadPlanner(
                     }
                 }
             }
+
+            if (plotOwnerSlot != int.MinValue && plotFp.Columns!.TryGetValue((cx, cz), out var part))
+                ApplyPlotPart(part, plots[part.PlotIndex].Profile, plotOwnerSlot);
 
             // 2. Apply underpass channel (e.g. canal beneath bridge), snapshotting what it wrote so if the overpass
             // bridge is later restyled or removed, its voxels revert to the canal's air/water instead of pre-canal grass!

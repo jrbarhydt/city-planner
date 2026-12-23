@@ -519,7 +519,7 @@ internal static class PlotWire
         for (var i = 0; i < count; i++)
         {
             var plot = plots[i];
-            w.Bool(plot.IsRectangle).Int32(plot.GateEdgeIndex);
+            w.Bool(plot.IsRectangle).String(plot.FormatGates());
             var ptCount = Math.Min(plot.Points.Count, MaxPointsPerPlot);
             w.UInt16((ushort)ptCount);
             for (var j = 0; j < ptCount; j++)
@@ -534,26 +534,28 @@ internal static class PlotWire
         for (var i = 0; i < count; i++)
         {
             var isRect = r.Bool();
-            var gateEdge = r.Int32();
+            var gates = PlotShape.ParseGates(r.String(200));
             var ptCount = Math.Min((int)r.UInt16(), MaxPointsPerPlot);
             var pts = new List<RoadPoint>(ptCount);
             for (var j = 0; j < ptCount; j++)
                 pts.Add(new RoadPoint(r.Int32(), r.Int32()));
-            list.Add(new PlotShape(isRect, pts, gateEdge));
+            list.Add(new PlotShape(isRect, pts, gates));
         }
         return list;
     }
 
     public static void WriteProfile(NetWriter w, PlotProfile p)
     {
-        byte flags = (byte)((p.FillPadToGround ? 1 : 0) | (p.CarvePadAbove ? 2 : 0));
+        byte flags = (byte)((p.FillPadToGround ? 1 : 0) | (p.CarvePadAbove ? 2 : 0) | (p.Posts ? 4 : 0));
         w.Byte(p.FallbackMaterial)
          .Byte(p.PadMaterial)
          .Byte(p.PadFoundationMaterial)
          .Byte((byte)Math.Clamp(p.PadThicknessCells, 1, 4))
          .Byte(flags)
          .Int32(Math.Clamp(p.ElevationOffsetCells, PlotProfile.MinOffsetCells, PlotProfile.MaxOffsetCells))
-         .Int32(Math.Clamp(p.GateWidthCells, 0, PlotProfile.MaxGateCells));
+         .Int32(Math.Clamp(p.GateWidthCells, 0, PlotProfile.MaxGateCells))
+         .Byte((byte)p.Steps)
+         .Byte(p.StepMaterial);
 
         var count = Math.Min(p.PerimeterBoxes.Count, PlotProfile.MaxPerimeterBoxes);
         w.Byte((byte)count);
@@ -581,6 +583,8 @@ internal static class PlotWire
         var flags = r.Byte();
         var elevOff = Math.Clamp(r.Int32(), PlotProfile.MinOffsetCells, PlotProfile.MaxOffsetCells);
         var gateW = Math.Clamp(r.Int32(), 0, PlotProfile.MaxGateCells);
+        var steps = (GateSteps)Math.Min(r.Byte(), (byte)GateSteps.Ramp);
+        var stepMat = r.Byte();
         var count = Math.Min((int)r.Byte(), PlotProfile.MaxPerimeterBoxes);
         var boxes = new List<CrossSectionBox>(count);
         for (var i = 0; i < count; i++)
@@ -599,7 +603,7 @@ internal static class PlotWire
                 FillToGround: (bf & 2) != 0,
                 CarveAbove: (bf & 4) != 0).Clamped());
         }
-        return new PlotProfile(fallback, padMat, foundMat, padThick, (flags & 1) != 0, (flags & 2) != 0, elevOff, gateW, boxes);
+        return new PlotProfile(fallback, padMat, foundMat, padThick, (flags & 1) != 0, (flags & 2) != 0, elevOff, gateW, boxes, steps, stepMat, (flags & 4) != 0);
     }
 }
 
@@ -696,7 +700,7 @@ internal static class BlueprintWire
         {
             var pp = list[i];
             PlotWire.WriteProfile(w, pp.Profile);
-            w.String(pp.StyleName).Int64(pp.ReplacingEntryId).Bool(pp.Shape.IsRectangle).Int32(pp.Shape.GateEdgeIndex);
+            w.String(pp.StyleName).Int64(pp.ReplacingEntryId).Bool(pp.Shape.IsRectangle).String(pp.Shape.FormatGates());
             var ptCount = Math.Min(pp.Shape.Points.Count, PlotWire.MaxPointsPerPlot);
             w.UInt16((ushort)ptCount);
             for (var j = 0; j < ptCount; j++)
@@ -714,12 +718,12 @@ internal static class BlueprintWire
             var style = r.String(64);
             var replacingId = r.Int64();
             var isRect = r.Bool();
-            var gateEdge = r.Int32();
+            var gates = PlotShape.ParseGates(r.String(200));
             var ptCount = Math.Min((int)r.UInt16(), PlotWire.MaxPointsPerPlot);
             var pts = new List<RoadPoint>(ptCount);
             for (var j = 0; j < ptCount; j++)
                 pts.Add(new RoadPoint(r.Int32(), r.Int32()));
-            list.Add(new PlannedPlot(prof, new PlotShape(isRect, pts, gateEdge), style, replacingId));
+            list.Add(new PlannedPlot(prof, new PlotShape(isRect, pts, gates), style, replacingId));
         }
         return list;
     }

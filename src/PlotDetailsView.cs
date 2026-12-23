@@ -630,7 +630,7 @@ internal sealed partial class PlannerMode
             p.GateWidthCells = p.GateWidthCells > 0 ? 0 : 4;
             ApplyPlotProfileChange(s, p, immediatePreview: true, presetName: null);
         }
-        Tip(ui, "Opening width punched through perimeter walls on one side of the plot. Click an edge handle on the Map to move the gate.");
+        Tip(ui, "Opening width punched through perimeter walls on one side of the plot. On the map, drag a gate to move it and click + on another side to add one.");
         if (DrawButton(ui, "plot_gate_inc", "+", gx + stepBtnW + gap + valW + gap, curY, stepBtnW, btnH, u, false, enabled: p.GateWidthCells < PlotProfile.MaxGateCells))
         {
             p.GateWidthCells = Math.Clamp(p.GateWidthCells + 2, 4, PlotProfile.MaxGateCells);
@@ -885,7 +885,10 @@ internal sealed partial class PlannerMode
                 p.CarvePadAbove,
                 p.ElevationOffsetCells,
                 p.GateWidthCells,
-                bakedBoxes);
+                bakedBoxes,
+                p.Steps,
+                p.StepMaterial,
+                p.Posts);
             var formatted = new PlotPreset(trimmed, bakedProfile, BuiltIn: false).Format();
             var existingIdx = s.CustomPlotPresets.FindIndex(raw =>
                 PlotPreset.TryParse(raw, p.FallbackMaterial, out var ep) && ep is not null && ep.Name.Equals(trimmed, StringComparison.OrdinalIgnoreCase));

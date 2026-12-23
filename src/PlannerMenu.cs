@@ -27,7 +27,7 @@ internal sealed partial class PlannerMode
     private bool _leftButtonWasDown;
     private bool _padAWasDown;
 
-    private enum DragKind : byte { None = 0, Anchor = 1, Bend = 2, PlotCorner = 3, PlotGate = 4, PlotMove = 5 }
+    private enum DragKind : byte { None = 0, Anchor = 1, Bend = 2, PlotCorner = 3, PlotGate = 4, PlotMove = 5, PlotGateAdd = 6 }
     private Vector2 _plotMovePressed;            // where the button went down
     private RoadPoint? _plotMoveFrom;            // the map cell there
     private List<RoadPoint> _plotMovePoints = []; // and the plot's corners
@@ -451,6 +451,11 @@ internal sealed partial class PlannerMode
                     }
                 }
             }
+            else if (_dragKind == DragKind.PlotGate)
+            {
+                if (_dragChainIdx < _plots.Count && cursorCell is { } dragCell)
+                    DragGate(_plots[_dragChainIdx].Shape, _dragIndex, dragCell.WorldX, dragCell.WorldZ);
+            }
             else if (_dragChainIdx < _chains.Count)
             {
                 var draggedChain = _chains[_dragChainIdx].Chain;
@@ -491,6 +496,14 @@ internal sealed partial class PlannerMode
                 AddPlotPoint(new RoadPoint(cc.WorldX, cc.WorldZ));
             else
                 AddWaypoint(new RoadPoint(cc.WorldX, cc.WorldZ), joinsNode: _connectNode is not null);
+        }
+        else if (clickAction == MapClickAction.FinishChain && _pressedGate is var (ofPlot, gate) && ofPlot < _plots.Count)
+        {
+            SelectAndSyncPlanItem(SelectedPlanKind.Plot, ofPlot);
+            var gates = _plots[_selPlanIdx].Shape.Gates;
+            if (gate < gates.Count) gates.RemoveAt(gate);
+            MarkSelectedEditTouched();
+            OnPlanEdited(immediatePreview: true);
         }
         else if (clickAction == MapClickAction.FinishChain)
         {
@@ -576,6 +589,7 @@ internal sealed partial class PlannerMode
     private RoadPoint? TryGetCardinalOrigin()
     {
         if (_dragKind == DragKind.PlotMove) return _plotMoveFrom;
+        if (_dragKind == DragKind.PlotGate) return null;
         if (IsDraggingHandle && _dragKind == DragKind.PlotCorner && _dragChainIdx >= 0 && _dragChainIdx < _plots.Count)
         {
             var p = _plots[_dragChainIdx].Shape;
@@ -621,6 +635,43 @@ internal sealed partial class PlannerMode
         _plotMovePoints = [.. _plots[plotIdx].Shape.Points];
         _plotMoving = false;
     }
+
+    /// <summary>The gate goes to the nearest place on the plot's outline, on any side.</summary>
+    private void DragGate(PlotShape shape, int index, int cellX, int cellZ)
+    {
+        if (index < 0 || index >= shape.Gates.Count) return;
+        var (_, edge, along, length) = PlotGeometry.NearestEdge(cellX, cellZ, shape.Points);
+        if (length < 2f) return;
+        var gate = new PlotGate(edge, MathF.Round(along) / length);
+        if (shape.Gates[index] == gate) return;
+        shape.Gates[index] = gate;
+        MarkSelectedEditTouched();
+        OnPlanEdited(immediatePreview: false, recompositePng: false);
+    }
+
+    /// <summary>The handles on a plot's outline: one on each gate, and one on each side where another gate can be added.</summary>
+    private static void GateHandles(PlannedPlot plot, List<(DragKind Kind, int Index, int X, int Z)> into)
+    {
+        into.Clear();
+        if (plot.Profile.GateWidthCells <= 0) return;
+        var shape = plot.Shape;
+        var n = shape.Points.Count;
+        for (var i = 0; i < shape.Gates.Count; i++)
+            if (PlotGeometry.SpotOf(shape, shape.Gates[i], plot.Profile) is { } spot)
+                into.Add((DragKind.PlotGate, i, (int)MathF.Round(spot.X), (int)MathF.Round(spot.Z)));
+        var gates = into.Count;
+        for (var ei = 0; ei < n && shape.Gates.Count < PlotShape.MaxGates; ei++)
+        {
+            if (PlotGeometry.SpotOf(shape, new PlotGate(ei, 0.5f), plot.Profile) is not { } middle) continue;
+            var taken = false;
+            for (var i = 0; i < gates; i++)
+                taken |= float.Hypot(into[i].X - middle.X, into[i].Z - middle.Z) < plot.Profile.GateWidthCells + 4;
+            if (!taken) into.Add((DragKind.PlotGateAdd, ei, (int)MathF.Round(middle.X), (int)MathF.Round(middle.Z)));
+        }
+    }
+
+    private readonly List<(DragKind Kind, int Index, int X, int Z)> _gateHandles = [];
+    private (int Plot, int Gate)? _pressedGate;
 
     private void DragPlot(PlannedPlot plot, RoadPoint at, Vector2? pointer)
     {
@@ -757,13 +808,12 @@ internal sealed partial class PlannerMode
         {
             var pp = _plots[pi];
             var plot = pp.Shape;
-            var hasGate = pp.Profile.GateWidthCells > 0;
             var n = plot.Points.Count;
             if (n < 3) continue;
 
             var isSel = _selPlanKind == SelectedPlanKind.Plot && _selPlanIdx == pi;
             var isEdgeHov = (_hoverPlanEdgeKind == SelectedPlanKind.Plot && _hoverPlanEdgeIdx == pi) || (_hoverKind == DragKind.PlotMove && _hoverChainIdx == pi);
-            var outlineCol = (_dragKind is DragKind.PlotCorner or DragKind.PlotMove && _dragChainIdx == pi) || isSel
+            var outlineCol = (_dragKind is DragKind.PlotCorner or DragKind.PlotMove or DragKind.PlotGate && _dragChainIdx == pi) || isSel
                 ? Gold
                 : isEdgeHov
                     ? White
@@ -774,20 +824,16 @@ internal sealed partial class PlannerMode
             if (_hoverKind == DragKind.PlotMove && _hoverChainIdx == pi && !IsDraggingHandle && ui.Pointer is { } over)
                 DrawFloatingTag(ui, over.X, over.Y, $"Drag to move {ItemName(pp)}", Gold, drawX, drawY, mapRight, mapBottom, u);
 
-            // Edge midpoint gate handles when this plot's profile has an entrance opening.
-            if (hasGate)
+            GateHandles(pp, _gateHandles);
             {
-                var activeEdge = ((plot.GateEdgeIndex % n) + n) % n;
-                for (var ei = 0; ei < n; ei++)
+                foreach (var (kind, gi, mx, mz) in _gateHandles)
                 {
-                    var a = plot.Points[ei];
-                    var b = plot.Points[(ei + 1) % n];
-                    var mx = (a.CellX + b.CellX) / 2;
-                    var mz = (a.CellZ + b.CellZ) / 2;
                     if (!WorldCellToScreen(map, mx, mz, drawX, drawY, drawW, drawH, u0, v0, u1, v1, out var gx, out var gy)) continue;
 
-                    var isActive = ei == activeEdge;
-                    var isHov = _hoverKind == DragKind.PlotGate && _hoverChainIdx == pi && _hoverIndex == ei;
+                    var isActive = kind == DragKind.PlotGate;
+                    var isHov = IsDraggingHandle
+                        ? _dragKind == kind && _dragChainIdx == pi && _dragIndex == gi
+                        : _hoverKind == kind && _hoverChainIdx == pi && _hoverIndex == gi;
                     var r = isActive ? gateR * 1.15f : isHov ? gateR * 1.1f : gateR * 0.78f;
                     var fill = isActive ? AccentBlue : isHov ? Gold : new Color(36, 46, 68, 220);
                     var rim = isActive || isHov ? White : GoldSoft;
@@ -796,8 +842,14 @@ internal sealed partial class PlannerMode
                     ui.DrawRect(UiLayer.Window, gx - r, gy - r, gx + r, gy + r, fill, r, 0);
                     ui.DrawRect(UiLayer.Window, gx - r - 1f, gy - r - 1f, gx + r + 1f, gy + r + 1f, rim, r, isActive || isHov ? 1.8f : 1.1f);
 
+                    if (!isActive)
+                    {
+                        var arm = r * 0.62f;
+                        ui.DrawRect(UiLayer.Window, gx - arm, gy - 0.8f, gx + arm, gy + 0.8f, isHov ? new Color(20, 24, 34) : GoldSoft, 0, 0);
+                        ui.DrawRect(UiLayer.Window, gx - 0.8f, gy - arm, gx + 0.8f, gy + arm, isHov ? new Color(20, 24, 34) : GoldSoft, 0, 0);
+                    }
                     if (isHov && !IsDraggingHandle)
-                        DrawFloatingTag(ui, gx, gy, isActive ? $"Gate of {ItemName(pp)}" : "Click to put the gate here", AccentBlue, drawX, drawY, mapRight, mapBottom, u);
+                        DrawFloatingTag(ui, gx, gy, isActive ? "Drag to move this gate. Right-click to remove it." : "Click to add a gate here", AccentBlue, drawX, drawY, mapRight, mapBottom, u);
                 }
             }
 
@@ -1315,6 +1367,9 @@ internal sealed partial class PlannerMode
     {
         _connectNode = null;
         if (IsDraggingHandle) return;
+        // Nothing is hovered while a mouse button moves the view, so a right-click has to remember the gate it started on.
+        if (_hoverKind == DragKind.PlotGate) _pressedGate = (_hoverChainIdx, _hoverIndex);
+        else if (!_panning && !_orbiting3D) _pressedGate = null;
         _hoverKind = DragKind.None;
         _hoverChainIdx = -1;
         _hoverIndex = -1;
@@ -1378,7 +1433,6 @@ internal sealed partial class PlannerMode
             {
                 var pp = _plots[pi];
                 var plot = pp.Shape;
-                var hasGate = pp.Profile.GateWidthCells > 0;
                 var n = plot.Points.Count;
                 for (var ci = 0; ci < n; ci++)
                 {
@@ -1393,22 +1447,18 @@ internal sealed partial class PlannerMode
                         _hoverIndex = ci;
                     }
                 }
-                if (hasGate)
+                GateHandles(pp, _gateHandles);
                 {
-                    for (var ei = 0; ei < n; ei++)
+                    foreach (var (kind, gi, mx, mz) in _gateHandles)
                     {
-                        var a = plot.Points[ei];
-                        var b = plot.Points[(ei + 1) % n];
-                        var mx = (a.CellX + b.CellX) / 2;
-                        var mz = (a.CellZ + b.CellZ) / 2;
                         if (!WorldCellToScreen(map, mx, mz, drawX, drawY, drawW, drawH, u0, v0, u1, v1, out var sx, out var sy)) continue;
                         var dSq = (ptr.X - sx) * (ptr.X - sx) + (ptr.Y - sy) * (ptr.Y - sy);
                         if (dSq < bestDistSq)
                         {
                             bestDistSq = dSq;
-                            _hoverKind = DragKind.PlotGate;
+                            _hoverKind = kind;
                             _hoverChainIdx = pi;
-                            _hoverIndex = ei;
+                            _hoverIndex = gi;
                         }
                     }
                 }
@@ -1603,12 +1653,16 @@ internal sealed partial class PlannerMode
     /// <summary>The left button went down on the map: takes hold of what is under the pointer, or places a point.</summary>
     private MapClickAction PressMap(Vector2 pointer)
     {
-        if (_hoverKind == DragKind.PlotGate)
+        if (_hoverKind == DragKind.PlotGateAdd)
         {
             if (_hoverChainIdx < 0 || _hoverChainIdx >= _plots.Count) return MapClickAction.None;
             // Selecting can take another item out of the plan, so the place in the list is only right afterwards.
             SelectAndSyncPlanItem(SelectedPlanKind.Plot, _hoverChainIdx);
-            _plots[_selPlanIdx].Shape.GateEdgeIndex = _hoverIndex;
+            var gates = _plots[_selPlanIdx].Shape.Gates;
+            gates.Add(new PlotGate(_hoverIndex, 0.5f));
+            _dragKind = DragKind.PlotGate;
+            _dragChainIdx = _selPlanIdx;
+            _dragIndex = gates.Count - 1;
             MarkSelectedEditTouched();
             OnPlanEdited(immediatePreview: true);
         }
@@ -1616,7 +1670,7 @@ internal sealed partial class PlannerMode
         {
             if (_activeChain is null)
             {
-                SelectAndSyncPlanItem(_hoverKind is DragKind.PlotCorner or DragKind.PlotMove ? SelectedPlanKind.Plot : SelectedPlanKind.Chain, _hoverChainIdx);
+                SelectAndSyncPlanItem(_hoverKind is DragKind.PlotCorner or DragKind.PlotMove or DragKind.PlotGate ? SelectedPlanKind.Plot : SelectedPlanKind.Chain, _hoverChainIdx);
                 _dragChainIdx = _selPlanIdx;
             }
             else
