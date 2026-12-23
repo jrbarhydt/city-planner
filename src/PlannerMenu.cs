@@ -14,7 +14,7 @@ internal sealed partial class PlannerMode
     private float _padCursorX = 0.5f;    // controller map cursor in normalized map U
     private float _padCursorY = 0.5f;    // controller map cursor in normalized map V
     private bool _mapFocus = true;       // controller focus: true = map canvas, false = sidebar
-    private MaterialFilter _filter = MaterialFilter.Roads;
+    private MaterialFilter _filter = MaterialFilter.All;
     private string _search = "";
 
     // Mouse pan & click tracking on the map canvas.
@@ -60,21 +60,15 @@ internal sealed partial class PlannerMode
 
     // Game-matched palette.
     private static readonly Color Clear = new(0, 0, 0, 0);
-    private static readonly Color PanelBg = new(24, 30, 46, 242);
-    private static readonly Color CardBg = new(14, 18, 28, 185);
     private static readonly Color MapBg = new(12, 16, 24, 255);
     private static readonly Color Gold = new(226, 196, 116, 255);
     private static readonly Color GoldSoft = new(226, 196, 116, 95);
     private static readonly Color White = new(246, 244, 238, 255);
-    private static readonly Color Soft = new(220, 224, 234, 160);
     private static readonly Color AccentBlue = new(96, 196, 255, 255);
     private static readonly Color CreativeGreen = new(132, 226, 112, 255);
     private static readonly Color WarnAmber = new(246, 196, 86, 255);
     private static readonly Color ErrorCoral = new(244, 108, 92, 255);
-    private static readonly Color ButtonFill = new(44, 54, 78, 220);
     private static readonly Color ButtonActive = new(74, 90, 126, 245);
-    private static readonly Color ButtonDisabled = new(32, 38, 54, 170);
-    private static readonly Color SelectedFill = new(226, 196, 116, 55);
 
     private void LoadMenu()
     {
@@ -163,95 +157,6 @@ internal sealed partial class PlannerMode
             _padCursorY = Math.Clamp(1f - (map.Snapshot.PlayerCellZ - map.Snapshot.OriginCellZ + 0.5f) / map.Depth, 0f, 1f);
         }
         _cam3D.ResetToMap(map);
-    }
-
-    private void DrawMaterialFilterRow(UiDraw ui, string idPrefix, float x, float y, float w, float h, float gap, float u)
-    {
-        var tabW = (w - 3 * gap) / 4f;
-        if (DrawButton(ui, $"{idPrefix}_roads", "Roads", x, y, tabW, h, u, _filter == MaterialFilter.Roads))
-            _filter = MaterialFilter.Roads;
-        if (DrawButton(ui, $"{idPrefix}_blocks", "Blocks", x + tabW + gap, y, tabW, h, u, _filter == MaterialFilter.Blocks))
-            _filter = MaterialFilter.Blocks;
-        if (DrawButton(ui, $"{idPrefix}_terrain", "Terrain", x + 2 * (tabW + gap), y, tabW, h, u, _filter == MaterialFilter.Terrain))
-            _filter = MaterialFilter.Terrain;
-        if (DrawButton(ui, $"{idPrefix}_all", "All", x + 3 * (tabW + gap), y, tabW, h, u, _filter == MaterialFilter.All))
-            _filter = MaterialFilter.All;
-    }
-
-    private void DrawMaterialListBox(UiDraw ui, string childId, float x, float y, float w, float h, float u, bool creative, byte selectedMaterial, Action<RoadMaterial> onSelect)
-    {
-        ui.DrawRect(UiLayer.Window, x, y, x + w, y + h, CardBg, 0.005f * u, 0);
-        Place(ui, x + 4, y + 4);
-        if (ui.BeginChild(childId, w - 8, h - 8, UiChildFlags.NavFlattened))
-        {
-            var all = _materials;
-            if (all is null || all.Count == 0)
-            {
-                ui.DrawText(UiLayer.Window, x + 12, y + 12, "Loading materials...", Soft, 0.017f * u);
-            }
-            else
-            {
-                var query = _search.Trim();
-                var rowH = 0.035f * u;
-                var iconSize = 0.027f * u;
-                float? nextRowY = null;
-                var startX = ui.Cursor.X;
-                var shownCount = 0;
-                foreach (var m in all)
-                {
-                    if (_filter == MaterialFilter.Roads && !m.IsRoadTerrain) continue;
-                    if (_filter == MaterialFilter.Blocks && !m.IsBuilding) continue;
-                    if (_filter == MaterialFilter.Terrain && (m.IsBuilding || m.IsRoadTerrain)) continue;
-                    if (!creative && !IsMaterialAllowed(m.MaterialId)) continue;
-
-                    var label = Items.DisplayName(new ItemId(m.ItemId)) ?? $"Material {m.MaterialId}";
-                    if (query.Length > 0 && !label.Contains(query, StringComparison.OrdinalIgnoreCase))
-                        continue;
-                    shownCount++;
-
-                    if (nextRowY is { } ny)
-                        ui.SetCursor(startX, ny);
-
-                    var selected = selectedMaterial == m.MaterialId;
-                    var clicked = ui.Selectable($"##{childId}_{m.MaterialId}", selected, 0, rowH);
-                    var itemRect = ui.LastItem;
-                    nextRowY = ui.Cursor.Y;
-
-                    if (selected)
-                    {
-                        ui.DrawRect(UiLayer.Window, itemRect.MinX, itemRect.MinY, itemRect.MaxX, itemRect.MaxY, SelectedFill, 0.004f * u, 0);
-                        ui.DrawRect(UiLayer.Window, itemRect.MinX, itemRect.MinY, itemRect.MaxX, itemRect.MaxY, Gold, 0.004f * u, 1.5f);
-                    }
-                    else if (itemRect.Hovered || itemRect.Focused)
-                    {
-                        ui.DrawRect(UiLayer.Window, itemRect.MinX, itemRect.MinY, itemRect.MaxX, itemRect.MaxY, new Color(255, 255, 255, 24), 0.004f * u, 0);
-                    }
-
-                    var icon = Ui.ItemImage(new ItemId(m.ItemId));
-                    if (icon is not null)
-                    {
-                        var cur = ui.Cursor;
-                        // SetCursor expects unscrolled window-local coordinates, so add cur.ScrollY back to itemRect.MinY.
-                        ui.SetCursor(itemRect.MinX + 4 - cur.WindowX, itemRect.MinY + (rowH - iconSize) / 2f - cur.WindowY + cur.ScrollY);
-                        ui.ImageTrimmed(icon, iconSize, iconSize);
-                    }
-
-                    ui.DrawText(UiLayer.Window, itemRect.MinX + iconSize + 10, itemRect.MinY + (rowH - 0.0175f * u) / 2f,
-                        label, selected ? White : Soft, 0.017f * u, itemRect.Width - iconSize - 14);
-
-                    if (clicked)
-                        onSelect(m);
-                }
-                if (shownCount == 0)
-                {
-                    var emptyMsg = query.Length > 0
-                        ? $"No materials match \"{query}\"."
-                        : "No unlocked recipes in this tab yet. Switch to Creative to see all blocks.";
-                    ui.DrawText(UiLayer.Window, x + 12, y + 12, emptyMsg, Soft, 0.016f * u, w - 24);
-                }
-            }
-        }
-        ui.EndChild();
     }
 
     /// <summary>The part of the map that shows: where it is on the screen, in pixels, and its edges as parts of the whole.</summary>
@@ -2133,59 +2038,6 @@ internal sealed partial class PlannerMode
             _cam3D.ZoomByFactor(1.0 / factor);
         else
             _zoom = Math.Clamp(_zoom * factor, MinZoom, MaxZoom);
-    }
-
-    private static bool DrawIconButton(UiDraw ui, string id, UiImage? icon, string label, float x, float y, float w, float h, float u, bool active, bool enabled = true)
-    {
-        Place(ui, x, y);
-        var clicked = ui.Selectable($"##{id}", active, w, h) && enabled;
-        var r = ui.LastItem;
-        var bg = !enabled ? ButtonDisabled
-            : active ? ButtonActive
-            : r.Hovered || r.Focused ? new Color(62, 76, 108, 235)
-            : ButtonFill;
-        var edge = !enabled ? new Color(160, 160, 175, 45)
-            : active || r.Focused ? Gold
-            : GoldSoft;
-        ui.DrawRect(UiLayer.Window, r.MinX, r.MinY, r.MaxX, r.MaxY, bg, 0.004f * u, 0);
-        ui.DrawRect(UiLayer.Window, r.MinX, r.MinY, r.MaxX, r.MaxY, edge, 0.004f * u, enabled && (active || r.Focused) ? 1.5f : 1f);
-
-        var size = 0.016f * u;
-        var (tw, th) = ui.MeasureText(label, size);
-        var textColor = !enabled ? new Color(180, 184, 196, 120) : active ? White : new Color(235, 235, 240, 235);
-        var iconColor = !enabled ? new Color(180, 184, 196, 120) : active ? Gold : textColor;
-
-        var iconSz = icon is not null ? h * 0.62f : 0f;
-        var iconGap = icon is not null ? 0.006f * u : 0f;
-        var contentW = iconSz + iconGap + tw;
-        var startX = r.MinX + (w - contentW) / 2f;
-
-        if (icon is not null)
-            PlannerIcons.Draw(ui, icon, startX, r.MinY + (h - iconSz) / 2f, iconSz, iconSz, iconColor);
-
-        ui.DrawText(UiLayer.Window, startX + iconSz + iconGap, r.MinY + (h - th) / 2f, label, textColor, size);
-        return clicked;
-    }
-
-    private static bool DrawButton(UiDraw ui, string id, string label, float x, float y, float w, float h, float u, bool active, bool enabled = true)
-    {
-        Place(ui, x, y);
-        var clicked = ui.Selectable($"##{id}", active, w, h) && enabled;
-        var r = ui.LastItem;
-        var bg = !enabled ? ButtonDisabled
-            : active ? ButtonActive
-            : r.Hovered || r.Focused ? new Color(62, 76, 108, 235)
-            : ButtonFill;
-        var edge = !enabled ? new Color(160, 160, 175, 45)
-            : active || r.Focused ? Gold
-            : GoldSoft;
-        ui.DrawRect(UiLayer.Window, r.MinX, r.MinY, r.MaxX, r.MaxY, bg, 0.004f * u, 0);
-        ui.DrawRect(UiLayer.Window, r.MinX, r.MinY, r.MaxX, r.MaxY, edge, 0.004f * u, enabled && (active || r.Focused) ? 1.5f : 1f);
-        var size = 0.0165f * u;
-        var (tw, th) = ui.MeasureText(label, size);
-        var textColor = !enabled ? new Color(180, 184, 196, 120) : active ? White : new Color(235, 235, 240, 235);
-        ui.DrawText(UiLayer.Window, r.MinX + (w - tw) / 2f, r.MinY + (h - th) / 2f, label, textColor, size);
-        return clicked;
     }
 
     /// <summary>

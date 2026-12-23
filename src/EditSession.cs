@@ -112,7 +112,11 @@ internal sealed partial class PlannerMode
         var item = SelectedItem();
         if (!ReferenceEquals(item, _edited))
         {
-            _placing?.PutBack(s);
+            if (_placing is { } own)
+            {
+                own.PutBack(s);
+                RefreshHeldStyles(s, before: null); // Creative may have been switched meanwhile
+            }
             _placing = null;
             _edited = item;
             if (!ReferenceEquals(item, _justDrawn))
@@ -124,8 +128,7 @@ internal sealed partial class PlannerMode
             }
             _styleEditedSinceSelect = false;
             _stylesOpen = StylesOpen.None;
-            _selectedBoxIdx = 0;
-            _plotSelLayer = PlotLayerPad;
+            _part = PartNone; // the Details page picks one
             CancelCutawayDrag();
             return;
         }

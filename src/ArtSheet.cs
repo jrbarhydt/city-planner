@@ -104,4 +104,13 @@ internal static class Icon
     public static readonly ArtPiece Info = new(626, 158, 48, 48);
     public static readonly ArtPiece Bigmap = new(678, 158, 48, 48);
     public static readonly ArtPiece Pointer = new(730, 158, 48, 48);
+    public static readonly ArtPiece Save = new(782, 158, 48, 48);
+    public static readonly ArtPiece Search = new(834, 158, 48, 48);
+    public static readonly ArtPiece Copy = new(886, 158, 48, 48);
+    public static readonly ArtPiece Center = new(938, 158, 48, 48);
+    public static readonly ArtPiece Mirror = new(172, 640, 48, 48);
+    public static readonly ArtPiece Fill = new(224, 640, 48, 48);
+    public static readonly ArtPiece Space = new(276, 640, 48, 48);
+    public static readonly ArtPiece Ground = new(328, 640, 48, 48);
+    public static readonly ArtPiece Stairs = new(380, 640, 48, 48);
 }

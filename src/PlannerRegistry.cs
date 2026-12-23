@@ -117,6 +117,10 @@ internal sealed class PlannerRegistry(Logger log)
         return _networkCache.TryGetValue(entryId, out record);
     }
 
+    /// <summary>Whether a built item brought its own water: a canal, or a plot with a moat.</summary>
+    public static bool HasWater(NetworkRecord record) =>
+        TryDeserializeItem(record, out var item) && (item?.Chain?.Profile.HasWater == true || item?.Plot?.Profile.HasWater == true);
+
     /// <summary>Returns persisted built canal records overlapping the given XZ bounds along with their saved SurfaceY.</summary>
     public List<(long EntryId, PlannedChain Chain, float BuiltSurfaceY)> GetBuiltCanalsInBounds(int minX, int maxX, int minZ, int maxZ)
     {

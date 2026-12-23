@@ -8,7 +8,15 @@ internal sealed partial class PlannerMode
 {
     private sealed record StyleChoice(string Name, bool Saved, RoadProfile? Road, PlotProfile? Plot, Action<PlannerClientConfig> Choose);
 
-    private readonly record struct CutBox(float X0, float X1, float Y0, float Y1, Color Color, byte Material, bool Water = false);
+    private enum CutLook : byte { Solid, Water, Lining, Opening, Support, Post }
+
+    /// <summary>A rectangle of the picture, in cells. A plot's ground is at 1, since its pad takes the place of the top layer;
+    /// a road's is at 0.</summary>
+    private readonly record struct CutBox(int Part, float X0, float X1, float Y0, float Y1, Color Color, byte Material = 0,
+        CutLook Look = CutLook.Solid, bool Mirrored = false, string Name = "");
+
+    // Parts that aren't one of the boxes of a style.
+    private const int PartPad = -2, PartFoundation = -1, PartSteps = -3, PartPiers = -4, PartNone = int.MinValue;
 
     private sealed class StyleList
     {
@@ -114,86 +122,190 @@ internal sealed partial class PlannerMode
         return across;
     }
 
-    /// <summary>Draws a road, canal, bridge or plot edge as if cut across, with a person for size. The parts have the same
-    /// colours as on the Details pages, and show their block where there is room.</summary>
+    /// <summary>How many steps a plot's stairs or ramp have on even ground; none on a level plot.</summary>
+    private static int StepCount(PlotProfile p) =>
+        p.Steps == GateSteps.None || p.GateWidthCells <= 0 || Math.Abs(p.ElevationOffsetCells) < 2 ? 0
+            : Math.Abs(p.ElevationOffsetCells) - (p.Steps == GateSteps.Ramp ? 0 : 1);
+
+    /// <summary>Fills <paramref name="into"/> with what a style looks like cut across, back to front, and returns where a
+    /// person would stand in it.</summary>
+    /// <param name="padReach">How far the plot goes on inside its edge.</param>
+    private static (float X, float Y) CutAcross(List<CutBox> into, RoadProfile? road, PlotProfile? plot, float padReach)
+    {
+        into.Clear();
+        if (plot is not null) return CutPlot(into, plot, padReach);
+        if (road is null) return default;
+
+        float standX = 0, standY = 0;
+        var standOn = false;
+        for (var i = 0; i < road.Boxes.Count; i++)
+        {
+            var b = road.Boxes[i];
+            if (b.FillToGround && !b.IsFluidOrAir && b.MinY > 0)
+            {
+                into.Add(new(i, b.MinX, b.MaxX, 0, b.MinY, default, Look: CutLook.Support));
+                if (b.HasDistinctMirror) into.Add(new(i, -b.MaxX, -b.MinX, 0, b.MinY, default, Look: CutLook.Support));
+            }
+        }
+        for (var i = 0; i < road.Boxes.Count; i++)
+        {
+            var b = road.Boxes[i];
+            var material = b.IsFluidOrAir ? (byte)0 : road.EffectiveMaterial(b);
+            var look = b.Kind == RoadBoxKind.Water ? CutLook.Water : b.Kind == RoadBoxKind.Carve ? CutLook.Opening : CutLook.Solid;
+            into.Add(new(i, b.MinX, b.MaxX, b.MinY, b.MaxY, BoxKindColor(b.Kind), material, look, Name: b.Name));
+            if (b.HasDistinctMirror) into.Add(new(i, -b.MaxX, -b.MinX, b.MinY, b.MaxY, BoxKindColor(b.Kind), material, look, true, b.Name));
+            if (standOn || b.Kind != RoadBoxKind.Roadway || b.MinX > 0 || b.MaxX < 0) continue;
+            standOn = true;
+            standY = b.MaxY;
+        }
+        if (standOn) return (standX, standY);
+        // On a canal the person stands on the bank's path, or beside the water.
+        foreach (var b in road.Boxes)
+            if (b.Kind == RoadBoxKind.Sidewalk && b.MaxX > standX) { standX = (b.MinX + b.MaxX) / 2f; standY = b.MaxY; }
+        return standX == 0 ? (road.RightOuterCells + 1.5f, 0) : (standX, standY);
+    }
+
+    private static (float X, float Y) CutPlot(List<CutBox> into, PlotProfile p, float padReach)
+    {
+        const float ground = 1;
+        var lift = p.ElevationOffsetCells;
+        float top = lift + 1, under = top - Math.Max(1, p.PadThicknessCells);
+        if (p.FillPadToGround)
+            into.Add(new(PartFoundation, -padReach, 0, Math.Min(-2, lift - 3), under, ZonePlotFoundFill, p.EffectiveFoundationMaterial, Name: "Foundation"));
+        into.Add(new(PartPad, -padReach, 0, under, top, ZonePlotPadFill, p.EffectivePadMaterial, Name: "Pad"));
+        if (top < ground && p.CarvePadAbove) into.Add(new(PartNone, -padReach, 0, top, ground, default, Look: CutLook.Opening));
+
+        // A moat lies in the ground, whatever the height of the pad, with walls and a bed of its own.
+        var outerWall = 0;
+        for (var i = 0; i < p.PerimeterBoxes.Count; i++)
+        {
+            var b = p.PerimeterBoxes[i];
+            if (!b.IsFluidOrAir)
+            {
+                outerWall = Math.Max(outerWall, b.MaxX);
+                continue;
+            }
+            if (b.MaxY < ground) into.Add(new(PartNone, b.MinX, b.MaxX, b.MaxY, ground, default, Look: CutLook.Opening));
+            if (b.Kind != RoadBoxKind.Water)
+            {
+                into.Add(new(i, b.MinX, b.MaxX, b.MinY, b.MaxY, BoxKindColor(b.Kind), 0, CutLook.Opening, Name: b.Name));
+                continue;
+            }
+            var lining = p.LiningMaterial(b);
+            var rim = Math.Max(b.MaxY, ground);
+            into.Add(new(i, b.MinX - 1, b.MinX, b.MinY, rim, ZoneFoundFill, lining, CutLook.Lining));
+            into.Add(new(i, b.MaxX, b.MaxX + 1, b.MinY, rim, ZoneFoundFill, lining, CutLook.Lining));
+            into.Add(new(i, b.MinX - 1, b.MaxX + 1, b.MinY - 1, b.MinY, ZoneFoundFill, lining, CutLook.Lining));
+            into.Add(new(i, b.MinX, b.MaxX, b.MinY, b.MaxY, BoxKindColor(b.Kind), 0, CutLook.Water, Name: b.Name));
+        }
+
+        if (p.Posts && p.HighestPart is { } highest)
+            into.Add(new(PartNone, -1, 2, top, lift + Math.Max(highest.MaxY, 2) + 1, default, Look: CutLook.Post));
+        for (var i = 0; i < p.PerimeterBoxes.Count; i++)
+        {
+            var b = p.PerimeterBoxes[i];
+            if (b.IsFluidOrAir) continue;
+            if (b.FillToGround && b.MinY + lift > ground)
+                into.Add(new(i, b.MinX, b.MaxX, ground, b.MinY + lift, default, Look: CutLook.Support));
+            into.Add(new(i, b.MinX, b.MaxX, b.MinY + lift, b.MaxY + lift, BoxKindColor(b.Kind), p.EffectivePerimeterMaterial(b), Name: b.Name));
+        }
+
+        float stand = -5;
+        var steps = StepCount(p);
+        var inside = steps > 0 && p.StepsGoInside;
+        float outer = MathF.Max(p.MaxOuterCells, 0), inner = MathF.Max(-p.MinInnerCells, 0);
+        if (p.HasWater && p.GateWidthCells > 0 && outer > outerWall)
+        {
+            var deck = MathF.Max(inside ? ground : top, ground);
+            var crossing = p.EffectiveFoundationMaterial >= 128 ? p.EffectiveFoundationMaterial : p.EffectiveStepMaterial;
+            into.Add(new(PartNone, outerWall, outer, deck - 1, deck, ZoneStepFill.WithAlpha(150), crossing));
+        }
+        if (steps == 0) return (stand, top);
+
+        var up = inside == lift > 0; // the way they lead from their first step
+        for (var i = 1; i <= (p.Steps == GateSteps.Ramp ? steps * p.StepRun : steps); i++)
+        {
+            // A ramp runs evenly, so it is drawn in thin slices.
+            var ramp = p.Steps == GateSteps.Ramp;
+            var risen = ramp ? (i - 0.5f) / p.StepRun : i;
+            var height = (inside ? ground : top) + (up ? risen : -risen);
+            float wide = ramp ? 1 : p.StepRun, near = (inside ? inner : outer) + (i - 1) * wide, far = near + wide;
+            var (x0, x1) = inside ? (-far, -near) : (near, far);
+            if (height < Math.Max(ground, inside ? top : ground))
+                into.Add(new(PartNone, x0, x1, height, Math.Max(ground, inside ? top : ground), default, Look: CutLook.Opening));
+            into.Add(new(PartSteps, x0, x1, Math.Min(ground, height) - 1, height, ZoneStepFill, p.EffectiveStepMaterial,
+                Name: p.Steps == GateSteps.Ramp ? "Ramp" : "Stairs"));
+        }
+        if (inside) stand = -(inner + steps * p.StepRun + 2.5f);
+        return (stand, top);
+    }
+
+    /// <summary>A small picture of a style cut across, with a person for size. The parts have the same colours as on the
+    /// Details pages, and show their block where there is room.</summary>
     private void DrawCutaway(float x, float y, float w, float h, RoadProfile? road, PlotProfile? plot, bool person = true)
     {
         var g = _g;
         g.Rect(x, y, w, h, CutawayBg);
-        _cutBoxes.Clear();
-        float standX = 0, standY = 0;
-        var lift = 0;
-        if (plot is not null)
-        {
-            lift = plot.ElevationOffsetCells;
-            var thick = Math.Max(1, plot.PadThicknessCells);
-            _cutBoxes.Add(new(-10, 0, Math.Min(-2, lift - 3), lift + 1 - thick, ZonePlotFoundFill, plot.EffectiveFoundationMaterial));
-            _cutBoxes.Add(new(-10, 0, lift + 1 - thick, lift + 1, ZonePlotPadFill, plot.EffectivePadMaterial));
-            standX = -5;
-            standY = lift + 1;
-        }
-        var boxes = plot?.PerimeterBoxes ?? road?.Boxes;
-        if (boxes is null || (boxes.Count == 0 && plot is null)) return;
-        var standOn = false;
-        foreach (var b in boxes)
-        {
-            var color = BoxKindColor(b.Kind);
-            var material = b.IsFluidOrAir ? (byte)0 : plot?.EffectivePerimeterMaterial(b) ?? road!.EffectiveMaterial(b);
-            var water = b.Kind == RoadBoxKind.Water;
-            _cutBoxes.Add(new(b.MinX, b.MaxX, b.MinY + lift, b.MaxY + lift, color, material, water));
-            if (plot is null && b.HasDistinctMirror) _cutBoxes.Add(new(-b.MaxX, -b.MinX, b.MinY, b.MaxY, color, material, water));
-            if (plot is null && !standOn && b.Kind == RoadBoxKind.Roadway && b.MinX <= 0 && b.MaxX >= 0)
-            {
-                standOn = true;
-                standY = b.MaxY;
-            }
-        }
-        // On a canal the person stands on the bank's path, or beside the water.
-        if (plot is null && !standOn)
-        {
-            foreach (var b in boxes)
-                if (b.Kind == RoadBoxKind.Sidewalk && b.MaxX > standX) { standX = (b.MinX + b.MaxX) / 2f; standY = b.MaxY; }
-            if (standX == 0)
-            {
-                standX = road!.RightOuterCells + 1.5f;
-                standY = 0;
-            }
-        }
+        var stand = CutAcross(_cutBoxes, road, plot, 40);
+        if (_cutBoxes.Count == 0) return;
 
-        float x0 = standX - 1, x1 = standX + 1, y0 = -2, y1 = person ? standY + 3.8f : 1;
+        float x0 = plot is null ? stand.X - 1 : -10, x1 = stand.X + 1, y0 = -2, y1 = person ? stand.Y + 3.8f : 1;
         foreach (var b in _cutBoxes)
         {
-            x0 = Math.Min(x0, b.X0);
-            x1 = Math.Max(x1, b.X1);
+            // Long stairs go on past the picture.
+            x0 = Math.Min(x0, plot is null ? b.X0 : Math.Max(b.X0, b.Part == PartSteps ? -16 : -10));
+            x1 = Math.Max(x1, b.Part == PartSteps ? Math.Min(b.X1, 14) : b.X1);
             y0 = Math.Min(y0, b.Y0);
             y1 = Math.Max(y1, b.Y1);
         }
         x0 -= 2;
-        x1 += plot is not null ? 6 : 2;
+        x1 += plot is not null ? 5 : 2;
         y0 -= 1;
         y1 += 1;
         var scale = Math.Min(w / (x1 - x0), h / (y1 - y0));
         var left = x + (w - scale * (x1 - x0)) / 2 - x0 * scale;
         var bottom = y + h - (h - scale * (y1 - y0)) / 2 + y0 * scale;
 
-        // A plot's pad takes the place of the top layer of ground, so level with it is one cell up.
         var ground = plot is null ? bottom : bottom - scale;
         g.Rect(x, ground, w, y + h - ground, GroundFill);
         g.Rect(x, ground, w, 2, GroundGrass);
         foreach (var b in _cutBoxes)
         {
-            float bx = left + b.X0 * scale, by = bottom - b.Y1 * scale, bw = (b.X1 - b.X0) * scale, bh = (b.Y1 - b.Y0) * scale;
-            if (bh <= 0) continue;
-            g.Rect(bx, by, bw, bh, b.Color);
-            if (b.Water) g.Rect(bx, by, bw, Math.Min(2, bh), ZoneWaterTop);
-            g.Outline(bx, by, bw, bh, CutLine);
+            float bx = Math.Max(x, left + b.X0 * scale), by = Math.Max(y, bottom - b.Y1 * scale);
+            float bw = Math.Min(x + w, left + b.X1 * scale) - bx, bh = Math.Min(y + h, bottom - b.Y0 * scale) - by;
+            if (bh <= 0 || bw <= 0) continue;
+            FillCutBox(b, bx, by, bw, bh);
+            if (b.Look is CutLook.Opening or CutLook.Support or CutLook.Post) continue;
+            if (b.Part != PartSteps || bw > 5) g.Outline(bx, by, bw, bh, CutLine);
             var icon = Math.Min(22, bh - 2);
-            if (b.Material != 0 && icon >= 11 && bw >= icon + 4) g.ItemIcon(FindMaterialItemId(b.Material), bx + bw / 2, by + bh / 2, icon);
+            if (b.Material != 0 && b.Look == CutLook.Solid && icon >= 11 && bw >= icon + 4) g.ItemIcon(FindMaterialItemId(b.Material), bx + bw / 2, by + bh / 2, icon);
         }
-        if (person)
+        var tall = 3.6f * scale;
+        float px = left + stand.X * scale, py = bottom - stand.Y * scale;
+        if (person && px - tall / 6 > x && px + tall / 6 < x + w && py - tall > y)
+            g.Piece(ArtSheet.Person, px - tall / 6, py - tall, tall / 3, tall, GameLook.Ink.WithAlpha(220));
+    }
+
+    private void FillCutBox(CutBox b, float x, float y, float w, float h, bool lit = false)
+    {
+        var g = _g;
+        switch (b.Look)
         {
-            var tall = 3.6f * scale;
-            g.Piece(ArtSheet.Person, left + standX * scale - tall / 6, bottom - standY * scale - tall, tall / 3, tall, GameLook.Ink.WithAlpha(220));
+            case CutLook.Opening:
+                g.Rect(x, y, w, h, CutawayBg);
+                break;
+            case CutLook.Support:
+                g.Rect(x, y, w, h, new Color(110, 120, 140, 70));
+                break;
+            case CutLook.Post:
+                g.Rect(x, y, w, h, new Color(214, 206, 188, 58));
+                g.Outline(x, y, w, h, new Color(214, 206, 188, 90));
+                break;
+            default:
+                g.Rect(x, y, w, h, b.Mirrored ? b.Color.WithAlpha((byte)(b.Color.A * 0.85f)) : b.Color);
+                if (lit) g.Rect(x, y, w, h, GameLook.Ink.WithAlpha(26));
+                if (b.Look == CutLook.Water) g.Rect(x, y, w, Math.Min(2, h), ZoneWaterTop);
+                break;
         }
     }
 }

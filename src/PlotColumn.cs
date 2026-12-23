@@ -1,0 +1,183 @@
+namespace CityPlanner;
+
+/// <summary>
+/// What one column of a plot gets built of: pad, wall parts, moat, stairs and posts. It only knows the ground it is told
+/// about, so it needs no world.
+/// </summary>
+internal sealed class PlotColumn
+{
+    /// <summary>What goes in each cell: a material and, for terrain, how full it is. Material 0 is dug out.</summary>
+    public readonly Dictionary<int, (byte Material, byte Fill)> Cells = new(32);
+
+    /// <summary>The ground between these is taken away, but for <see cref="Cells"/>. Lo above Hi: none.</summary>
+    public int CarveLo, CarveHi;
+
+    /// <summary>Water between these, the last one left out, where the cells are dug out.</summary>
+    public int WaterLo, WaterHi;
+
+    /// <summary>Where a building of the player's would be in the way.</summary>
+    public int CheckLo, CheckHi;
+
+    private int _minY, _maxY;
+    private Func<int, bool> _solid = null!;
+
+    /// <param name="solid">Whether a cell between <paramref name="minY"/> and <paramref name="maxY"/> has ground or a building in it now.</param>
+    public void Build(PlotColumnEntry col, PlotProfile p, int minY, int maxY, Func<int, bool> solid)
+    {
+        Cells.Clear();
+        CarveLo = WaterLo = CheckLo = int.MaxValue;
+        CarveHi = WaterHi = CheckHi = int.MinValue;
+        (_minY, _maxY, _solid) = (minY, maxY, solid);
+
+        if (col.InsidePlot && col.Part != PlotPart.Step) Pad(col.PadY, p);
+        foreach (var box in p.PerimeterBoxes)
+        {
+            if (!box.OwnsLateral(col.SignedEdgeDistCells)) continue;
+            if (box.IsFluidOrAir ? col.Part is PlotPart.Post or PlotPart.StepWall : col.Part == PlotPart.Step || (col.InGate && box.MaxY > 1)) continue;
+            Part(col, p, box);
+        }
+        var overMoat = Lining(col, p);
+
+        var y = (int)MathF.Floor(col.SurfaceY);
+        var foundation = p.EffectiveFoundationMaterial;
+        var crossing = foundation >= 128 ? foundation : p.EffectiveStepMaterial;
+        switch (col.Part)
+        {
+            case PlotPart.Step when overMoat:
+                Put(y, crossing);
+                ClearAbove(y, p);
+                break;
+            case PlotPart.Step:
+                Step(col.SurfaceY, p);
+                break;
+            case PlotPart.StepWall:
+                var side = p.HighestPart is { } wall ? p.EffectivePerimeterMaterial(wall) : foundation;
+                for (var at = y; at <= col.PartTop; at++) Put(at, side);
+                FillDown(y - 1, side);
+                if (p.CarvePadAbove) ClearAbove(col.PartTop, p);
+                break;
+            case PlotPart.Post when p.HighestPart is { } highest:
+                var body = highest;
+                foreach (var b in p.PerimeterBoxes)
+                    if (b.Kind == RoadBoxKind.Wall && (body.Kind != RoadBoxKind.Wall || b.HeightCells > body.HeightCells)) body = b;
+                for (var at = y; at < col.PartTop; at++) Put(at, p.EffectivePerimeterMaterial(body));
+                Put(col.PartTop, p.EffectivePerimeterMaterial(highest));
+                FillDown(y - 1, p.EffectivePerimeterMaterial(body));
+                break;
+            case PlotPart.None when col.InGate:
+                ClearAbove(y, p);
+                // Never lower than the ground, or the crossing would lie in the water.
+                if (overMoat) Put(Math.Max(y, col.GroundY), crossing);
+                break;
+        }
+    }
+
+    private void Pad(int top, PlotProfile p)
+    {
+        var bottom = top - Math.Clamp(p.PadThicknessCells, 1, 4) + 1;
+        for (var y = bottom; y <= top; y++) Put(y, p.EffectivePadMaterial);
+        if (p.FillPadToGround) FillDown(bottom - 1, p.EffectiveFoundationMaterial);
+        if (p.CarvePadAbove) Clear(top + 1, top + PlotGeometry.HeadroomCells(p));
+    }
+
+    private void Part(PlotColumnEntry col, PlotProfile p, CrossSectionBox box)
+    {
+        // A moat stays in the ground when the pad is raised or lowered.
+        var from = box.IsFluidOrAir ? col.GroundY : col.PadY;
+        int lo = from + box.MinY, hi = from + box.MaxY - 1;
+        if (box.IsFluidOrAir)
+        {
+            for (var y = lo; y <= hi; y++) Set(y, 0, 0);
+            if (box.Kind == RoadBoxKind.Water)
+            {
+                WaterLo = Math.Min(WaterLo, Math.Max(_minY, lo));
+                WaterHi = Math.Max(WaterHi, Math.Min(_maxY, hi) + 1);
+            }
+        }
+        else
+        {
+            var material = p.EffectivePerimeterMaterial(box);
+            for (var y = lo; y <= hi; y++) Put(y, material);
+            if (box.FillToGround) FillDown(lo - 1, material);
+        }
+        if (box.CarveAbove) Clear(hi + 1, hi + RoadGeometry.HeadroomCells);
+    }
+
+    /// <summary>The walls and bed of a moat. True where the column is over the water or those walls.</summary>
+    private bool Lining(PlotColumnEntry col, PlotProfile p)
+    {
+        var over = false;
+        foreach (var b in p.PerimeterBoxes)
+        {
+            if (b.Kind != RoadBoxKind.Water) continue;
+            var bed = col.GroundY + b.MinY - 1;
+            var rim = Math.Max(col.GroundY + b.MaxY - 1, col.GroundY);
+            var material = p.LiningMaterial(b);
+            if (b.OwnsLateral(col.SignedEdgeDistCells))
+            {
+                over = true;
+                // A post stands on the bed.
+                var top = col.Part is PlotPart.Post or PlotPart.StepWall ? Math.Max(bed, (int)MathF.Floor(col.SurfaceY) - 1) : bed;
+                for (var y = bed; y <= top; y++) PutIfFree(y, material);
+                FillDown(bed - 1, material);
+            }
+            else if (b.IsLining(col.SignedEdgeDistCells))
+            {
+                over = true;
+                for (var y = bed; y <= rim; y++) PutIfFree(y, material);
+                FillDown(bed - 1, material);
+                if (b.CarveAbove && col.SignedEdgeDistCells > b.MaxX) ClearAbove(rim, p);
+            }
+        }
+        return over;
+    }
+
+    private void Step(float surface, PlotProfile p)
+    {
+        var y = (int)MathF.Floor(surface);
+        var material = p.EffectiveStepMaterial;
+        var slopes = p.Steps == GateSteps.Ramp && material < 128;
+        Put(y, material, slopes ? (byte)Math.Clamp((int)MathF.Round(136f + (surface - y) * 119f), 136, 255) : (byte)255);
+        if (slopes) Put(y - 1, material);
+        FillDown(slopes ? y - 2 : y - 1, slopes ? material : p.EffectiveFoundationMaterial);
+        ClearAbove(y, p);
+    }
+
+    private void Set(int y, byte material, byte fill)
+    {
+        CheckLo = Math.Min(CheckLo, y);
+        CheckHi = Math.Max(CheckHi, y);
+        if (y >= _minY && y <= _maxY) Cells[y] = (material, fill);
+    }
+
+    private void Put(int y, byte material, byte fill = 255)
+    {
+        if (material != 0) Set(y, material, material >= 128 ? (byte)0 : fill);
+    }
+
+    private void PutIfFree(int y, byte material)
+    {
+        if (!Cells.ContainsKey(y)) Put(y, material);
+    }
+
+    /// <summary>From here down to the ground.</summary>
+    private void FillDown(int y, byte material)
+    {
+        for (var end = Math.Max(_minY, y - RoadGeometry.MaxEmbankmentCells + 1); y >= end; y--)
+        {
+            if (y > _maxY || Cells.ContainsKey(y)) continue;
+            if (_solid(y)) break;
+            Put(y, material);
+        }
+    }
+
+    private void ClearAbove(int y, PlotProfile p) =>
+        Clear(y + 1, y + PlotGeometry.HeadroomCells(p) + Math.Max(0, p.ElevationOffsetCells));
+
+    private void Clear(int lo, int hi)
+    {
+        CarveLo = Math.Min(CarveLo, lo);
+        CarveHi = Math.Max(CarveHi, hi);
+        CheckHi = Math.Max(CheckHi, hi);
+    }
+}

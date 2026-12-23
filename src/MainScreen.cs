@@ -63,6 +63,7 @@ internal sealed partial class PlannerMode
         }
 
         var s = config.Value;
+        FollowAllowedMaterials(s);
         SyncEditing(s);
         if (!HandleMenuKeys(ui, s, gamepad, out var padPlace)) return;
 
@@ -136,7 +137,7 @@ internal sealed partial class PlannerMode
         else
         {
             _viewMenuOpen = false;
-            DrawDetailsPage(ui, s, u, creative);
+            DrawDetailsPage(s, creative);
         }
 
         DrawHeader(s, creative);
@@ -199,18 +200,27 @@ internal sealed partial class PlannerMode
         if (padRB) StepGridSize(s, 1, wrap: true);
         if (padStart || (buildKey && !_arrowFocus && onMap && !IsDraggingHandle)) TriggerBuildRoad();
         if (padY || ui.KeyPressed(UiKey.G, claim: true)) Flip(s.GridEnabled, v => s.GridEnabled = v);
-        if (padX)
+        if (padX && !onMap)
+        {
+            UndoStyleChange(s);
+        }
+        else if (padX)
         {
             if (TotalWaypointCount() > 0 || CanUndoClear) UndoLastPoint();
             else if (_undoCount > 0) TriggerUndoBuild();
             else RequestFreshMap();
         }
-        if (delete && onMap && !_building && IsEditing) DeleteSelectedPlanItem();
+        if (delete && !onMap) DeletePart(s, DraftOf(s, _tool));
+        else if (delete && !_building && IsEditing) DeleteSelectedPlanItem();
         if (ui.KeyPressed(UiKey.R, claim: true)) RequestFreshMap();
-        if (ui.KeyPressed(UiKey.Z, claim: true) | ui.KeyPressed(UiKey.Backspace, claim: true)) UndoLastPoint();
-        if (ui.KeyPressed(UiKey.U, claim: true)) TriggerUndoBuild();
-        if (ui.KeyPressed(UiKey.C, claim: true)) ClearRoadPlan();
-        if (ui.KeyPressed(UiKey.V, claim: true)) SetSecondShape(s, _tool == PlannerTool.Plots ? !s.PolygonPlots : !s.CurvedRoads);
+        if (ui.KeyPressed(UiKey.Z, claim: true) | ui.KeyPressed(UiKey.Backspace, claim: true))
+        {
+            if (onMap) UndoLastPoint();
+            else UndoStyleChange(s);
+        }
+        if (ui.KeyPressed(UiKey.U, claim: true) && onMap) TriggerUndoBuild();
+        if (ui.KeyPressed(UiKey.C, claim: true) && onMap) ClearRoadPlan();
+        if (ui.KeyPressed(UiKey.V, claim: true) && onMap) SetSecondShape(s, _tool == PlannerTool.Plots ? !s.PolygonPlots : !s.CurvedRoads);
         if (ui.KeyPressed(UiKey.O, claim: true) && onMap)
         {
             _mapOptionsTab = _panelsHidden || !_mapOptionsTab;
@@ -254,14 +264,14 @@ internal sealed partial class PlannerMode
             _viewMenuOpen = false;
             return true;
         }
-        if (_tab != PlannerTab.Map)
-        {
-            OpenTab(PlannerTab.Map);
-            return true;
-        }
         if (_stylesOpen != StylesOpen.None)
         {
             _stylesOpen = StylesOpen.None;
+            return true;
+        }
+        if (_tab != PlannerTab.Map)
+        {
+            OpenTab(PlannerTab.Map);
             return true;
         }
         if (_activeChain is not null) return FinishActiveChain(edit: true);
@@ -346,29 +356,6 @@ internal sealed partial class PlannerMode
         x += HeaderTab("H.details", x, "DETAILS", Icon.Details, !onMap, onMap ? "E" : "", out var openDetails);
         if (openDetails) OpenTab(DetailsTabOf(_tool));
 
-        if (!onMap)
-        {
-            x += 12;
-            for (var i = 0; i < 4; i++)
-            {
-                var on = (int)_tool == i;
-                var tw = g.Measure(ToolNames[i], 18, bold: true) + 54;
-                var hit = g.Hit($"H.kind.{i}", x, 12, tw, 40);
-                if (on || hit.Hovered) g.Rect(x, 12, tw, 40, on ? GameLook.On : GameLook.Hover);
-                g.Outline(x, 12, tw, 40, GameLook.FieldEdge);
-                if (on) g.Rect(x, 49, tw, 3, ToolColors[i]);
-                if (hit.Focused) g.FocusRing(x, 12, tw, 40);
-                g.Icon(ToolIcons[i], x + 22, 31, 22, ToolColors[i]);
-                g.Text(ToolNames[i], x + 40, 31, 18, on ? GameLook.Ink : GameLook.Muted, bold: true);
-                if (hit.Clicked && !on)
-                {
-                    SetActiveTool((PlannerTool)i);
-                    _tab = DetailsTabOf(_tool);
-                }
-                x += tw + 6;
-            }
-        }
-
         var close = g.IconButton("H.close", _w - 66, 12, 40, 40, Icon.Close);
         g.Tooltip(onMap ? "Close (Tab)" : "Close the menu (Tab)");
         if (close) g.Ui.CloseScreen();
@@ -413,32 +400,11 @@ internal sealed partial class PlannerMode
         return w;
     }
 
-    // ---- the Details pages, still in their old look ----
-
-    private void DrawDetailsPage(UiDraw ui, PlannerClientConfig s, float u, bool creative)
-    {
-        var w = Math.Min(_w - 24, 1960);
-        var x = (_w - w) / 2;
-        _g.Frame(x, PanelTop, w, _bottom - PanelTop, lit: false);
-        var k = _g.K;
-        float ix = (x + 28) * k, iw = (w - 56) * k, top = (PanelTop + 28) * k, height = (_bottom - PanelTop - 56) * k;
-        var gap = 0.012f * u;
-        var sideW = Math.Clamp(iw * 0.29f, 0.36f * u, 0.50f * u);
-        var rightX = ix + sideW + gap;
-        var rightW = ix + iw - rightX;
-        if (_tab == PlannerTab.PlotDetails)
-            DrawPlotDetailsTab(ui, s, ix, sideW, rightX, rightW, top, height, u, creative);
-        else
-            DrawDetailsTab(ui, s, ix, sideW, rightX, rightW, top, height, u, creative, KindOf(_tool));
-    }
-
     // ---- left panel ----
 
-    private void DrawLeftPanel(PlannerClientConfig s, bool creative)
+    private void DrawToolTabs()
     {
         var g = _g;
-        g.Frame(12, PanelTop, 404, _bottom - PanelTop, PointerIn(12, PanelTop, 404, _bottom - PanelTop) || g.HasFocus("L"));
-
         for (var i = 0; i < 4; i++)
         {
             const float tw = LeftW / 4;
@@ -454,6 +420,14 @@ internal sealed partial class PlannerMode
             if (hit.Clicked) SetActiveTool((PlannerTool)i);
         }
         g.Line(LeftX, 173, LeftW, GameLook.Rule);
+    }
+
+    private void DrawLeftPanel(PlannerClientConfig s, bool creative)
+    {
+        var g = _g;
+        g.Frame(12, PanelTop, 404, _bottom - PanelTop, PointerIn(12, PanelTop, 404, _bottom - PanelTop) || g.HasFocus("L"));
+
+        DrawToolTabs();
 
         var y = DrawStyleCard(s, 186) + 24;
         var editedName = _edited is { } edited ? ItemName(edited) : "";
@@ -465,7 +439,7 @@ internal sealed partial class PlannerMode
         }
         else
         {
-            y = DrawOptions(s, y, editedName);
+            y = DrawOptions(s, LeftX, LeftW, y, IsEditing ? $"{editedName} options" : $"{ToolNoun(_tool)} options");
             if (!IsEditing)
             {
                 if (g.Button("L.details", LeftX, last, LeftW, 44, $"{ToolNoun(_tool)} Details", icon: Icon.Details, key: "E"))
@@ -520,6 +494,7 @@ internal sealed partial class PlannerMode
         var styles = StylesFor(s, _tool);
         var name = StyleLabel(s, _tool);
         var at = IndexOfStyle(styles, name);
+        var from = at >= 0 ? at : IndexOfStyle(styles, StyleBehind(s, _tool, name)?.Name ?? "");
         var road = _tool == PlannerTool.Plots ? null : ActiveProfile(s);
         var plot = _tool == PlannerTool.Plots ? PlotProfile.FromConfig(s) : null;
 
@@ -536,7 +511,7 @@ internal sealed partial class PlannerMode
         }
         else
         {
-            g.Heading("Now placing", LeftX + 13, y + 19, LeftW - 26, at >= 0 ? $"{at + 1} of {styles.Count}" : "Your own");
+            g.Heading("Now placing", LeftX + 13, y + 19, LeftW - 26, at >= 0 ? $"{at + 1} of {styles.Count}" : "Not saved");
         }
 
         const float inX = LeftX + 13, inW = LeftW - 26, picH = 146;
@@ -548,7 +523,7 @@ internal sealed partial class PlannerMode
         g.Tooltip("The next style");
         g.Outline(inX, pic, inW, picH, GameLook.Divider);
         if (step != 0 && styles.Count > 0)
-            styles[at < 0 ? (step > 0 ? 0 : styles.Count - 1) : (at + step + styles.Count) % styles.Count].Choose(s);
+            styles[from < 0 ? (step > 0 ? 0 : styles.Count - 1) : (from + step + styles.Count) % styles.Count].Choose(s);
 
         const float buttonW = 72;
         g.Text(name, inX, pic + 165, 20, GameLook.Ink, bold: true, maxW: inW - buttonW - 10);
@@ -627,38 +602,21 @@ internal sealed partial class PlannerMode
         _stylesOpen = StylesOpen.None;
     }
 
-    /// <summary>The options of the tool in hand or the item being edited. Returns where they end.</summary>
-    private float DrawOptions(PlannerClientConfig s, float y, string editedName)
+    /// <summary>The options of the tool in hand or the item being edited. Also on the Details page. Returns where
+    /// they end.</summary>
+    private float DrawOptions(PlannerClientConfig s, float x, float w, float y, string title)
     {
         var g = _g;
-        const float right = LeftX + LeftW - 8;
-        g.Heading(IsEditing ? $"{editedName} options" : $"{ToolNoun(_tool)} options", LeftX, y, LeftW);
+        var right = x + w - 8;
+        g.Heading(title, x, y, w);
         y += 13;
 
-        int Choice(string id, ArtPiece icon, string label, string[] labels, int chosen, int disabled = -1)
-        {
-            g.Row(id, LeftX, y, LeftW, icon, label);
-            var w = g.SegmentWidth(labels);
-            var picked = g.Segment(id, right - w, y + 5, 36, labels, chosen, disabled: disabled);
-            y += GameLook.RowHeight;
-            return picked;
-        }
-
-        int Step(string id, ArtPiece icon, string label, string value, bool canLess, bool canMore)
-        {
-            g.Row(id, LeftX, y, LeftW, icon, label);
-            var by = g.Stepper(id, right - 146, y + 5, 146, 36, value, canLess, canMore);
-            y += GameLook.RowHeight;
-            return by;
-        }
-
-        bool Switched(string id, ArtPiece icon, string label, bool on, string tip)
-        {
-            var hit = g.SwitchRow(id, LeftX, y, LeftW, icon, label, on, on ? "On" : "Off");
-            g.Tooltip(tip);
-            y += GameLook.RowHeight;
-            return hit;
-        }
+        int Choice(string id, ArtPiece icon, string label, string[] labels, int chosen, int disabled = -1) =>
+            ChoiceRow(id, x, ref y, w, icon, label, labels, chosen, disabled);
+        int Step(string id, ArtPiece icon, string label, string value, bool canLess, bool canMore) =>
+            StepRow(id, x, ref y, w, icon, label, value, canLess, canMore);
+        bool Switched(string id, ArtPiece icon, string label, bool on, string tip) =>
+            SwitchedRow(id, x, ref y, w, icon, label, on, tip);
 
         if (_tool == PlannerTool.Plots)
         {
@@ -672,18 +630,26 @@ internal sealed partial class PlannerMode
                 plot.ElevationOffsetCells > PlotProfile.MinOffsetCells, plot.ElevationOffsetCells < PlotProfile.MaxOffsetCells);
             var gate = Step("L.gate", Icon.Gate, "Gate width", plot.GateWidthCells > 0 ? $"{plot.GateWidthMetres:0.#} m" : "None",
                 plot.GateWidthCells > 0, plot.GateWidthCells < PlotProfile.MaxGateCells);
-            var steps = -1;
+            int steps = -1, side = -1;
             var posts = false;
             if (plot.GateWidthCells > 0)
             {
                 steps = Choice("L.steps", Icon.Slope, "At the gate", ["None", "Stairs", "Ramp"], (int)plot.Steps);
                 g.Tooltip("Leads down from a raised plot or up from a sunken one, as far as the ground there. On level ground there is nothing to build.");
+                if (plot.Steps != GateSteps.None)
+                {
+                    var moat = plot.HasWater && plot.ElevationOffsetCells < 0;
+                    side = Choice("L.side", Icon.Stairs, plot.Steps == GateSteps.Ramp ? "Ramp goes" : "Stairs go", ["Outside", "Inside"], plot.StepsGoInside ? 1 : 0, moat ? 0 : -1);
+                    g.Tooltip(moat ? "Outside they would have to come up through the moat."
+                        : "Inside they take room from the plot, and the gate is level with the ground. A plot that is too small gets them outside.");
+                }
             }
             if (plot.HighestPart is not null)
                 posts = Switched("L.posts", Icon.Elevation, "Posts", plot.Posts, "Posts on the corners and on both sides of each gate, a little higher than the wall.");
-            if (raise != 0 || gate != 0 || steps >= 0 || posts)
+            if (raise != 0 || gate != 0 || steps >= 0 || side >= 0 || posts)
             {
                 if (posts) plot.Posts = !plot.Posts;
+                if (side >= 0) plot.StepsInside = side == 1;
                 if (steps >= 0)
                 {
                     plot.Steps = (GateSteps)steps;
@@ -767,13 +733,13 @@ internal sealed partial class PlannerMode
         if (IsEditing) return y;
 
         y += 24;
-        g.Heading("Bridges on this road", LeftX, y, LeftW);
+        g.Heading("Bridges on this road", x, y, w);
         y += 13;
         if (Switched("L.auto", Icon.Autobridge, "Auto-Bridge", s.AutoBridgeEnabled, "A road that crosses water gets a bridge by itself."))
             Flip(s.AutoBridgeEnabled, v => s.AutoBridgeEnabled = v);
         if (!s.AutoBridgeEnabled) return y;
 
-        g.Row("L.bridge", LeftX, y, LeftW, Icon.Bridge, "Style");
+        g.Row("L.bridge", x, y, w, Icon.Bridge, "Style");
         if (g.Dropdown("L.bridge", right - 236, y + 5, 236, 36, StyleLabel(s, PlannerTool.Bridges), open: false))
             _stylesOpen = StylesOpen.AutoBridge;
         y += GameLook.RowHeight;
@@ -1678,8 +1644,8 @@ internal sealed partial class PlannerMode
         if (_tab != PlannerTab.Map)
             return
             [
-                Mouse(_icons.MouseLeft, "Drag a box or its edges", 0), Mouse(_icons.MouseRight, "Move the picture", 2),
-                Mouse(_icons.MouseWheel, "Zoom", 1), Key("E", "Back to the map", 0), Key("Tab", "Close", 0),
+                Mouse(_icons.MouseLeft, "Drag a part or its edge", 0), Mouse(_icons.MouseRight, "Move the picture", 3), Mouse(_icons.MouseWheel, "Zoom", 4),
+                Key("Del", "Delete part", 2), Key("Z", "Undo", 1), Key("E", "Back to the map", 0), Key("Tab", "Close", 0),
             ];
         var in3D = Is3DViewActive(s);
         var drawing = _activeChain is not null || _activePlotPoints.Count > 0;
@@ -1707,7 +1673,7 @@ internal sealed partial class PlannerMode
     {
         static Hint Pad(UiPadButton button, string label, int rank) => new(null, [], button, label, rank);
         var drawing = _activeChain is not null || _activePlotPoints.Count > 0;
-        if (_tab != PlannerTab.Map) return [Pad(UiPadButton.FaceBottom, "Choose", 0), Pad(UiPadButton.FaceRight, "Back to the map", 0)];
+        if (_tab != PlannerTab.Map) return [Pad(UiPadButton.FaceBottom, "Choose", 0), Pad(UiPadButton.FaceLeft, "Undo", 1), Pad(UiPadButton.FaceRight, "Back to the map", 0)];
         return
         [
             Pad(UiPadButton.LeftStick, _mapFocus ? "Move" : "Choose", 4),

@@ -98,6 +98,8 @@ public sealed class PlotProfile
     public byte StepMaterial { get; set; }
     /// <summary>Posts on the corners and beside the gates.</summary>
     public bool Posts { get; set; }
+    /// <summary>The stairs or ramp take room inside the plot instead of outside it, and the gate is level with the ground.</summary>
+    public bool StepsInside { get; set; }
     public List<CrossSectionBox> PerimeterBoxes { get; }
 
     public PlotProfile(
@@ -112,7 +114,8 @@ public sealed class PlotProfile
         List<CrossSectionBox> perimeterBoxes,
         GateSteps steps = GateSteps.Stairs,
         byte stepMaterial = 0,
-        bool posts = false)
+        bool posts = false,
+        bool stepsInside = false)
     {
         FallbackMaterial = fallbackMaterial;
         PadMaterial = padMaterial;
@@ -126,6 +129,7 @@ public sealed class PlotProfile
         Steps = steps;
         StepMaterial = stepMaterial;
         Posts = posts;
+        StepsInside = stepsInside;
     }
 
     public byte EffectivePadMaterial => PadMaterial != 0 ? PadMaterial : FallbackMaterial;
@@ -146,6 +150,22 @@ public sealed class PlotProfile
                     if (!b.IsFluidOrAir && EffectivePerimeterMaterial(b) >= 128) return EffectivePerimeterMaterial(b);
             return EffectivePadMaterial;
         }
+    }
+
+    /// <summary>Outside a lowered plot, stairs would have to come up through the moat.</summary>
+    public bool StepsGoInside => StepsInside || (HasWater && ElevationOffsetCells < 0);
+
+    /// <summary>Cells from one step to the next.</summary>
+    public int StepRun => Steps == GateSteps.Ramp ? 3 : 2;
+
+    /// <summary>The walls and bed of a moat: its own material, or a block that the plot already has.</summary>
+    public byte LiningMaterial(CrossSectionBox moat)
+    {
+        if (moat.MaterialId != 0) return moat.MaterialId;
+        if (EffectiveFoundationMaterial >= 128) return EffectiveFoundationMaterial;
+        foreach (var b in PerimeterBoxes)
+            if (!b.IsFluidOrAir && EffectivePerimeterMaterial(b) >= 128) return EffectivePerimeterMaterial(b);
+        return EffectiveFoundationMaterial;
     }
 
     /// <summary>The highest part around the plot, whose height and material the posts follow.</summary>
@@ -175,8 +195,8 @@ public sealed class PlotProfile
         get
         {
             var max = 1f;
-            for (var i = 0; i < PerimeterBoxes.Count; i++)
-                if (PerimeterBoxes[i].MaxX > max) max = PerimeterBoxes[i].MaxX;
+            foreach (var b in PerimeterBoxes)
+                max = MathF.Max(max, b.Kind == RoadBoxKind.Water ? b.MaxX + 1 : b.MaxX);
             return max;
         }
     }
@@ -186,8 +206,8 @@ public sealed class PlotProfile
         get
         {
             var min = 0f;
-            for (var i = 0; i < PerimeterBoxes.Count; i++)
-                if (PerimeterBoxes[i].MinX < min) min = PerimeterBoxes[i].MinX;
+            foreach (var b in PerimeterBoxes)
+                min = MathF.Min(min, b.Kind == RoadBoxKind.Water && b.MinX <= 0 ? b.MinX - 1 : b.MinX);
             return min;
         }
     }
@@ -204,7 +224,13 @@ public sealed class PlotProfile
         for (var i = 0; i < PerimeterBoxes.Count; i++)
         {
             var b = PerimeterBoxes[i];
-            if (signedEdgeDistCells < b.MinX || signedEdgeDistCells > b.MaxX) continue;
+            if (b.IsLining(signedEdgeDistCells))
+            {
+                if (!found) bestZone = RoadZone.Foundation;
+                found = true;
+                continue;
+            }
+            if (!b.OwnsLateral(signedEdgeDistCells)) continue;
             if (inGate && !b.IsFluidOrAir && b.MaxY > 1) continue;
 
             var z = b.ToPreviewZone();
@@ -216,7 +242,7 @@ public sealed class PlotProfile
             }
         }
 
-        if (inGate && signedEdgeDistCells >= MinInnerCells - 0.5f && signedEdgeDistCells <= MaxOuterCells + 0.5f)
+        if (inGate)
         {
             zone = RoadZone.PlotGate;
             return true;
@@ -239,7 +265,7 @@ public sealed class PlotProfile
         ElevationOffsetCells,
         GateWidthCells,
         PerimeterBoxes.Select(b => b with { }).ToList(),
-        Steps, StepMaterial, Posts);
+        Steps, StepMaterial, Posts, StepsInside);
 
     public string FormatData()
     {
@@ -253,7 +279,8 @@ public sealed class PlotProfile
             GateWidthCells.ToString(CultureInfo.InvariantCulture),
             ((int)Steps).ToString(CultureInfo.InvariantCulture),
             StepMaterial.ToString(CultureInfo.InvariantCulture),
-            Posts ? "1" : "0");
+            Posts ? "1" : "0",
+            StepsInside ? "1" : "0");
         var boxes = string.Join(";", PerimeterBoxes.Take(MaxPerimeterBoxes).Select(b => b.Clamped().Format()));
         return $"{header}##{boxes}";
     }
@@ -293,7 +320,8 @@ public sealed class PlotProfile
                     boxes.Add(b with { Mirror = false });
         }
 
-        profile = new PlotProfile(fallbackMaterial, padMat, foundMat, padThick, fillGround, carveAbove, elevOff, gateW, boxes, steps, stepMat, h.Length >= 10 && h[9] == "1");
+        profile = new PlotProfile(fallbackMaterial, padMat, foundMat, padThick, fillGround, carveAbove, elevOff, gateW, boxes, steps, stepMat, h.Length >= 10 && h[9] == "1",
+            h.Length >= 11 && h[10] == "1");
         return true;
     }
 

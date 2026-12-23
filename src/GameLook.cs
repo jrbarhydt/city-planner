@@ -455,6 +455,39 @@ internal sealed class GameLook : IDisposable
         return hit.Clicked;
     }
 
+    private float _fieldHeight = 30; // of a text field, as the game last drew one
+
+    /// <summary>A field to type in. True when the text changed.</summary>
+    public bool TextField(string id, float x, float y, float w, float h, ref string value, string hint, float size, bool lit, int max,
+        ArtPiece? start = null, ArtPiece? end = null)
+    {
+        Rect(x, y, w, h, Field);
+        Outline(x, y, w, h, lit ? Gold : FieldEdge);
+        var from = x + (start is null ? 5 : 36);
+        var to = x + w - (end is null ? 4 : 36);
+        if (start is { } s) Icon(s, x + 21, y + h / 2, 20, Muted);
+        if (end is { } e) Icon(e, x + w - 20, y + h / 2, 18, Muted);
+        if (Inert)
+        {
+            Text(value.Length > 0 ? value : hint, from + 6, y + h / 2 - 1, size, value.Length > 0 ? Ink : Muted, maxW: to - from - 8);
+            return false;
+        }
+        bool changed;
+        using (_ui.FontSize(size * 1.2f * K))
+        using (_ui.PushColor(UiColorSlot.FrameBg, new Color(0, 0, 0, 0)))
+        using (_ui.PushColor(UiColorSlot.Text, Ink))
+        {
+            Place(Px(from), Px(y + (h - _fieldHeight) / 2));
+            _ui.NextItemWidth(Px(to - from));
+            changed = _ui.InputText("##" + id, ref value, max);
+        }
+        var r = _ui.LastItem;
+        if (r.MaxY - r.MinY > 4) _fieldHeight = (r.MaxY - r.MinY) / K;
+        if (r.Active) Outline(x, y, w, h, Gold, 2);
+        else if (value.Length == 0) Text(hint, from + 6, y + h / 2 - 1, size, Muted);
+        return changed;
+    }
+
     // ---- lists ----
 
     /// <summary>A part that scrolls. Draw its rows with their top at the returned value; call <see cref="EndScroll"/> after.</summary>

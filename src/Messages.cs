@@ -512,41 +512,9 @@ internal static class PlotWire
     public const int MaxPlots = 24;
     public const int MaxPointsPerPlot = 32;
 
-    public static void WritePlots(NetWriter w, List<PlotShape> plots)
-    {
-        var count = Math.Min(plots.Count, MaxPlots);
-        w.UInt16((ushort)count);
-        for (var i = 0; i < count; i++)
-        {
-            var plot = plots[i];
-            w.Bool(plot.IsRectangle).String(plot.FormatGates());
-            var ptCount = Math.Min(plot.Points.Count, MaxPointsPerPlot);
-            w.UInt16((ushort)ptCount);
-            for (var j = 0; j < ptCount; j++)
-                w.Int32(plot.Points[j].CellX).Int32(plot.Points[j].CellZ);
-        }
-    }
-
-    public static List<PlotShape> ReadPlots(ref NetReader r)
-    {
-        var count = Math.Min((int)r.UInt16(), MaxPlots);
-        var list = new List<PlotShape>(count);
-        for (var i = 0; i < count; i++)
-        {
-            var isRect = r.Bool();
-            var gates = PlotShape.ParseGates(r.String(200));
-            var ptCount = Math.Min((int)r.UInt16(), MaxPointsPerPlot);
-            var pts = new List<RoadPoint>(ptCount);
-            for (var j = 0; j < ptCount; j++)
-                pts.Add(new RoadPoint(r.Int32(), r.Int32()));
-            list.Add(new PlotShape(isRect, pts, gates));
-        }
-        return list;
-    }
-
     public static void WriteProfile(NetWriter w, PlotProfile p)
     {
-        byte flags = (byte)((p.FillPadToGround ? 1 : 0) | (p.CarvePadAbove ? 2 : 0) | (p.Posts ? 4 : 0));
+        byte flags = (byte)((p.FillPadToGround ? 1 : 0) | (p.CarvePadAbove ? 2 : 0) | (p.Posts ? 4 : 0) | (p.StepsInside ? 8 : 0));
         w.Byte(p.FallbackMaterial)
          .Byte(p.PadMaterial)
          .Byte(p.PadFoundationMaterial)
@@ -603,44 +571,8 @@ internal static class PlotWire
                 FillToGround: (bf & 2) != 0,
                 CarveAbove: (bf & 4) != 0).Clamped());
         }
-        return new PlotProfile(fallback, padMat, foundMat, padThick, (flags & 1) != 0, (flags & 2) != 0, elevOff, gateW, boxes, steps, stepMat, (flags & 4) != 0);
+        return new PlotProfile(fallback, padMat, foundMat, padThick, (flags & 1) != 0, (flags & 2) != 0, elevOff, gateW, boxes, steps, stepMat, (flags & 4) != 0, (flags & 8) != 0);
     }
-}
-
-/// <summary>Player to server: preview exact voxel changes, conflicts, and material costs for planned building plots.</summary>
-public sealed record PlotPreviewRequest(
-    uint Seq,
-    PlotProfile Profile,
-    List<PlotShape> Plots) : INetMessage<PlotPreviewRequest>
-{
-    public void Encode(NetWriter w)
-    {
-        w.UInt32(Seq);
-        PlotWire.WriteProfile(w, Profile);
-        PlotWire.WritePlots(w, Plots);
-    }
-
-    public static PlotPreviewRequest Decode(ref NetReader r) =>
-        new(r.UInt32(), PlotWire.ReadProfile(ref r), PlotWire.ReadPlots(ref r));
-}
-
-/// <summary>Player to server: build planned building plots inside the current Flame Altar base.</summary>
-public sealed record PlotBuildRequest(
-    uint Seq,
-    PlotProfile Profile,
-    bool GiveBackToChests,
-    List<PlotShape> Plots) : INetMessage<PlotBuildRequest>
-{
-    public void Encode(NetWriter w)
-    {
-        w.UInt32(Seq);
-        PlotWire.WriteProfile(w, Profile);
-        w.Bool(GiveBackToChests);
-        PlotWire.WritePlots(w, Plots);
-    }
-
-    public static PlotBuildRequest Decode(ref NetReader r) =>
-        new(r.UInt32(), PlotWire.ReadProfile(ref r), r.Bool(), PlotWire.ReadPlots(ref r));
 }
 
 internal static class BlueprintWire

@@ -389,11 +389,16 @@ internal sealed partial class PlannerMode(
             for (var i = 0; i < plotProfile.PerimeterBoxes.Count; i++)
             {
                 var b = plotProfile.PerimeterBoxes[i];
-                if (!b.IsFluidOrAir && b.MaterialId != 0 && !IsMaterialAllowed(b.MaterialId))
+                if (b.MaterialId != 0 && !IsMaterialAllowed(b.MaterialId)) // a moat's is the stone around it
                 {
                     plotProfile.PerimeterBoxes[i] = b with { MaterialId = 0 };
                     plotChanged = true;
                 }
+            }
+            if (plotProfile.StepMaterial != 0 && !IsMaterialAllowed(plotProfile.StepMaterial))
+            {
+                plotProfile.StepMaterial = 0;
+                plotChanged = true;
             }
             if (plotChanged)
             {

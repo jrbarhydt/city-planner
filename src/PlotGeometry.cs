@@ -9,7 +9,9 @@ public readonly record struct PlotColumnEntry(
     RoadZone Zone,
     int PlotIndex = 0,
     PlotPart Part = PlotPart.None,
-    int PartTop = 0); // the highest cell of a step's side wall or a post
+    int PartTop = 0,    // the highest cell of a step's side wall or a post
+    int PadY = 0,       // the pad's top cell, which the wall's parts are measured from
+    int GroundY = 0);   // the ground's top cell, which a moat is measured from
 
 public enum PlotPart : byte { None = 0, Step = 1, StepWall = 2, Post = 3 }
 
@@ -125,6 +127,7 @@ internal static class PlotGeometry
                 baseGroundY = 0f;
             }
             var targetY = baseGroundY + profile.ElevationOffsetCells;
+            int padY = (int)MathF.Floor(targetY), groundY = (int)baseGroundY;
 
             var gates = GateSpots(plot, profile);
             var minPerimX = profile.MinInnerCells;
@@ -148,14 +151,14 @@ internal static class PlotGeometry
                     foreach (var gate in gates)
                         inGate |= nearestEdge == gate.Edge && MathF.Abs(projAlong - gate.Along) <= gate.Half + 0.01f;
                     inGate = inGate
-                        && signedDist >= minPerimX - 0.5f
-                        && signedDist <= maxPerimX + 0.5f;
+                        && signedDist >= minPerimX - 0.01f
+                        && signedDist <= maxPerimX + 0.01f;
 
                     var hasPerimeter = profile.TryClassifyPerimeterPreview(signedDist, inGate, out var perimZone);
                     if (!inside && !hasPerimeter) continue;
 
                     var zone = hasPerimeter ? perimZone : RoadZone.PlotPad;
-                    var entry = new PlotColumnEntry(targetY, signedDist, inside, inGate, zone, PlotIndex: pi);
+                    var entry = new PlotColumnEntry(targetY, signedDist, inside, inGate, zone, PlotIndex: pi, PadY: padY, GroundY: groundY);
 
                     var key = (cx, cz);
                     if (cols.TryGetValue(key, out var prev))
@@ -172,50 +175,11 @@ internal static class PlotGeometry
                     }
                 }
             }
-            AddSteps(cols, pi, plot, profile, gates, targetY, sampleSurfaceY);
-            if (profile.Posts) AddPosts(cols, pi, plot, profile, gates, targetY);
+            AddSteps(cols, pi, plot, profile, gates, padY, groundY, sampleSurfaceY);
+            if (profile.Posts) AddPosts(cols, pi, plot, profile, gates, padY, groundY);
         }
 
         return new PlotFootprint(cols, validPlots, totalArea, totalPerim);
-    }
-
-    public static bool TryBounds(IReadOnlyList<PlotShape> plots, PlotProfile profile, out int minX, out int maxX, out int minZ, out int maxZ)
-    {
-        minX = int.MaxValue;
-        maxX = int.MinValue;
-        minZ = int.MaxValue;
-        maxZ = int.MinValue;
-        var any = false;
-
-        foreach (var plot in plots)
-        {
-            if (plot.Points.Count < 3) continue;
-            for (var i = 0; i < plot.Points.Count; i++)
-            {
-                var p = plot.Points[i];
-                if (p.CellX < minX) minX = p.CellX;
-                if (p.CellX > maxX) maxX = p.CellX;
-                if (p.CellZ < minZ) minZ = p.CellZ;
-                if (p.CellZ > maxZ) maxZ = p.CellZ;
-                any = true;
-            }
-        }
-
-        if (!any) return false;
-        var margin = (int)MathF.Ceiling(profile.MaxOuterCells) + 3 + StepReach(profile);
-        minX -= margin;
-        maxX += margin;
-        minZ -= margin;
-        maxZ += margin;
-        return true;
-    }
-
-    public static PlotFootprint Rasterize(
-        IReadOnlyList<PlotShape> plots,
-        PlotProfile profile,
-        Func<int, int, float?> sampleSurfaceY)
-    {
-        return RasterizeMulti(plots.Select(p => new PlannedPlot(profile, p)).ToList(), sampleSurfaceY);
     }
 
     /// <summary>Where a gate ends up: its side, the middle measured along that side, and half its width, in cells.</summary>
@@ -245,24 +209,22 @@ internal static class PlotGeometry
         return new GateSpot(edge, along, half, a.CellX + dx / len * along, a.CellZ + dz / len * along, dx / len, dz / len);
     }
 
-    private static int StepRun(PlotProfile profile) => profile.Steps == GateSteps.Ramp ? 3 : 2;
-
     /// <summary>The furthest that stairs or a ramp can reach from the plot.</summary>
     private static int StepReach(PlotProfile profile) => profile.Steps == GateSteps.None || profile.GateWidthCells <= 0
         ? 0
-        : Math.Min(48, (Math.Abs(profile.ElevationOffsetCells) + 8) * StepRun(profile));
+        : Math.Min(48, (Math.Abs(profile.ElevationOffsetCells) + 8) * profile.StepRun);
 
-    /// <summary>Stairs or a ramp from each gate to the ground outside: down from a raised plot, up from a sunken one.</summary>
+    /// <summary>Stairs or a ramp at each gate, between the pad and the ground outside. Outside the plot they start at the pad;
+    /// inside it the gate is level with the ground and they start behind it.</summary>
     private static void AddSteps(
         Dictionary<(int X, int Z), PlotColumnEntry> cols, int plotIndex, PlotShape plot, PlotProfile profile,
-        List<GateSpot> gates, float targetY, Func<int, int, float?> sampleSurfaceY)
+        List<GateSpot> gates, int pad, int groundY, Func<int, int, float?> sampleSurfaceY)
     {
         var reach = StepReach(profile);
         if (reach == 0) return;
-        var run = StepRun(profile);
+        var run = profile.StepRun;
         var ramp = profile.Steps == GateSteps.Ramp;
-        var outer = MathF.Max(profile.MaxOuterCells, 0f);
-        var pad = (int)MathF.Floor(targetY);
+        float outer = MathF.Max(profile.MaxOuterCells, 0f), inner = MathF.Max(-profile.MinInnerCells, 0f);
         foreach (var gate in gates)
         {
             float nx = gate.Uz, nz = -gate.Ux;
@@ -273,50 +235,83 @@ internal static class PlotGeometry
             int? GroundAt(float distance) => Ground(gate.X + nx * (outer + distance), gate.Z + nz * (outer + distance));
 
             if (GroundAt(1) is not { } first || Math.Abs(pad - first) < 2) continue;
-            var way = pad > first ? -1 : 1;
-            var steps = 0;
-            while ((steps + 1) * run <= reach)
+
+            // Inside when there is room for them; a small plot gets them outside after all.
+            var steps = Math.Abs(pad - first) - (ramp ? 0 : 1);
+            var inside = profile.StepsGoInside && Fits(inner + steps * run + 1);
+            bool Fits(float depth)
             {
-                var level = pad + way * (steps + 1);
-                if (GroundAt(steps * run + 1) is not { } ground || (way < 0 ? level <= ground : level >= ground)) break;
-                steps++;
+                foreach (var across in (ReadOnlySpan<float>)[-gate.Half, 0, gate.Half])
+                    if (!PointInPolygon(gate.X - nx * depth + gate.Ux * across + 0.01f, gate.Z - nz * depth + gate.Uz * across + 0.01f, plot.Points)) return false;
+                return true;
             }
-            if (steps == 0) continue;
-            if (ramp) steps++; // stairs end with a step onto the ground, a ramp runs out on it
+
+            int from = inside ? first : pad, way;
+            if (inside)
+            {
+                way = pad > first ? 1 : -1;
+            }
+            else
+            {
+                way = pad > first ? -1 : 1;
+                steps = 0;
+                while ((steps + 1) * run <= reach)
+                {
+                    var level = pad + way * (steps + 1);
+                    if (GroundAt(steps * run + 1) is not { } ground || (way < 0 ? level <= ground : level >= ground)) break;
+                    steps++;
+                }
+                if (steps == 0) continue;
+                if (ramp) steps++; // stairs end with a step onto the ground, a ramp runs out on it
+            }
 
             var length = steps * run;
             var side = gate.Half + 1f;
-            float ex = gate.X + nx * (outer + length), ez = gate.Z + nz * (outer + length);
-            var x0 = (int)MathF.Floor(MathF.Min(gate.X, ex) - side - 1);
-            var x1 = (int)MathF.Ceiling(MathF.Max(gate.X, ex) + side + 1);
-            var z0 = (int)MathF.Floor(MathF.Min(gate.Z, ez) - side - 1);
-            var z1 = (int)MathF.Ceiling(MathF.Max(gate.Z, ez) + side + 1);
+            float start = inside ? inner : outer, near = inside ? -outer : 0f, turn = inside ? -1f : 1f;
+            float ex = gate.X + nx * turn * (start + length), ez = gate.Z + nz * turn * (start + length);
+            float sx = gate.X + nx * turn * near, sz = gate.Z + nz * turn * near;
+            var x0 = (int)MathF.Floor(MathF.Min(sx, ex) - side - 1);
+            var x1 = (int)MathF.Ceiling(MathF.Max(sx, ex) + side + 1);
+            var z0 = (int)MathF.Floor(MathF.Min(sz, ez) - side - 1);
+            var z1 = (int)MathF.Ceiling(MathF.Max(sz, ez) + side + 1);
             for (var cz = z0; cz <= z1; cz++)
             {
                 for (var cx = x0; cx <= x1; cx++)
                 {
                     float dx = cx - gate.X, dz = cz - gate.Z;
-                    var away = dx * nx + dz * nz - outer;
+                    var away = (dx * nx + dz * nz) * turn - start;
                     var beside = MathF.Abs(dx * gate.Ux + dz * gate.Uz);
-                    if (away <= 0.01f || away > length + 0.01f || beside > side + 0.01f || cols.ContainsKey((cx, cz))) continue;
-                    var step = Math.Clamp((int)MathF.Ceiling((away - 0.01f) / run), 1, steps);
-                    var level = pad + way * step;
-                    if (beside > gate.Half + 0.01f)
+                    if (away > length + 0.01f || beside > side + 0.01f) continue;
+                    var had = cols.TryGetValue((cx, cz), out var there);
+                    if (inside ? !had || there.PlotIndex != plotIndex || there.Part != PlotPart.None : had) continue;
+
+                    if (away <= 0.01f)
                     {
-                        // The cut that leads down to a sunken plot gets walls at its sides.
-                        if (way > 0 && Ground(cx, cz) is { } bank && bank > level)
-                            cols[(cx, cz)] = new PlotColumnEntry(level, outer + away, false, false, RoadZone.Wall, plotIndex, PlotPart.StepWall, bank);
+                        // The way through the wall, and over a moat, at the height of the ground outside.
+                        if (inside && there.InGate)
+                            cols[(cx, cz)] = there with { SurfaceY = first, Zone = RoadZone.PlotGate, Part = PlotPart.Step };
                         continue;
                     }
-                    var top = (float)level;
+
+                    var step = Math.Clamp((int)MathF.Ceiling((away - 0.01f) / run), 1, steps);
+                    var level = from + way * step;
+                    var entry = new PlotColumnEntry(level, inside ? there.SignedEdgeDistCells : outer + away, false, false, RoadZone.PlotGate,
+                        plotIndex, PlotPart.Step, 0, pad, groundY);
+                    if (beside > gate.Half + 0.01f)
+                    {
+                        // Stairs that lie in a cut get walls at their sides: up to the pad inside, up to the ground outside.
+                        if (way > 0 && (inside ? pad : Ground(cx, cz)) is { } bank && bank > level)
+                            cols[(cx, cz)] = entry with { Zone = RoadZone.Wall, Part = PlotPart.StepWall, PartTop = bank };
+                        continue;
+                    }
                     if (ramp)
                     {
-                        // The surface runs evenly from the pad to the ground; a cell holds the part of it above its floor.
-                        var height = pad + 1 + way * (away - 0.5f) / run;
+                        // The surface runs evenly from one height to the other; a cell holds the part of it above its floor.
+                        var height = from + 1 + way * (away - 0.5f) / run;
                         var cell = (int)MathF.Ceiling(height) - 1;
-                        top = cell + MathF.Min(height - cell, 0.99f);
+                        entry = entry with { SurfaceY = cell + MathF.Min(height - cell, 0.99f) };
                     }
-                    cols[(cx, cz)] = new PlotColumnEntry(top, outer + away, false, false, RoadZone.PlotGate, plotIndex, PlotPart.Step);
+                    cols[(cx, cz)] = entry;
                 }
             }
         }
@@ -325,10 +320,10 @@ internal static class PlotGeometry
     /// <summary>A post of 3 by 3 blocks on each corner and on both sides of each gate, one block higher than the wall.</summary>
     private static void AddPosts(
         Dictionary<(int X, int Z), PlotColumnEntry> cols, int plotIndex, PlotShape plot, PlotProfile profile,
-        List<GateSpot> gates, float targetY)
+        List<GateSpot> gates, int padY, int groundY)
     {
         if (profile.HighestPart is not { } highest) return;
-        var top = (int)MathF.Floor(targetY) + Math.Max(highest.MaxY, 2);
+        var top = padY + Math.Max(highest.MaxY, 2);
 
         void Post(float x, float z)
         {
@@ -344,7 +339,7 @@ internal static class PlotGeometry
                     }
                     else
                     {
-                        cols[(cx, cz)] = new PlotColumnEntry(targetY, profile.MaxOuterCells + 1f, false, false, RoadZone.Wall, plotIndex, PlotPart.Post, top);
+                        cols[(cx, cz)] = new PlotColumnEntry(padY, profile.MaxOuterCells + 1f, false, false, RoadZone.Wall, plotIndex, PlotPart.Post, top, padY, groundY);
                     }
                 }
             }

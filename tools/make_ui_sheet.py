@@ -94,6 +94,15 @@ ICONS = {
     "info": 'M12 3l9 9-9 9-9-9zM12 11v5|M11 7.500h2v2h-2z',
     "bigmap": 'M3 5h18v14H3zM10 12H6M8 9.500L5.500 12 8 14.500M14 12h4M16 9.500l2.500 2.500-2.500 2.500',
     "pointer": 'M6 3l12 10-6 .800 3.500 6-2.500 1.500-3.500-6L6 19z',
+    "save": 'M4 4h13l3 3v13H4zM8 20v-7h8v7|M8 4h7v5H8z',
+    "search": 'M10 3.500a6.500 6.500 0 1 0 .01 0zM15 15l6 6',
+    "copy": 'M8 8h12v12H8zM16 8V4H4v12h4',
+    "center": 'M12 3v18|M4 9h16v6H4z',
+    "mirror": 'M12 3v18M9 7v10H3zM15 7v10h6z',
+    "fill": 'M3 20.500h18M12 11v6M9 14.500l3 3 3-3|M5 4h14v5H5z',
+    "space": 'M3 20.500h18M12 13V4.500M8.500 8L12 4.500 15.500 8|M5 15h14v3H5z',
+    "ground": 'M3 19h18M3 22h18|M6 8h12v9H6z',
+    "stairs": 'M3 20h5v-5h5v-5h5V5h3',
 }
 
 pieces = {}      # name: (x, y, w, h)
@@ -119,7 +128,9 @@ for i, (name, d) in enumerate(ICONS.items()):
     lines, _, solid = d.partition("|")
     body = f'<path d="{lines}" fill="none" stroke="#fff" stroke-width="1.7"/>' if lines else ""
     body += f'<path d="{solid}" fill="#fff"/>' if solid else ""
-    put("icon_" + name, 2 + (i % 19) * 52, 2 + (i // 19) * 52, 48, 48, body, (24, 24))
+    # Four rows at the top; what doesn't fit goes beside the person.
+    at = (2 + (i % 19) * 52, 2 + (i // 19) * 52) if i < 76 else (172 + (i - 76) * 52, 640)
+    put("icon_" + name, *at, 48, 48, body, (24, 24))
 
 put("frame", 0, 212, 200, 200, four(
     '<g fill="none" stroke="#fff"><path d="M50 6H27l-7 7h-7v7l-7 7V50" stroke-width="1.7"/>'

@@ -9,6 +9,8 @@ Plan and build roads across your Enshrouded bases from a top-down topographic ma
 - **3D view:** Switch the map to a live bird's-eye camera over your base (`M`, or `3D View` in Map Options). Plan, drag and build in it just like on the 2D map.
 - **Map navigation & grid:** Zoom (`100%` fit-to-base up to `1200%`), pan with `WASD` or right/middle-drag, and snap to `0.5 m`, `1 m`, `2 m`, `4 m`, or `8 m` grids (`0.5 m` = 1 voxel block).
 - **Interactive road planning:** Place connected road chains (and intersecting branches), click-and-hold any waypoint node to drag it live, adjust width (`1–8 m`), and choose **Graded Slope** (smooth ramps with embankments and 3 m headroom cuts) or **Hug Terrain**.
+- **Plots:** Level, raised or lowered building plots with walls, several gates, posts, a moat, and stairs or a ramp inside or outside.
+- **Details page:** Change the parts, sizes and materials of a road, canal, bridge or plot in a cross-section, and save it as a style of your own.
 - **Materials & crafting:** Supports both terrain road blocks and building blocks, with a search box and Survival recipe filtering (only learned recipes in Survival; all blocks in Creative). Automatically checks Bag → Base Magic Chests → other bases' Magic Chests (`OtherBases`), and can **Craft & Build** missing road blocks on the spot from raw ingredients.
 - **Safe building & Undo:** Existing player buildings are highlighted and preserved automatically. Every road build is one atomic session undo entry with full material refunds (`GiveBackToChests`).
 - **Controller support:** Full gamepad navigation, stick cursor/pan, trigger zoom, and button hints.
@@ -29,6 +31,9 @@ Plan and build roads across your Enshrouded bases from a top-down topographic ma
   - Mouse wheel: zoom around cursor
   - `Z` / `Backspace`: undo last waypoint · `C`: clear plan (`Z` brings it back) · `U`: undo last road build · `G`: toggle grid · `R`: refresh map
   - `H`: hide or show the side panels · `O`: Map Options · `E`: Details · `V`: straight or curved lines
+- **Details page (keyboard & mouse):**
+  - Drag a part, or its edge, to move or resize it · Right-drag: move the picture · Mouse wheel: zoom
+  - `Del`: delete the selected part · `Z` / `Backspace`: undo · `E`: back to the map
 - **3D view (keyboard & mouse):**
   - `M`: switch between 2D map and 3D view
   - `WASD` or Right-drag: pan · Mouse wheel: zoom

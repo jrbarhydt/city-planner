@@ -89,6 +89,10 @@ public sealed record CrossSectionBox(
         return lateral >= min - slack && lateral <= max + slack;
     }
 
+    /// <summary>Whether a column of a plot's edge is the wall beside this moat.</summary>
+    public bool IsLining(float lateral) =>
+        Kind == RoadBoxKind.Water && !OwnsLateral(lateral) && lateral >= MinX - 1.01f && lateral <= MaxX + 1.01f;
+
     public bool IsFluidOrAir => Kind is RoadBoxKind.Water or RoadBoxKind.Carve;
 
     public RoadZone ToPreviewZone() => Kind switch
