@@ -94,7 +94,7 @@ internal sealed partial class PlannerMode
             Theme = theme,
             FullScreen = true,
             DimBackground = false,
-            CloseOnEscape = false, // Esc first closes what is open in the menu, see GoBack
+            CloseOnEscape = false, // an open list closes first, see HandleMenuKeys
         });
 
         _menu.Opened += () =>
@@ -111,6 +111,7 @@ internal sealed partial class PlannerMode
             CancelNodeDrag();
             CancelCutawayDrag();
             _backKeyPressed = false;
+            _escPressed = false;
             _deleteKeyPressed = false;
             _panelsHidden = false;
             _stylesOpen = StylesOpen.None;

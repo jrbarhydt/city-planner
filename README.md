@@ -19,7 +19,7 @@ Plan and build roads across your Enshrouded bases from a top-down topographic ma
 
 - **Keyboard & Mouse:**
   - `Tab` (while holding Planner Hammer): open / close menu
-  - `Esc`: go back one step (finish the line, stop editing), then close
+  - `Esc`: close the menu (an open list closes first)
   - Left-click map: place waypoint
   - Left-click a waypoint while drawing a line: connect the line to it
   - Left-click a planned or built road, canal, bridge or plot: edit it · `Del`: delete it

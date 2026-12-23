@@ -24,6 +24,7 @@ internal sealed partial class PlannerMode
     private readonly HashSet<int> _alsoParts = []; // more parts, chosen with Shift
     private readonly List<(int Part, CrossSectionBox From)> _cutDragGroup = []; // where the chosen parts were when their drag began
     private bool _cutDragMoved;
+    private bool _partMirrored; // the selected part was clicked on its mirrored side
     private float _cutZoom = 1f;
     private Vector2 _cutPan;    // in units
     private bool _cutPanning;
@@ -84,8 +85,9 @@ internal sealed partial class PlannerMode
     private bool IsChosen(int part) => part == _part || _alsoParts.Contains(part);
 
     /// <summary>Selects a part. With Shift it is added to the ones that are selected, or taken out again.</summary>
-    private void ChoosePart(int part, bool add)
+    private void ChoosePart(int part, bool add, bool mirrored = false)
     {
+        _partMirrored = mirrored;
         if (!add)
         {
             _part = part;
@@ -165,7 +167,7 @@ internal sealed partial class PlannerMode
             if (!left)
             {
                 // A click on one of several, without a drag, selects only that one.
-                if (_cutDragGroup.Count > 0 && !_cutDragMoved && !ui.HeldMods.HasFlag(KeyMods.Shift)) ChoosePart(_cutDragPart, add: false);
+                if (_cutDragGroup.Count > 0 && !_cutDragMoved && !ui.HeldMods.HasFlag(KeyMods.Shift)) ChoosePart(_cutDragPart, add: false, _cutDragMirroredSide);
                 CancelCutawayDrag();
                 OnPlanEdited(immediatePreview: true);
             }
@@ -182,7 +184,8 @@ internal sealed partial class PlannerMode
             var several = _alsoParts.Count > 0 && hover >= 0 && IsChosen(hover);
             if (several) hoverMode = CutDragMode.Move;
             var shift = ui.HeldMods.HasFlag(KeyMods.Shift);
-            if (pressed && hover != PartNone && (shift || !several)) ChoosePart(hover, shift);
+            if (pressed && hover != PartNone && (shift || !several)) ChoosePart(hover, shift, hoverMirrored);
+            else if (pressed && hover != PartNone) _partMirrored = hoverMirrored;
             // Shift that takes a part out doesn't drag it.
             if (pressed && hover != PartNone && IsChosen(hover))
             {
@@ -235,9 +238,12 @@ internal sealed partial class PlannerMode
             }
             if (b.Look == CutLook.Post || b.Part == PartNone) continue;
             g.Outline(bx, by, bw, bh, new Color(255, 255, 255, 80), 1.2f);
-            LabelPart(b, Math.Max(x, bx), Math.Max(y, by), Math.Min(x + w, bx + bw), Math.Min(y + h, by + bh), scale);
         }
         g.Piece(ArtSheet.Person, ToX(stand.X) - tall / 6, ToY(stand.Y) - tall, tall / 3, tall, GameLook.Ink.WithAlpha(215));
+        _taken.Clear();
+        _taken.Add(new(ToX(stand.X) - tall / 6, ToY(stand.Y) - tall, ToX(stand.X) + tall / 6, ToY(stand.Y)));
+        var (insetW, insetH) = InsetSize(d);
+        if (insetW > 0) _taken.Add(new(x + w - insetW, y, x + w, y + insetH));
 
         // Heights at the left edge, in metres.
         var every = scale >= 26 ? 2 : 4;
@@ -246,7 +252,8 @@ internal sealed partial class PlannerMode
             var above = cy - (int)groundAt;
             var sy = ToY(cy);
             if (above % every != 0 || sy < y + 22 || sy > y + h - 26) continue;
-            Label(above == 0 ? "Ground" : $"{above * 0.5f:+0.#;-0.#} m", x + 11, sy - 11, 15, above == 0 ? GameLook.Ok : GameLook.Sub);
+            var wide = Label(above == 0 ? "Ground" : $"{above * 0.5f:+0.#;-0.#} m", x + 11, sy - 11, 15, above == 0 ? GameLook.Ok : GameLook.Sub);
+            _taken.Add(new(x, sy - 21, x + 15 + wide, sy - 1));
         }
 
         // And how far it is from the middle, or from the plot's edge.
@@ -259,11 +266,14 @@ internal sealed partial class PlannerMode
             Label(cx != 0 ? $"{far * 0.5f:0.#} m" : plot is null ? "Middle" : "Edge", sx, y + h - 17, 15, cx == 0 ? GameLook.Ok : GameLook.Sub, align: 0.5f);
         }
 
+        _taken.Add(new(x, y + h - 28, x + w, y + h));
+
         if (plot is not null) DrawPadHeight(plot, x, w, ToX, ToY);
         else DrawTotalWidth(d.Road!, y, h, ToX, ToY);
+        DrawPartNames(d, new(x, y, x + w, y + h), ToX, ToY);
         foreach (var b in _editBoxes)
             if (b.Part != PartNone && IsChosen(b.Part) && b.Look is not (CutLook.Lining or CutLook.Support))
-                DrawChosen(b, x, y, w, h, ToX, ToY, hover == _part && hoverMirrored == b.Mirrored ? hoverMode : _cutDragMode);
+                DrawChosen(b, x, y, w, h, ToX, ToY, hover == _part && hoverMirrored == b.Mirrored ? hoverMode : _cutDragMode, OtherSide(b));
 
         // In the same layer as the picture, or it would lie over these.
         DrawInset(d, x + w, y);
@@ -279,6 +289,10 @@ internal sealed partial class PlannerMode
         ui.EndChild();
         g.Outline(x, y, w, h, GameLook.Divider);
     }
+
+    /// <summary>The selected part also lies on the other side of the road, and this isn't the side that was clicked.</summary>
+    private bool OtherSide(CutBox b) =>
+        b.Mirrored != _partMirrored && _editBoxes.Exists(o => o.Part == b.Part && o.Mirrored != b.Mirrored && o.Look == b.Look);
 
     /// <summary>Text that can lie over anything.</summary>
     private float Label(string text, float x, float cy, float size, Color color, bool bold = false, float align = 0)
@@ -307,30 +321,12 @@ internal sealed partial class PlannerMode
         return (scale, x + w / 2 - (x0 + x1) / 2 * scale + _cutPan.X, y + h / 2 + (y0 + y1) / 2 * scale + _cutPan.Y);
     }
 
-    private void LabelPart(CutBox b, float x0, float y0, float x1, float y1, float scale)
-    {
-        var g = _g;
-        float w = x1 - x0, h = y1 - y0, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
-        if (w < 16 || h < 16 || b.Look == CutLook.Lining) return;
-        if (b.Part == PartSteps)
-        {
-            if (Math.Min(w, h) >= 24) g.ItemIcon(FindMaterialItemId(b.Material), cx, y0 + 14, 22);
-            return;
-        }
-        var icon = b.Material == 0 ? 0 : Math.Min(32, Math.Min(h - 6, w - 6));
-        if (icon < 11) icon = 0;
-        var text = g.Measure(b.Name, 16.5f, bold: true);
-        var labelled = h >= 22 && w >= text + icon + 22;
-        if (icon > 0) g.ItemIcon(FindMaterialItemId(b.Material), labelled ? cx - text / 2 - 5 : cx, cy, icon);
-        if (labelled) Label(b.Name, cx + (icon > 0 ? icon / 2 + 3 : 0), cy, 16.5f, GameLook.Ink, bold: true, align: 0.5f);
-    }
-
-    private void DrawChosen(CutBox b, float x, float y, float w, float h, Func<float, float> toX, Func<float, float> toY, CutDragMode active)
+    private void DrawChosen(CutBox b, float x, float y, float w, float h, Func<float, float> toX, Func<float, float> toY, CutDragMode active, bool otherSide)
     {
         var g = _g;
         float bx0 = Math.Max(x + 1, toX(b.X0)), bx1 = Math.Min(x + w - 1, toX(b.X1)), by0 = toY(b.Y1), by1 = toY(b.Y0);
         if (bx1 - bx0 < 1) return;
-        g.Outline(bx0, by0, bx1 - bx0, by1 - by0, b.Mirrored ? GameLook.Gold.WithAlpha(150) : GameLook.Gold, 2.4f);
+        g.Outline(bx0, by0, bx1 - bx0, by1 - by0, otherSide ? GameLook.Gold.WithAlpha(150) : GameLook.Gold, 2.4f);
         if (b.Part is PartSteps or PartFoundation || _alsoParts.Count > 0) return;
 
         void Handle(float hx, float hy, params ReadOnlySpan<CutDragMode> of)
@@ -346,7 +342,7 @@ internal sealed partial class PlannerMode
             Handle(mx, by1, CutDragMode.ResizeBottom);
             return;
         }
-        if (b.Mirrored) return;
+        if (otherSide) return;
         Handle(bx0, by0, CutDragMode.ScaleTL);
         Handle(bx1, by0, CutDragMode.ScaleTR);
         Handle(bx0, by1, CutDragMode.ScaleBL);
@@ -376,6 +372,7 @@ internal sealed partial class PlannerMode
         var tw = g.Measure(text, 17, bold: true);
         g.Box(ax + 12, (y0 + y1) / 2 - 15, tw + 22, 30, GameLook.Page.WithAlpha(235), GameLook.Trim);
         g.Text(text, ax + 23, (y0 + y1) / 2 - 1, 17, GameLook.Ink, bold: true);
+        _taken.Add(new(ax - 9, Math.Min(y0, (y0 + y1) / 2 - 16), ax + tw + 36, Math.Max(y1, (y0 + y1) / 2 + 16)));
     }
 
     private void DrawTotalWidth(RoadProfile road, float y, float h, Func<float, float> toX, Func<float, float> toY)
@@ -398,6 +395,7 @@ internal sealed partial class PlannerMode
         var tw = g.Measure(text, 17, bold: true) + 40;
         g.Box((sx + ex - tw) / 2, at - 15, tw, 30, GameLook.Page, GameLook.Trim);
         g.Text(text, (sx + ex) / 2, at - 1, 17, GameLook.Ink, bold: true, align: 0.5f);
+        _taken.Add(new(sx - 2, at - 16, ex + 2, at + 16));
     }
 
     private static string PadHeightText(PlotProfile p) => p.ElevationOffsetCells switch

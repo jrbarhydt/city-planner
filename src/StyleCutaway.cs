@@ -157,12 +157,32 @@ internal sealed partial class PlannerMode
             if (standOn || b.Kind != RoadBoxKind.Roadway || b.MinX > 0 || b.MaxX < 0) continue;
             standOn = true;
             standY = b.MaxY;
+            standX = ClearSpotOn(road, b);
         }
         if (standOn) return (standX, standY);
         // On a canal the person stands on the bank's path, or beside the water.
         foreach (var b in road.Boxes)
             if (b.Kind == RoadBoxKind.Sidewalk && b.MaxX > standX) { standX = (b.MinX + b.MaxX) / 2f; standY = b.MaxY; }
         return standX == 0 ? (road.RightOuterCells + 1.5f, 0) : (standX, standY);
+    }
+
+    /// <summary>Where a person fits on the roadway: the middle, or beside what stands there.</summary>
+    private static float ClearSpotOn(RoadProfile road, CrossSectionBox lane)
+    {
+        const float room = 0.8f;
+        bool Clear(float at) => at - room >= lane.MinX && at + room <= lane.MaxX && !road.Boxes.Exists(b =>
+            !b.IsFluidOrAir && b.MaxY > lane.MaxY && b.MinY < lane.MaxY + 4 &&
+            ((b.MinX < at + room && b.MaxX > at - room) || (b.HasDistinctMirror && -b.MaxX < at + room && -b.MinX > at - room)));
+        if (Clear(0)) return 0;
+        // The middle of the first open piece on the right.
+        for (var from = 0.5f; from < lane.MaxX; from += 0.5f)
+        {
+            if (!Clear(from)) continue;
+            var to = from;
+            while (Clear(to + 0.5f)) to += 0.5f;
+            return (from + to) / 2;
+        }
+        return 0;
     }
 
     private static (float X, float Y) CutPlot(List<CutBox> into, PlotProfile p, float padReach)

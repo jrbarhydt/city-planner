@@ -178,8 +178,13 @@ internal sealed partial class PlannerMode
 
         var buildKey = _buildKeyPressed;
         _buildKeyPressed = false;
-        var back = ui.KeyPressed(UiKey.Escape, claim: true) | _backKeyPressed | padB;
+        var back = _backKeyPressed | padB;
         _backKeyPressed = false;
+        // From the key listener, as Space and Del are. Claimed here so that it doesn't move the button focus as well.
+        ui.KeyPressed(UiKey.Escape, claim: true);
+        var esc = _escPressed;
+        _escPressed = false;
+        var tab = ui.KeyPressed(UiKey.Tab, claim: true) && MenuKey == "Tab";
         var delete = _deleteKeyPressed;
         _deleteKeyPressed = false;
         // A click hides the button focus again, and in 3D the arrow keys turn the camera instead of moving it.
@@ -189,8 +194,10 @@ internal sealed partial class PlannerMode
         if (typing) Interlocked.Exchange(ref _panKeys, 0);
         if (!canClose || typing) return true;
 
-        if (ui.KeyPressed(UiKey.Tab, claim: true) || (back && !GoBack(s)))
+        if (esc && CloseList()) return true;
+        if (esc || tab || (back && !GoBack(s)))
         {
+            if (esc) log.Info("planner menu: closed with Esc");
             ui.CloseScreen();
             return false;
         }
@@ -259,16 +266,7 @@ internal sealed partial class PlannerMode
     /// <summary>One step back. False when there is nothing left to go back from but the menu.</summary>
     private bool GoBack(PlannerClientConfig s)
     {
-        if (_viewMenuOpen)
-        {
-            _viewMenuOpen = false;
-            return true;
-        }
-        if (_stylesOpen != StylesOpen.None)
-        {
-            _stylesOpen = StylesOpen.None;
-            return true;
-        }
+        if (CloseList()) return true;
         if (_tab != PlannerTab.Map)
         {
             OpenTab(PlannerTab.Map);
@@ -280,6 +278,18 @@ internal sealed partial class PlannerMode
         EndEditing(s);
         return true;
     }
+
+    /// <summary>Closes a list that is open over the page.</summary>
+    private bool CloseList()
+    {
+        var open = _viewMenuOpen || _stylesOpen != StylesOpen.None;
+        _viewMenuOpen = false;
+        _stylesOpen = StylesOpen.None;
+        return open;
+    }
+
+    /// <summary>The key that opens and closes the menu, as the player has set it. Empty when it has none.</summary>
+    private string MenuKey => _openKey is { KeyboardKey: { IsNone: false } key } ? key.ToString() : "";
 
     private static PlannerTab DetailsTabOf(PlannerTool tool) => tool switch
     {
@@ -357,7 +367,7 @@ internal sealed partial class PlannerMode
         if (openDetails) OpenTab(DetailsTabOf(_tool));
 
         var close = g.IconButton("H.close", _w - 66, 12, 40, 40, Icon.Close);
-        g.Tooltip(onMap ? "Close (Tab)" : "Close the menu (Tab)");
+        g.Tooltip(MenuKey is { Length: > 0 } key ? $"Close (Esc or {key})" : "Close (Esc)");
         if (close) g.Ui.CloseScreen();
 
         var right = _w - 84;
@@ -475,11 +485,11 @@ internal sealed partial class PlannerMode
             if (g.Button("L.revert", LeftX, last, 199, 44, "Undo changes", icon: Icon.Undo, enabled: !_building && !IsOnlyUntouched(_edited)))
                 CancelSelectedPlanItem();
             g.Tooltip($"Leaves {editedName} as it is built.");
-            if (g.Button("L.done", LeftX + 207, last, LeftW - 207, 44, "Done", key: "Esc", pad: UiPadButton.FaceRight))
+            if (g.Button("L.done", LeftX + 207, last, LeftW - 207, 44, "Done", pad: UiPadButton.FaceRight))
                 EndEditing(s);
         }
         else if (g.Button("L.done", LeftX, last, LeftW, 44, $"Done, draw a new {ToolNoun(_tool).ToLowerInvariant()}", icon: Icon.Check,
-                     key: "Esc", pad: UiPadButton.FaceRight, size: 19))
+                     pad: UiPadButton.FaceRight, size: 19))
         {
             EndEditing(s);
         }
@@ -1637,6 +1647,8 @@ internal sealed partial class PlannerMode
         }
     }
 
+    private Hint CloseHint() => new(null, MenuKey is { Length: > 0 } key ? ["Esc", .. key.Split('+')] : ["Esc"], null, "Close", 0);
+
     private List<Hint> KeyHintsNow(PlannerClientConfig s)
     {
         static Hint Key(string key, string label, int rank) => new(null, [key], null, label, rank);
@@ -1645,7 +1657,7 @@ internal sealed partial class PlannerMode
             return
             [
                 Mouse(_icons.MouseLeft, "Drag a part or its edge", 0), Mouse(_icons.MouseRight, "Move the picture", 3), Mouse(_icons.MouseWheel, "Zoom", 4), Key("Shift", "Select more", 2),
-                Key("Del", "Delete part", 2), Key("Z", "Undo", 1), Key("E", "Back to the map", 0), Key("Tab", "Close", 0),
+                Key("Del", "Delete part", 2), Key("Z", "Undo", 1), Key("E", "Back to the map", 0), CloseHint(),
             ];
         var in3D = Is3DViewActive(s);
         var drawing = _activeChain is not null || _activePlotPoints.Count > 0;
@@ -1658,14 +1670,13 @@ internal sealed partial class PlannerMode
         list.Add(new Hint(null, ["W", "A", "S", "D"], null, "Pan", 8));
         list.Add(Key("Shift", _tool == PlannerTool.Plots && !s.PolygonPlots ? "Square" : "Lock direction", drawing ? 1 : 7));
         if (!IsEditing || IsJustDrawn) list.Add(Key("V", _tool == PlannerTool.Plots ? "Shape" : "Straight or curved", 5));
-        if (IsEditing) list.Add(Key("Esc", "Done", 0));
         list.Add(Key("G", "Grid", 9));
         if (in3D) list.Add(Key("Q", "Tilt", 6));
         list.Add(Key("M", in3D ? "2D" : "3D", 4));
         list.Add(Key("H", _panelsHidden ? "Show panels" : "Big map", 3));
         if (_panelsHidden) list.Add(Key("Z", "Undo point", 2));
         list.Add(Key("Space", "Build", 1));
-        list.Add(Key("Tab", "Close", 0));
+        list.Add(CloseHint());
         return list;
     }
 

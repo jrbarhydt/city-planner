@@ -97,6 +97,8 @@ internal sealed partial class PlannerMode(
     private int _panKeys;
     private volatile bool _deleteKeyPressed;
     private volatile bool _buildKeyPressed;
+    private volatile bool _escPressed;
+    private bool _escHeld; // window thread: Esc closed something here, so the game doesn't get the rest of that press
     private volatile bool _backKeyPressed; // the mouse's back button
     private volatile bool _arrowFocus; // the arrow keys moved the button focus: Space presses that button instead of building
     private int _mapSeq;
@@ -147,6 +149,20 @@ internal sealed partial class PlannerMode(
                     else if (p.Captured && !p.TextInput && _menu is { IsOpen: true })
                         Interlocked.Or(ref _panKeys, panBit);
                     return false;
+                }
+
+                if (p.VirtualKey == 0x1B)
+                {
+                    if (!p.Down)
+                    {
+                        _escHeld = false;
+                        return false;
+                    }
+                    if (p.Repeat) return _escHeld;
+                    if (!p.Captured || p.TextInput || _menu is not { IsOpen: true }) return false;
+                    _escHeld = true;
+                    _escPressed = true;
+                    return true;
                 }
 
                 if (!p.Down || !p.Captured || _menu is not { IsOpen: true }) return false;
