@@ -368,7 +368,7 @@ internal sealed partial record PlotPreset(string Name, PlotProfile Profile, bool
 
     public string Format()
     {
-        var safeName = Name.Replace("::", ":").Replace('\n', ' ').Trim();
+        var safeName = Names.Clean(Name);
         return $"{safeName}::{Profile.FormatData()}";
     }
 

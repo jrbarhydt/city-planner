@@ -133,8 +133,8 @@ public sealed record MapSnapshot(
     {
         w.UInt32(Seq)
          .Bool(Ok)
-         .String(Message)
-         .String(BaseName)
+         .Text(Message, Names.MaxTextSent)
+         .Text(BaseName, Names.MaxStyleSent)
          .Int32(OriginCellX)
          .Int32(OriginCellY)
          .Int32(OriginCellZ)
@@ -158,7 +158,7 @@ public sealed record MapSnapshot(
         for (var i = 0; i < count; i++)
         {
             var m = Markers[i];
-            w.Int32(m.CellX).Int32(m.CellZ).Byte((byte)m.Kind).String(m.Name);
+            w.Int32(m.CellX).Int32(m.CellZ).Byte((byte)m.Kind).Text(m.Name, Names.MaxPartSent);
         }
     }
 
@@ -166,8 +166,8 @@ public sealed record MapSnapshot(
     {
         var seq = r.UInt32();
         var ok = r.Bool();
-        var msg = r.String(300);
-        var baseName = r.String(120);
+        var msg = r.String(Names.MaxTextSent);
+        var baseName = r.String(Names.MaxStyleSent);
         var ox = r.Int32();
         var oy = r.Int32();
         var oz = r.Int32();
@@ -194,7 +194,7 @@ public sealed record MapSnapshot(
             var cx = r.Int32();
             var cz = r.Int32();
             var kind = (MapMarkerKind)Math.Clamp((int)r.Byte(), 0, (int)MapMarkerKind.Obstacle);
-            var name = r.String(64);
+            var name = r.String(Names.MaxPartSent);
             markers.Add(new MapMarker(cx, cz, kind, name));
         }
 
@@ -209,50 +209,6 @@ internal static class RoadWire
 {
     public const int MaxChains = 32;
     public const int MaxPointsPerChain = 64;
-
-    public static void WriteChains(NetWriter w, List<RoadChain> chains)
-    {
-        var chainCount = Math.Min(chains.Count, MaxChains);
-        w.UInt16((ushort)chainCount);
-        for (var i = 0; i < chainCount; i++)
-        {
-            var chain = chains[i];
-            var ptCount = Math.Min(chain.Points.Count, MaxPointsPerChain);
-            w.UInt16((ushort)ptCount);
-            for (var j = 0; j < ptCount; j++)
-                w.Int32(chain.Points[j].CellX).Int32(chain.Points[j].CellZ);
-
-            var segCount = Math.Max(0, ptCount - 1);
-            for (var j = 0; j < segCount; j++)
-            {
-                var ctrl = chain.ControlAt(j);
-                w.Bool(ctrl.HasValue);
-                if (ctrl is { } c)
-                    w.Int32(c.CellX).Int32(c.CellZ);
-            }
-        }
-    }
-
-    public static List<RoadChain> ReadChains(ref NetReader r)
-    {
-        var chainCount = Math.Min((int)r.UInt16(), MaxChains);
-        var chains = new List<RoadChain>(chainCount);
-        for (var i = 0; i < chainCount; i++)
-        {
-            var ptCount = Math.Min((int)r.UInt16(), MaxPointsPerChain);
-            var pts = new List<RoadPoint>(ptCount);
-            for (var j = 0; j < ptCount; j++)
-                pts.Add(new RoadPoint(r.Int32(), r.Int32()));
-
-            var segCount = Math.Max(0, ptCount - 1);
-            var ctrls = new List<RoadPoint?>(segCount);
-            for (var j = 0; j < segCount; j++)
-                ctrls.Add(r.Bool() ? new RoadPoint(r.Int32(), r.Int32()) : null);
-
-            chains.Add(new RoadChain(pts, ctrls));
-        }
-        return chains;
-    }
 
     public static void WriteProfile(NetWriter w, RoadProfile p)
     {
@@ -275,7 +231,7 @@ internal static class RoadWire
         {
             var b = p.Boxes[i].Clamped();
             byte flags = (byte)((b.Mirror ? 1 : 0) | (b.FillToGround ? 2 : 0) | (b.CarveAbove ? 4 : 0));
-            w.String(b.Name)
+            w.Text(b.Name, Names.MaxPartSent)
              .Byte((byte)b.Kind)
              .Int32(b.MinX)
              .Int32(b.MaxX)
@@ -307,7 +263,7 @@ internal static class RoadWire
         var boxes = new List<CrossSectionBox>(count);
         for (var i = 0; i < count; i++)
         {
-            var name = r.String(48);
+            var name = r.String(Names.MaxPartSent);
             var kind = (RoadBoxKind)Math.Clamp((int)r.Byte(), 0, (int)RoadBoxKind.Carve);
             var minX = r.Int32();
             var maxX = r.Int32();
@@ -342,28 +298,6 @@ public readonly record struct MaterialCostLine(
     public bool Affordable => Enough || CanCraftMissing;
 }
 
-/// <summary>Player to server: compute exact voxel changes, building conflicts and material costs for a planned road.</summary>
-public sealed record RoadPreviewRequest(
-    uint Seq,
-    RoadProfile Profile,
-    bool HugTerrain,
-    List<RoadChain> Chains) : INetMessage<RoadPreviewRequest>
-{
-    public const int MaxChains = RoadWire.MaxChains;
-    public const int MaxPointsPerChain = RoadWire.MaxPointsPerChain;
-
-    public void Encode(NetWriter w)
-    {
-        w.UInt32(Seq);
-        RoadWire.WriteProfile(w, Profile);
-        w.Bool(HugTerrain);
-        RoadWire.WriteChains(w, Chains);
-    }
-
-    public static RoadPreviewRequest Decode(ref NetReader r) =>
-        new(r.UInt32(), RoadWire.ReadProfile(ref r), r.Bool(), RoadWire.ReadChains(ref r));
-}
-
 /// <summary>Server to player: exact voxel, per-material cost, and on-the-spot crafting preview for the current road plan.</summary>
 public sealed record RoadPreviewResult(
     uint Seq,
@@ -389,7 +323,7 @@ public sealed record RoadPreviewResult(
     {
         w.UInt32(Seq)
          .Bool(Ok)
-         .String(Message)
+         .Text(Message, Names.MaxTextSent)
          .Bool(Creative)
          .Int32(FootprintColumns)
          .Int32(CellsToPlace)
@@ -401,7 +335,7 @@ public sealed record RoadPreviewResult(
          .Single(MaxSlopePercent)
          .Bool(AllAffordable)
          .Bool(AnyNeedsCraft)
-         .String(WaterWarning);
+         .Text(WaterWarning, Names.MaxTextSent);
 
         var count = Math.Min(Materials.Count, MaxCostLines);
         w.UInt16((ushort)count);
@@ -416,7 +350,7 @@ public sealed record RoadPreviewResult(
              .Int32(m.ItemsInOtherBases)
              .Bool(m.CanCraftMissing)
              .Int32(m.CraftOutputCount)
-             .String(m.CraftSummary);
+             .Text(m.CraftSummary, Names.MaxTextSent);
         }
     }
 
@@ -424,7 +358,7 @@ public sealed record RoadPreviewResult(
     {
         var seq = r.UInt32();
         var ok = r.Bool();
-        var msg = r.String(300);
+        var msg = r.String(Names.MaxTextSent);
         var creative = r.Bool();
         var fp = r.Int32();
         var place = r.Int32();
@@ -436,7 +370,7 @@ public sealed record RoadPreviewResult(
         var slope = r.Single();
         var afford = r.Bool();
         var craft = r.Bool();
-        var waterWarn = r.String(200);
+        var waterWarn = r.String(Names.MaxTextSent);
         var count = Math.Min((int)r.UInt16(), MaxCostLines);
         var mats = new List<MaterialCostLine>(count);
         for (var i = 0; i < count; i++)
@@ -450,30 +384,10 @@ public sealed record RoadPreviewResult(
                 r.Int32(),
                 r.Bool(),
                 r.Int32(),
-                r.String(300)));
+                r.String(Names.MaxTextSent)));
         }
         return new RoadPreviewResult(seq, ok, msg, creative, fp, place, carve, water, bldg, outside, len, slope, afford, craft, waterWarn, mats);
     }
-}
-
-/// <summary>Player to server: build the planned road inside the current Flame Altar base.</summary>
-public sealed record RoadBuildRequest(
-    uint Seq,
-    RoadProfile Profile,
-    bool HugTerrain,
-    bool GiveBackToChests,
-    List<RoadChain> Chains) : INetMessage<RoadBuildRequest>
-{
-    public void Encode(NetWriter w)
-    {
-        w.UInt32(Seq);
-        RoadWire.WriteProfile(w, Profile);
-        w.Bool(HugTerrain).Bool(GiveBackToChests);
-        RoadWire.WriteChains(w, Chains);
-    }
-
-    public static RoadBuildRequest Decode(ref NetReader r) =>
-        new(r.UInt32(), RoadWire.ReadProfile(ref r), r.Bool(), r.Bool(), RoadWire.ReadChains(ref r));
 }
 
 /// <summary>Server to player: outcome of a road build.</summary>
@@ -487,10 +401,10 @@ public sealed record RoadBuildResult(
     int UndoCount) : INetMessage<RoadBuildResult>
 {
     public void Encode(NetWriter w) =>
-        w.UInt32(Seq).Bool(Ok).String(Message).Int32(CellsPlaced).Int32(CellsCarved).Int32(ItemsSpent).Int32(UndoCount);
+        w.UInt32(Seq).Bool(Ok).Text(Message, Names.MaxTextSent).Int32(CellsPlaced).Int32(CellsCarved).Int32(ItemsSpent).Int32(UndoCount);
 
     public static RoadBuildResult Decode(ref NetReader r) =>
-        new(r.UInt32(), r.Bool(), r.String(300), r.Int32(), r.Int32(), r.Int32(), r.Int32());
+        new(r.UInt32(), r.Bool(), r.String(Names.MaxTextSent), r.Int32(), r.Int32(), r.Int32(), r.Int32());
 }
 
 /// <summary>Player to server: undo the player's most recent build and refund paid materials.</summary>
@@ -503,8 +417,8 @@ public sealed record RoadUndoRequest(uint Seq, bool GiveBackToChests) : INetMess
 /// <summary>Server to player: outcome of a road/canal/plot undo.</summary>
 public sealed record RoadUndoResult(uint Seq, bool Ok, string Message, int UndoCount) : INetMessage<RoadUndoResult>
 {
-    public void Encode(NetWriter w) => w.UInt32(Seq).Bool(Ok).String(Message).Int32(UndoCount);
-    public static RoadUndoResult Decode(ref NetReader r) => new(r.UInt32(), r.Bool(), r.String(300), r.Int32());
+    public void Encode(NetWriter w) => w.UInt32(Seq).Bool(Ok).Text(Message, Names.MaxTextSent).Int32(UndoCount);
+    public static RoadUndoResult Decode(ref NetReader r) => new(r.UInt32(), r.Bool(), r.String(Names.MaxTextSent), r.Int32());
 }
 
 internal static class PlotWire
@@ -531,7 +445,7 @@ internal static class PlotWire
         {
             var b = p.PerimeterBoxes[i].Clamped();
             byte bf = (byte)((b.FillToGround ? 2 : 0) | (b.CarveAbove ? 4 : 0));
-            w.String(b.Name)
+            w.Text(b.Name, Names.MaxPartSent)
              .Byte((byte)b.Kind)
              .Int32(b.MinX)
              .Int32(b.MaxX)
@@ -557,7 +471,7 @@ internal static class PlotWire
         var boxes = new List<CrossSectionBox>(count);
         for (var i = 0; i < count; i++)
         {
-            var name = r.String(48);
+            var name = r.String(Names.MaxPartSent);
             var kind = (RoadBoxKind)Math.Clamp((int)r.Byte(), 0, (int)RoadBoxKind.Carve);
             var minX = r.Int32();
             var maxX = r.Int32();
@@ -577,8 +491,6 @@ internal static class PlotWire
 
 internal static class BlueprintWire
 {
-    private const int MaxStyleName = 96;
-
     public static void WritePlannedChains(NetWriter w, List<PlannedChain> list)
     {
         var count = Math.Min(list.Count, RoadWire.MaxChains);
@@ -587,7 +499,7 @@ internal static class BlueprintWire
         {
             var pc = list[i];
             RoadWire.WriteProfile(w, pc.Profile);
-            w.Bool(pc.HugTerrain).String(pc.StyleName).Int64(pc.ReplacingEntryId).Int32(pc.HeightCells).Bool(pc.LevelEnds);
+            w.Bool(pc.HugTerrain).Text(pc.StyleName, Names.MaxStyleSent).Int64(pc.ReplacingEntryId).Int32(pc.HeightCells).Bool(pc.LevelEnds);
             var ptCount = Math.Min(pc.Chain.Points.Count, RoadWire.MaxPointsPerChain);
             w.UInt16((ushort)ptCount);
             for (var j = 0; j < ptCount; j++)
@@ -611,7 +523,7 @@ internal static class BlueprintWire
         {
             var prof = RoadWire.ReadProfile(ref r);
             var hug = r.Bool();
-            var style = r.String(MaxStyleName);
+            var style = r.String(Names.MaxStyleSent);
             var replacingId = r.Int64();
             var height = r.Int32();
             var levelEnds = r.Bool();
@@ -636,7 +548,7 @@ internal static class BlueprintWire
         {
             var pp = list[i];
             PlotWire.WriteProfile(w, pp.Profile);
-            w.String(pp.StyleName).Int64(pp.ReplacingEntryId).Bool(pp.Shape.IsRectangle).String(pp.Shape.FormatGates());
+            w.Text(pp.StyleName, Names.MaxStyleSent).Int64(pp.ReplacingEntryId).Bool(pp.Shape.IsRectangle).String(pp.Shape.FormatGates());
             var ptCount = Math.Min(pp.Shape.Points.Count, PlotWire.MaxPointsPerPlot);
             w.UInt16((ushort)ptCount);
             for (var j = 0; j < ptCount; j++)
@@ -651,7 +563,7 @@ internal static class BlueprintWire
         for (var i = 0; i < count; i++)
         {
             var prof = PlotWire.ReadProfile(ref r);
-            var style = r.String(MaxStyleName);
+            var style = r.String(Names.MaxStyleSent);
             var replacingId = r.Int64();
             var isRect = r.Bool();
             var gates = PlotShape.ParseGates(r.String(200));
@@ -710,15 +622,30 @@ public sealed record BuiltNetworkItem(
     public string StyleName => Plot?.StyleName ?? Chain?.StyleName ?? "Built";
 }
 
-/// <summary>Server to player: all persisted City Planner network items inside the active Flame Altar base.</summary>
-public sealed record NetworkSnapshot(List<BuiltNetworkItem> Items) : INetMessage<NetworkSnapshot>
+/// <summary>Server to player: the items built in the base the player is in, some in each message.</summary>
+/// <param name="First">Whether what came before is an older list.</param>
+/// <param name="Last">Whether the list is complete now.</param>
+public sealed record NetworkSnapshot(List<BuiltNetworkItem> Items, bool First = true, bool Last = true) : INetMessage<NetworkSnapshot>
 {
-    public const int MaxItems = 256;
+    public const int MaxItems = 40;
+
+    /// <summary>A list as the messages that it takes.</summary>
+    public static IEnumerable<NetworkSnapshot> InParts(List<BuiltNetworkItem> items)
+    {
+        var at = 0;
+        do
+        {
+            var next = Math.Min(items.Count, at + MaxItems);
+            yield return new(items.GetRange(at, next - at), at == 0, next == items.Count);
+            at = next;
+        }
+        while (at < items.Count);
+    }
 
     public void Encode(NetWriter w)
     {
         var count = Math.Min(Items.Count, MaxItems);
-        w.UInt16((ushort)count);
+        w.Bool(First).Bool(Last).UInt16((ushort)count);
         for (var i = 0; i < count; i++)
         {
             var it = Items[i];
@@ -732,6 +659,7 @@ public sealed record NetworkSnapshot(List<BuiltNetworkItem> Items) : INetMessage
 
     public static NetworkSnapshot Decode(ref NetReader r)
     {
+        bool first = r.Bool(), last = r.Bool();
         var count = Math.Min((int)r.UInt16(), MaxItems);
         var items = new List<BuiltNetworkItem>(count);
         for (var i = 0; i < count; i++)
@@ -749,7 +677,7 @@ public sealed record NetworkSnapshot(List<BuiltNetworkItem> Items) : INetMessage
                 if (chains.Count > 0) items.Add(new BuiltNetworkItem(id, chains[0], null));
             }
         }
-        return new NetworkSnapshot(items);
+        return new NetworkSnapshot(items, first, last);
     }
 }
 
@@ -766,6 +694,6 @@ public sealed record NetworkRemoveRequest(
 /// <summary>Server to player: a short message for the menu or toast.</summary>
 public sealed record Notice(string Text, byte Kind) : INetMessage<Notice>
 {
-    public void Encode(NetWriter w) => w.String(Text).Byte(Kind);
-    public static Notice Decode(ref NetReader r) => new(r.String(300), r.Byte());
+    public void Encode(NetWriter w) => w.Text(Text, Names.MaxTextSent).Byte(Kind);
+    public static Notice Decode(ref NetReader r) => new(r.String(Names.MaxTextSent), r.Byte());
 }

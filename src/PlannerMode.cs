@@ -54,7 +54,7 @@ internal sealed partial class PlannerMode(
     private readonly Queue<(UiImage Image, (int, int, int, int) Of, ulong Since)> _retiredImages = [];
     private bool _renderedContours;
 
-    private enum SelectedPlanKind : byte { None = 0, Chain = 1, Plot = 2, BuiltNetwork = 3 }
+    private enum SelectedPlanKind : byte { None = 0, Chain = 1, Plot = 2 }
 
     // Unified multi-style blueprint plan state (mutated on the render thread inside DrawMenu).
     private PlannerTool _tool = PlannerTool.Roads;
@@ -68,7 +68,6 @@ internal sealed partial class PlannerMode(
     private Dictionary<(int X, int Z), RoadCell>? _combinedOverlay;
     private SelectedPlanKind _selPlanKind;
     private int _selPlanIdx = -1;
-    private long _selNetworkEntryId;
     private long _hoverNetworkEntryId;
     private SelectedPlanKind _hoverPlanEdgeKind;
     private int _hoverPlanEdgeIdx = -1;
@@ -76,6 +75,7 @@ internal sealed partial class PlannerMode(
     private bool _styleEditedSinceSelect;
     private readonly List<PlannedChain> _line = []; // the pieces of the line being drawn, or just drawn: a road and its bridges
     private volatile List<BuiltNetworkItem> _networkItems = [];
+    private List<BuiltNetworkItem> _networkParts = []; // of a list that is still coming
     private volatile RoadPreviewResult? _preview;
     private volatile bool _previewLoading;
     private int _previewSeq;
@@ -83,6 +83,9 @@ internal sealed partial class PlannerMode(
 
     // Build / undo state.
     private volatile bool _building;
+    private long _workUntilMs;           // when to stop waiting for the server's answer
+    private volatile bool _buildsPlan;   // whether what is being done is the plan, and not deleting something built
+    private uint? _worldSession;
     private volatile int _undoCount;
     private volatile string? _actionFeedback;
     private volatile bool _actionFeedbackError;
@@ -101,6 +104,7 @@ internal sealed partial class PlannerMode(
     private volatile bool _deleteKeyPressed;
     private volatile bool _buildKeyPressed;
     private volatile bool _escPressed;
+    private volatile bool _closeRequested; // from a key or a command. The menu closes itself, on the thread that draws it
     private bool _escHeld; // window thread: Esc closed something here, so the game doesn't get the rest of that press
     private volatile bool _backKeyPressed; // the mouse's back button
     private volatile bool _arrowFocus; // the arrow keys moved the button focus: Space presses that button instead of building
@@ -439,7 +443,7 @@ internal sealed partial class PlannerMode(
         if (snapshot.Seq != (uint)Volatile.Read(ref _mapSeq))
         {
             // The server drops a request made while it still scans for an older one: ask again, or the 3D view would wait forever.
-            if (_awaitingOpenScan) RequestFreshMap();
+            if (_awaitingOpenScan || _scanning) RequestFreshMap();
             return;
         }
 
@@ -499,10 +503,13 @@ internal sealed partial class PlannerMode(
 
     public void OnNetworkSnapshot(NetworkSnapshot snapshot)
     {
-        UseNewStyleNames(config.Value, snapshot.Items);
-        _networkItems = snapshot.Items;
-        if (_selPlanKind == SelectedPlanKind.BuiltNetwork && !snapshot.Items.Any(i => i.EntryId == _selNetworkEntryId))
-            ClearPlanSelection();
+        if (snapshot.First) _networkParts = [];
+        _networkParts.AddRange(snapshot.Items);
+        if (!snapshot.Last) return;
+        var items = _networkParts;
+        _networkParts = [];
+        UseNewStyleNames(config.Value, items);
+        _networkItems = items;
     }
 
     public void OnRoadPreview(RoadPreviewResult result)
@@ -526,7 +533,7 @@ internal sealed partial class PlannerMode(
 
         if (result.Ok)
         {
-            _clearPlanOnNextFrame = true;
+            if (_buildsPlan) _clearPlanOnNextFrame = true;
             RequestFreshMap();
         }
     }
@@ -546,6 +553,45 @@ internal sealed partial class PlannerMode(
             RequestFreshMap();
     }
 
+    /// <summary>Something for the server couldn't be sent, so there is no answer to wait for.</summary>
+    public void OnNotSent()
+    {
+        _scanning = false;
+        if (_building) StopWaiting("The server can't be reached right now.");
+    }
+
+    private uint StartWork(bool plan)
+    {
+        _buildsPlan = plan;
+        Interlocked.Exchange(ref _workUntilMs, Environment.TickCount64 + 180_000); // far longer than the largest build takes
+        _building = true;
+        return (uint)Interlocked.Increment(ref _buildSeq);
+    }
+
+    private void StopWaiting(string why)
+    {
+        _building = false;
+        SetFeedback(why, isError: true);
+        log.Info($"stopped waiting for the server: {why}");
+    }
+
+    /// <summary>What belongs to the world the player was in, and answers that won't come any more.</summary>
+    private void FollowWorld()
+    {
+        var session = Client.ClientWorldSession;
+        if (_worldSession is { } last && last != session)
+        {
+            _building = false;
+            _scanning = false;
+            _lastBuild = null;
+            _undoCount = 0;
+            _networkItems = [];
+        }
+        _worldSession = session;
+        if (_building && Environment.TickCount64 > Interlocked.Read(ref _workUntilMs))
+            StopWaiting("The server didn't answer. Refresh the map to see what is built.");
+    }
+
     public void OnNotice(Notice notice)
     {
         log.Info($"server says: {notice.Text}");
@@ -555,13 +601,14 @@ internal sealed partial class PlannerMode(
     public void OpenFromCommand()
     {
         if (_menu is not { } menu) return;
-        if (menu.IsOpen) menu.Close();
+        if (menu.IsOpen) _closeRequested = true;
         else OpenMenu();
     }
 
     /// <summary>Called on render frames and server state updates so Tab / LT tracks the held hammer immediately.</summary>
     public void Follow()
     {
+        FollowWorld();
         var available = GameInput.Available;
         if (_gameInputLogged != available)
         {
@@ -592,7 +639,7 @@ internal sealed partial class PlannerMode(
         if (menu.IsOpen)
         {
             if (Environment.TickCount64 - Interlocked.Read(ref _openedAt) > 250)
-                menu.Close();
+                _closeRequested = true;
             return;
         }
         OpenMenu();
@@ -825,7 +872,6 @@ internal sealed partial class PlannerMode(
     {
         _selPlanKind = kind;
         _selPlanIdx = idx;
-        _selNetworkEntryId = 0;
         _styleEditedSinceSelect = false;
     }
 
@@ -847,7 +893,6 @@ internal sealed partial class PlannerMode(
     {
         _selPlanKind = SelectedPlanKind.None;
         _selPlanIdx = -1;
-        _selNetworkEntryId = 0;
         _styleEditedSinceSelect = false;
     }
 
@@ -902,11 +947,6 @@ internal sealed partial class PlannerMode(
             name = _plots[_selPlanIdx].StyleName;
             _plots.RemoveAt(_selPlanIdx);
         }
-        else if (_selPlanKind == SelectedPlanKind.BuiltNetwork && _selNetworkEntryId != 0)
-        {
-            entryId = _selNetworkEntryId;
-            name = FindNetworkItem(entryId)?.StyleName ?? "built item";
-        }
 
         if (entryId == 0) return;
         if (_loadedUntouchedEntryId == entryId) _loadedUntouchedEntryId = 0;
@@ -914,8 +954,7 @@ internal sealed partial class PlannerMode(
         ClearPlanSelection();
         OnPlanEdited(immediatePreview: false);
 
-        var seq = (uint)Interlocked.Increment(ref _buildSeq);
-        _building = true;
+        var seq = StartWork(plan: false);
         SetFeedback($"Removing {name}...", isError: false);
         var req = new NetworkRemoveRequest(seq, entryId, config.Value.GiveBackToChests);
         Client.Post(() => requestNetworkRemove(req));
@@ -923,7 +962,7 @@ internal sealed partial class PlannerMode(
 
     private void DeleteSelectedPlanItem()
     {
-        if (IsSelectedBuiltItem() || (_selPlanKind == SelectedPlanKind.BuiltNetwork && _selNetworkEntryId != 0))
+        if (IsSelectedBuiltItem())
         {
             if (!_building) RemoveSelectedBuiltItemFromWorld();
             return;
@@ -1027,8 +1066,7 @@ internal sealed partial class PlannerMode(
 
         if (chainCopy.Count == 0 && plotCopy.Count == 0) return;
 
-        var seq = (uint)Interlocked.Increment(ref _buildSeq);
-        _building = true;
+        var seq = StartWork(plan: true);
         var hasRoads = chainCopy.Any(c => !c.Profile.HasWater && !c.Profile.LevelElevation && !c.Profile.IsBridge);
         var hasCanals = chainCopy.Any(c => c.Profile.HasWater || c.Profile.LevelElevation);
         var hasBridges = chainCopy.Any(c => c.Profile.IsBridge);
@@ -1045,8 +1083,7 @@ internal sealed partial class PlannerMode(
     {
         if (_building || _undoCount <= 0) return;
         _cleared = null;
-        var seq = (uint)Interlocked.Increment(ref _buildSeq);
-        _building = true;
+        var seq = StartWork(plan: false);
         SetFeedback("Undoing last build...", isError: false);
         var req = new RoadUndoRequest(seq, config.Value.GiveBackToChests);
         Client.Post(() => requestUndo(req));
@@ -1065,7 +1102,7 @@ internal sealed partial class PlannerMode(
         var s = config.Value;
         if (_activeChain is null)
         {
-            if (_chains.Count >= RoadPreviewRequest.MaxChains) return;
+            if (_chains.Count >= RoadWire.MaxChains) return;
             var chain = new RoadChain();
             chain.Points.Add(pt);
             var prof = ActiveProfile(s).Clone();
@@ -1126,12 +1163,12 @@ internal sealed partial class PlannerMode(
                     var piece = pieces[pi];
                     if (!piece.IsBridge)
                     {
-                        if (pi == 0 && currentRoad is not null && currentRoad.Chain.Points.Count < RoadPreviewRequest.MaxPointsPerChain)
+                        if (pi == 0 && currentRoad is not null && currentRoad.Chain.Points.Count < RoadWire.MaxPointsPerChain)
                         {
                             currentRoad.Chain.Points.Add(piece.B);
                             currentRoad.Chain.Controls.Add(piece.Control);
                         }
-                        else if (_chains.Count < RoadPreviewRequest.MaxChains)
+                        else if (_chains.Count < RoadWire.MaxChains)
                         {
                             var rc = new RoadChain([piece.A, piece.B], [piece.Control]);
                             currentRoad = new PlannedChain(roadProf.Clone(), roadHug, rc, roadStyle, heightCells: roadHeight, levelEnds: roadLevelEnds);
@@ -1146,7 +1183,7 @@ internal sealed partial class PlannerMode(
                             _chains.Remove(currentRoad);
                         currentRoad = null;
 
-                        if (_chains.Count < RoadPreviewRequest.MaxChains)
+                        if (_chains.Count < RoadWire.MaxChains)
                         {
                             var bc = new RoadChain([piece.A, piece.B], [piece.Control]);
                             var bridgeChain = new PlannedChain(bridgeProfBase.Clone(), hugTerrain: false, bc, bridgeStyle);
@@ -1164,7 +1201,7 @@ internal sealed partial class PlannerMode(
             }
         }
 
-        if (active.Points.Count >= RoadPreviewRequest.MaxPointsPerChain) return;
+        if (active.Points.Count >= RoadWire.MaxPointsPerChain) return;
         active.Points.Add(pt);
         active.Controls.Add(segControl);
         OnPlanEdited(immediatePreview: true);

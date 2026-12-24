@@ -206,6 +206,8 @@ internal sealed partial class PlannerMode
         ui.KeyPressed(UiKey.GamepadDpadUp, claim: true);
         ui.KeyPressed(UiKey.GamepadDpadDown, claim: true);
 
+        var close = _closeRequested;
+        _closeRequested = false;
         var buildKey = _buildKeyPressed;
         _buildKeyPressed = false;
         var back = _backKeyPressed | padB;
@@ -228,6 +230,11 @@ internal sealed partial class PlannerMode
             return true;
         }
         if (!canClose || typing) return true;
+        if (close)
+        {
+            ui.CloseScreen();
+            return false;
+        }
         if (HandleLetters(padB || esc, padX, padY, padStart))
         {
             MoveWithPad(gamepad);
@@ -281,14 +288,14 @@ internal sealed partial class PlannerMode
         if (padLB || padRB) StepPanel(s, padLB ? -1 : 1);
         if (gamepad && _padPanel == PadPanel.Middle && !padLB && !padRB && (_padPressed & PadButtons.A) != 0)
         {
-            padPlace = onMap && !_viewMenuOpen;
+            padPlace = onMap && !IsListOpen;
             if (!onMap) OpenPartMenuAtPart();
         }
         if (gamepad && onMap && _padPanel == PadPanel.Middle && (_padPressed & PadButtons.RightStick) != 0) Set3DView(s, !s.View3D);
         MoveWithPad(gamepad);
         MoveWithArrows(ui, s, buildKey);
         _savePressed = padStart && !onMap;
-        if ((padStart && onMap) || (buildKey && !_arrowFocus && onMap && !IsDraggingHandle)) TriggerBuildRoad();
+        if (onMap && !IsListOpen && (padStart || (buildKey && !_arrowFocus && !IsDraggingHandle))) TriggerBuildRoad();
         _favoritePressed = ui.KeyPressed(UiKey.F, claim: true) | (padY && PadMarksFavorite());
         if (padY && !onMap && _padPanel == PadPanel.Middle) FitCrossSection();
         if (padY && IsOnPartRow && int.TryParse(_g.At["D.part.".Length..], out var row) && HasPart(DraftOf(s, _tool), row))
@@ -309,11 +316,12 @@ internal sealed partial class PlannerMode
         {
             if (TotalWaypointCount() > 0 || CanUndoClear) UndoLastPoint();
             else if (_undoCount > 0) TriggerUndoBuild();
-            else RequestFreshMap();
+            else if (!_scanning) RequestFreshMap();
         }
+        if (IsListOpen) delete = false;
         if (delete && !onMap) DeletePart(s, DraftOf(s, _tool));
         else if (delete && !_building && IsEditing) DeleteSelectedPlanItem();
-        if (ui.KeyPressed(UiKey.R, claim: true)) RequestFreshMap();
+        if (ui.KeyPressed(UiKey.R, claim: true) && !_scanning) RequestFreshMap();
         bool keyZ = ui.KeyPressed(UiKey.Z, claim: true), backspace = ui.KeyPressed(UiKey.Backspace, claim: true);
         if (keyZ || backspace)
         {
@@ -406,15 +414,19 @@ internal sealed partial class PlannerMode
         _ => PlannerTab.RoadDetails,
     };
 
+    /// <summary>A list or a menu that is open over the page: keys and buttons for the page behind it wait.</summary>
+    private bool IsListOpen => _picker != Picker.None || _viewMenuOpen;
+
     private void OpenTab(PlannerTab tab)
     {
         _tab = tab;
+        _styleNow = null; // changes from before aren't taken back there
         _padPanel = PadPanel.Middle;
         Array.Fill(_padSpots, "");
         _g.WantFocus();
         _listsBefore = default;
         Interlocked.Exchange(ref _panKeys, 0);
-        CancelNodeDrag();
+        StopNodeDrag();
         CancelCutawayDrag();
         _picker = Picker.None;
         _viewMenuOpen = false;
@@ -432,7 +444,15 @@ internal sealed partial class PlannerMode
         if (!BirdsEyeCamera.Available || s.View3D == on) return;
         s.View3D = on;
         SaveConfigLater();
+        StopNodeDrag();
+    }
+
+    /// <summary>Lets go of a point that is being moved. It stays where it is now, so the picture has to follow.</summary>
+    private void StopNodeDrag()
+    {
+        var moved = IsDraggingHandle;
         CancelNodeDrag();
+        if (moved) OnPlanEdited(immediatePreview: true);
     }
 
     /// <summary>Curved instead of straight, or a polygon instead of a rectangle.</summary>
@@ -726,9 +746,7 @@ internal sealed partial class PlannerMode
                 {
                     plot.Steps = (GateSteps)steps;
                     plot.StepMaterial = 0;
-                    // A ramp needs a material that can slope.
-                    if (plot.Steps == GateSteps.Ramp && plot.EffectiveStepMaterial >= 128)
-                        plot.StepMaterial = _materials?.Where(m => m.IsRoadTerrain && IsMaterialAllowed(m.MaterialId)).Select(m => m.MaterialId).FirstOrDefault() ?? 0;
+                    if (NeedsRampMaterial(plot)) plot.StepMaterial = RampMaterial();
                 }
                 plot.ElevationOffsetCells += raise;
                 if (gate != 0)

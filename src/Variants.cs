@@ -73,7 +73,7 @@ internal sealed partial class PlannerMode
         }
         var start = $"{tool}: {style.Name}, ";
         foreach (var kept in s.StyleVariants)
-            if (kept.StartsWith(start, StringComparison.OrdinalIgnoreCase) &&
+            if (IsVariantOf(s, tool, style.Name, kept) &&
                 VariantsOf(s, tool, style).Find(v => v.Name.AsSpan().Equals(kept.AsSpan(start.Length), StringComparison.OrdinalIgnoreCase)) is { } last)
                 return last;
         return style.Variants[0];
@@ -83,8 +83,16 @@ internal sealed partial class PlannerMode
     {
         if (variant.IsBiome) return;
         var start = $"{tool}: {style.Name}, ";
-        s.StyleVariants.RemoveAll(o => o.StartsWith(start, StringComparison.OrdinalIgnoreCase));
+        s.StyleVariants.RemoveAll(o => IsVariantOf(s, tool, style.Name, o));
         if (variant != style.Variants[0]) s.StyleVariants.Add(start + variant.Name);
+    }
+
+    /// <summary>Whether a variant that was used last is of this style, and not of one of the player's with a longer name: "Street"
+    /// and "Street, Narrow".</summary>
+    private static bool IsVariantOf(PlannerClientConfig s, PlannerTool tool, string style, string kept)
+    {
+        bool Begins(string name) => kept.StartsWith($"{tool}: {name}, ", StringComparison.OrdinalIgnoreCase);
+        return Begins(style) && !SavedStyles(s, tool).Exists(raw => SavedName(raw) is var other && other.Length > style.Length && Begins(other));
     }
 
     // ---- names from before there were variants ----
@@ -176,6 +184,7 @@ internal sealed partial class PlannerMode
             var other = to.Plot!;
             var now = new PlotProfile(other.FallbackMaterial, other.PadMaterial, other.PadFoundationMaterial, plot.PadThicknessCells, plot.FillPadToGround,
                 plot.CarvePadAbove, plot.ElevationOffsetCells, plot.GateWidthCells, parts, plot.Steps, other.StepMaterial, plot.Posts, plot.StepsInside);
+            if (NeedsRampMaterial(now)) now.StepMaterial = RampMaterial();
             next = new(tool, null, now);
         }
         else
@@ -193,6 +202,12 @@ internal sealed partial class PlannerMode
         ApplyDraft(s, next, name: plain ? null : "");
         if (to.Variant.Own is not null) EnsureSelectedMaterialAllowed();
     }
+
+    /// <summary>A ramp needs a material that can slope.</summary>
+    private static bool NeedsRampMaterial(PlotProfile plot) => plot.Steps == GateSteps.Ramp && plot.EffectiveStepMaterial >= 128;
+
+    private byte RampMaterial() =>
+        _materials?.Where(m => m.IsRoadTerrain && IsMaterialAllowed(m.MaterialId)).Select(m => m.MaterialId).FirstOrDefault() ?? 0;
 
     private void StepStyle(PlannerClientConfig s, PlannerTool tool, int step)
     {

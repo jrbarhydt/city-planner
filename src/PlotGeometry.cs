@@ -361,14 +361,6 @@ internal static class PlotGeometry
         return MathF.Sqrt(dx * dx + dz * dz);
     }
 
-    public static Dictionary<(int X, int Z), RoadCell> ToOverlayColumns(PlotFootprint fp)
-    {
-        var map = new Dictionary<(int X, int Z), RoadCell>(fp.Columns.Count);
-        foreach (var (key, col) in fp.Columns)
-            map[key] = new RoadCell(col.SurfaceY, col.SignedEdgeDistCells, col.Zone, false);
-        return map;
-    }
-
     public static float PolygonAreaCells(IReadOnlyList<RoadPoint> pts)
     {
         var n = pts.Count;

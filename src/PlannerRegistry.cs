@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Globalization;
 using System.IO.Compression;
 using Kiln;
@@ -5,37 +6,57 @@ using Kiln;
 namespace CityPlanner;
 
 /// <summary>
-/// Persists both (1) voxel footprints built by City Planner so future roads/canals can cleanly intersect previously
-/// planner-built curbs/sidewalks/quays while protecting hand-built player houses, and (2) the editable Network graph
-/// of previously built roads, canals, bridges, and plots with compressed pre-build diffs so players can inspect,
-/// restyle, reposition, or remove built edges via the Network map overlay. Tick thread.
+/// The roads, canals, bridges and plots that were built, kept with the world: their shapes, so that they can be changed or
+/// deleted on the map, and every cell each of them changed, so that what was there comes back and what players built
+/// themselves is told apart. Where items cross, a cell is in all of them, in the order they were built (their ids).
+/// Tick thread.
 /// </summary>
 internal sealed class PlannerRegistry(Logger log)
 {
     private const string FootprintsKey = "city-planner.footprints";
     private const string NetworkKey = "city-planner.network";
-    private const int MaxStoredRecords = 256;
 
-    public readonly record struct StoredVoxelDiff(
-        int X,
-        int Y,
-        int Z,
-        byte OldMaterial,
-        byte PlacedMaterial,
-        bool OldWater,
-        bool PlacedWater);
-
-    public sealed class BuiltItemCapture(
-        PlannedChain? chain,
-        PlannedPlot? plot,
-        List<StoredVoxelDiff> diffs,
-        Dictionary<(int X, int Z), (int YLo, int YHi)> columns)
+    /// <summary>One cell that an item changed: what was there, and the material it put there (0: dug out).</summary>
+    public readonly record struct StoredVoxelDiff(int X, int Y, int Z, Voxel Old, byte PlacedMaterial, bool PlacedWater)
     {
+        /// <summary>Whether the cell still is as the item left it.</summary>
+        public bool LeftAlone(Voxel now) => Has(now, PlacedMaterial);
+
+        /// <summary>Whether <paramref name="now"/> is <paramref name="material"/>, or empty for 0. Empty cells next to the ground keep its material.</summary>
+        public static bool Has(Voxel now, byte material) => material == 0 ? IsEmpty(now) : now.Material == material && !IsEmpty(now);
+
+        public static bool IsEmpty(Voxel v) => v.Material == 0 || (v.Material < 128 && v.Fill == 0);
+    }
+
+    /// <summary>What one road, canal, bridge or plot changed when it was built.</summary>
+    public sealed class BuiltItemCapture(PlannedChain? chain, PlannedPlot? plot)
+    {
+        private readonly Dictionary<(int X, int Y, int Z), StoredVoxelDiff> _cells = [];
+
         public PlannedChain? Chain { get; } = chain;
         public PlannedPlot? Plot { get; } = plot;
-        public List<StoredVoxelDiff> Diffs { get; } = diffs;
-        public Dictionary<(int X, int Z), (int YLo, int YHi)> Columns { get; } = columns;
+        public IReadOnlyCollection<StoredVoxelDiff> Diffs => _cells.Values;
         public float BuiltSurfaceY { get; set; }
+
+        /// <summary>Notes a cell. The first note of what was there counts.</summary>
+        public void Add(StoredVoxelDiff d)
+        {
+            if (!_cells.TryAdd((d.X, d.Y, d.Z), d) && d.PlacedWater)
+                _cells[(d.X, d.Y, d.Z)] = _cells[(d.X, d.Y, d.Z)] with { PlacedWater = true };
+        }
+    }
+
+    /// <summary>What has to happen to the world and to the other items when some items go.</summary>
+    public sealed class TakenOut
+    {
+        /// <summary>The cells to put back, by item, the newest item first. Those that a later item changed too aren't here.</summary>
+        public List<(long Id, List<StoredVoxelDiff> Cells)> Reverts { get; } = [];
+
+        /// <summary>Dug out cells whose water goes with the items.</summary>
+        public List<StoredVoxelDiff> Wet { get; } = [];
+
+        /// <summary>The later items that now stand on what was there before the ones that go, with all their cells.</summary>
+        internal Dictionary<long, List<StoredVoxelDiff>> Changed { get; } = [];
     }
 
     public sealed class FootprintRecord
@@ -70,7 +91,15 @@ internal sealed class PlannerRegistry(Logger log)
         public int DiffOriginY { get; set; }
         public int DiffOriginZ { get; set; }
         public string CompressedDiff { get; set; } = "";
+        /// <summary>How full each cell was before, in the order of the cells. Empty in items of earlier versions.</summary>
+        public string CompressedOldFills { get; set; } = "";
+        /// <summary>How far the cells reach from the origin. 0 until they were measured.</summary>
+        public int DiffSizeX { get; set; }
+        public int DiffSizeY { get; set; }
+        public int DiffSizeZ { get; set; }
         public float BuiltSurfaceY { get; set; }
+
+        public NetworkRecord Copy() => (NetworkRecord)MemberwiseClone();
     }
 
     public sealed class NetworkBook
@@ -80,19 +109,96 @@ internal sealed class PlannerRegistry(Logger log)
     }
 
     private string? _loadedWorldId;
-    private readonly Dictionary<(int X, int Z), (int YLo, int YHi)> _owned = [];
+    private bool _loaded;
+    // Columns of items that earlier versions stored without their cells.
+    private readonly Dictionary<(int X, int Z), (int YLo, int YHi)> _oldColumns = [];
+    private readonly HashSet<long> _withoutCells = [];
     private readonly Dictionary<long, NetworkRecord> _networkCache = [];
+    private readonly Dictionary<NetworkRecord, byte[]> _rawCells = [];
     private readonly Dictionary<long, List<NetworkRecord>> _removedByJournal = [];
     private readonly Dictionary<long, List<FootprintRecord>> _removedFootprintsByJournal = [];
+    private readonly Dictionary<long, List<(NetworkRecord Was, NetworkRecord Now)>> _changedByJournal = [];
     private long _nextLocalId = 1;
 
-    /// <summary>True when voxel (cx, cy, cz) belongs to a previously City Planner-built road, canal, bridge, or plot.</summary>
-    public bool IsPlannerOwned(int cx, int cy, int cz)
+    /// <summary>
+    /// Marks the cells of a box that belong to built items. The bits lie as the box's cells do: x fastest, then y, then z.
+    /// </summary>
+    /// <param name="except">Items whose cells count as blocks but not as shared: the ones being replaced.</param>
+    /// <param name="blocks">Where an item put a building block.</param>
+    /// <param name="shared">Where an item changed anything.</param>
+    public void Mark(CellBox box, IReadOnlySet<long> except, BitArray blocks, BitArray shared)
     {
         EnsureLoaded();
-        if (!_owned.TryGetValue((cx, cz), out var range))
-            return false;
-        return cy >= range.YLo - 1 && cy <= range.YHi + 1;
+        foreach (var rec in _networkCache.Values)
+        {
+            if (!Near(rec, box)) continue;
+            if (!_rawCells.TryGetValue(rec, out var raw)) _rawCells[rec] = raw = RawCells(rec);
+            var others = !except.Contains(rec.Id);
+            for (var off = 0; off + CellBytes <= raw.Length; off += CellBytes)
+            {
+                var x = rec.DiffOriginX + (raw[off] | (raw[off + 1] << 8)) - box.X;
+                var y = rec.DiffOriginY + (raw[off + 2] | (raw[off + 3] << 8)) - box.Y;
+                var z = rec.DiffOriginZ + (raw[off + 4] | (raw[off + 5] << 8)) - box.Z;
+                if (x < 0 || y < 0 || z < 0 || x >= box.SizeX || y >= box.SizeY || z >= box.SizeZ) continue;
+                var at = (z * box.SizeY + y) * box.SizeX + x;
+                if (raw[off + 7] >= 128) blocks[at] = true;
+                if (others) shared[at] = true;
+            }
+        }
+        if (_oldColumns.Count == 0) return;
+        for (var z = 0; z < box.SizeZ; z++)
+            for (var x = 0; x < box.SizeX; x++)
+                if (_oldColumns.TryGetValue((box.X + x, box.Z + z), out var range))
+                    for (var y = Math.Max(0, range.YLo - box.Y); y <= Math.Min(box.SizeY - 1, range.YHi - box.Y); y++)
+                        blocks[(z * box.SizeY + y) * box.SizeX + x] = true;
+    }
+
+    /// <summary>Whether the cells of a built item are known. Earlier versions left them out when there were very many.</summary>
+    public bool KnowsCells(long entryId)
+    {
+        EnsureLoaded();
+        return !_withoutCells.Contains(entryId);
+    }
+
+    /// <summary>
+    /// Works out what happens when items go. Where a later item changed the same cell, the world stays as it is there and
+    /// that item now stands on what was there before the one that goes.
+    /// </summary>
+    public TakenOut TakeOut(IReadOnlyCollection<long> ids)
+    {
+        EnsureLoaded();
+        var taken = new TakenOut();
+        foreach (var id in ids.OrderDescending())
+        {
+            if (!_networkCache.TryGetValue(id, out var rec)) continue;
+            var cells = new Dictionary<(int X, int Y, int Z), StoredVoxelDiff>();
+            foreach (var d in DecodeDiffs(rec)) cells.TryAdd((d.X, d.Y, d.Z), d);
+            var wet = HasWater(rec);
+            if (cells.Count > 0)
+            {
+                Measure(rec);
+                var box = new CellBox(rec.DiffOriginX, rec.DiffOriginY, rec.DiffOriginZ, rec.DiffSizeX, rec.DiffSizeY, rec.DiffSizeZ);
+                foreach (var later in _networkCache.Values.Where(r => r.Id > id && !ids.Contains(r.Id) && Near(r, box)).OrderBy(r => r.Id).ToList())
+                {
+                    if (!taken.Changed.TryGetValue(later.Id, out var list)) list = DecodeDiffs(later);
+                    var changed = false;
+                    var laterWet = HasWater(later);
+                    for (var i = 0; i < list.Count; i++)
+                    {
+                        var d = list[i];
+                        if (!cells.Remove((d.X, d.Y, d.Z), out var below)) continue;
+                        if (wet && below.PlacedMaterial == 0 && (!laterWet || d.PlacedMaterial != 0)) taken.Wet.Add(below);
+                        if (!below.LeftAlone(d.Old)) continue; // a player changed it in between
+                        list[i] = d with { Old = below.Old };
+                        changed = true;
+                    }
+                    if (changed) taken.Changed[later.Id] = list;
+                }
+            }
+            if (wet) taken.Wet.AddRange(cells.Values.Where(d => d.PlacedMaterial == 0));
+            taken.Reverts.Add((id, [.. cells.Values]));
+        }
+        return taken;
     }
 
     /// <summary>Returns all persisted built network items whose bounding box intersects the active Flame Altar base.</summary>
@@ -140,73 +246,116 @@ internal sealed class PlannerRegistry(Logger log)
         return list;
     }
 
-    public static List<StoredVoxelDiff> DecodeDiffs(NetworkRecord rec)
+    private const int CellBytes = 9;
+
+    private static byte[] RawCells(NetworkRecord rec)
     {
-        var list = new List<StoredVoxelDiff>();
-        if (string.IsNullOrEmpty(rec.CompressedDiff)) return list;
+        if (string.IsNullOrEmpty(rec.CompressedDiff)) return [];
         try
         {
-            var raw = Decompress(Convert.FromBase64String(rec.CompressedDiff));
-            list.Capacity = raw.Length / 9;
-            for (var off = 0; off + 9 <= raw.Length; off += 9)
+            return Decompress(Convert.FromBase64String(rec.CompressedDiff));
+        }
+        catch (Exception e) when (e is FormatException or InvalidDataException)
+        {
+            return [];
+        }
+    }
+
+    private static List<StoredVoxelDiff> DecodeDiffs(NetworkRecord rec)
+    {
+        var raw = RawCells(rec);
+        var list = new List<StoredVoxelDiff>(raw.Length / CellBytes);
+        byte[] fills = [];
+        if (!string.IsNullOrEmpty(rec.CompressedOldFills))
+        {
+            try
             {
-                var dx = raw[off] | (raw[off + 1] << 8);
-                var dy = raw[off + 2] | (raw[off + 3] << 8);
-                var dz = raw[off + 4] | (raw[off + 5] << 8);
-                var oldMat = raw[off + 6];
-                var newMat = raw[off + 7];
-                var fl = raw[off + 8];
-                list.Add(new StoredVoxelDiff(
-                    rec.DiffOriginX + dx,
-                    rec.DiffOriginY + dy,
-                    rec.DiffOriginZ + dz,
-                    oldMat,
-                    newMat,
-                    (fl & 1) != 0,
-                    (fl & 2) != 0));
+                fills = Decompress(Convert.FromBase64String(rec.CompressedOldFills));
+            }
+            catch (Exception e) when (e is FormatException or InvalidDataException)
+            {
             }
         }
-        catch
+        for (var off = 0; off + CellBytes <= raw.Length; off += CellBytes)
         {
-            // Ignore malformed diffs cleanly.
+            var material = raw[off + 6];
+            // Earlier versions didn't note how full a cell was: ground was taken for full, and a block's fill is its paint.
+            var fill = list.Count < fills.Length ? fills[list.Count] : material is > 0 and < 128 ? (byte)255 : (byte)0;
+            list.Add(new StoredVoxelDiff(
+                rec.DiffOriginX + (raw[off] | (raw[off + 1] << 8)),
+                rec.DiffOriginY + (raw[off + 2] | (raw[off + 3] << 8)),
+                rec.DiffOriginZ + (raw[off + 4] | (raw[off + 5] << 8)),
+                Voxel.Of(material, fill),
+                raw[off + 7],
+                (raw[off + 8] & 2) != 0));
         }
         return list;
     }
 
-    /// <summary>Records legacy single-footprint build (for single-tool paths without network items).</summary>
-    public void RecordBuild(long journalId, string kind, Dictionary<(int X, int Z), (int YLo, int YHi)> columns)
+    private static void PackDiffs(NetworkRecord rec, IReadOnlyCollection<StoredVoxelDiff> diffs)
     {
-        if (columns.Count == 0) return;
-        EnsureLoaded();
-        var rec = PackFootprint(journalId, entryId: 0, kind, columns);
-        if (rec is null) return;
-        foreach (var (key, range) in columns)
-            MergeOwned(key, range.YLo, range.YHi);
-
-        try
+        rec.CompressedDiff = rec.CompressedOldFills = "";
+        if (diffs.Count == 0) return;
+        // Neighbours next to each other: that packs to a fraction.
+        var sorted = diffs.ToArray();
+        Array.Sort(sorted, static (a, b) => a.X != b.X ? a.X.CompareTo(b.X) : a.Z != b.Z ? a.Z.CompareTo(b.Z) : a.Y.CompareTo(b.Y));
+        var (ox, oy, oz) = (sorted[0].X, sorted.Min(d => d.Y), sorted.Min(d => d.Z));
+        (rec.DiffOriginX, rec.DiffOriginY, rec.DiffOriginZ) = (ox, oy, oz);
+        (rec.DiffSizeX, rec.DiffSizeY, rec.DiffSizeZ) = (sorted[^1].X - ox + 1, sorted.Max(d => d.Y) - oy + 1, sorted.Max(d => d.Z) - oz + 1);
+        var raw = new byte[sorted.Length * CellBytes];
+        var fills = new byte[sorted.Length];
+        var off = 0;
+        for (var i = 0; i < sorted.Length; i++)
         {
-            var book = WorldData.Get<FootprintBook>(FootprintsKey);
-            book.Records.Add(rec);
-            if (book.Records.Count > MaxStoredRecords)
-                book.Records.RemoveRange(0, book.Records.Count - MaxStoredRecords);
-            WorldData.Set(FootprintsKey, book);
+            var d = sorted[i];
+            int dx = d.X - ox, dy = d.Y - oy, dz = d.Z - oz;
+            raw[off++] = (byte)dx;
+            raw[off++] = (byte)(dx >> 8);
+            raw[off++] = (byte)dy;
+            raw[off++] = (byte)(dy >> 8);
+            raw[off++] = (byte)dz;
+            raw[off++] = (byte)(dz >> 8);
+            raw[off++] = d.Old.Material;
+            raw[off++] = d.PlacedMaterial;
+            raw[off++] = (byte)(d.PlacedWater ? 2 : 0);
+            fills[i] = d.Old.Fill;
         }
-        catch (Exception e) when (e is KilnUnavailableException or InvalidOperationException)
-        {
-        }
+        rec.CompressedDiff = Convert.ToBase64String(Compress(raw));
+        rec.CompressedOldFills = Convert.ToBase64String(Compress(fills));
     }
 
-    /// <summary>Records a full blueprint build: removes any replaced network entries, adds new entries + footprints, and persists.</summary>
+    private static void Measure(NetworkRecord rec)
+    {
+        if (rec.DiffSizeX > 0) return;
+        int x = 0, y = 0, z = 0;
+        var raw = RawCells(rec);
+        for (var off = 0; off + CellBytes <= raw.Length; off += CellBytes)
+        {
+            x = Math.Max(x, raw[off] | (raw[off + 1] << 8));
+            y = Math.Max(y, raw[off + 2] | (raw[off + 3] << 8));
+            z = Math.Max(z, raw[off + 4] | (raw[off + 5] << 8));
+        }
+        (rec.DiffSizeX, rec.DiffSizeY, rec.DiffSizeZ) = (x + 1, y + 1, z + 1);
+    }
+
+    private static bool Near(NetworkRecord rec, CellBox box)
+    {
+        if (string.IsNullOrEmpty(rec.CompressedDiff)) return false;
+        Measure(rec);
+        return rec.DiffOriginX < box.X + box.SizeX && rec.DiffOriginX + rec.DiffSizeX > box.X &&
+               rec.DiffOriginY < box.Y + box.SizeY && rec.DiffOriginY + rec.DiffSizeY > box.Y &&
+               rec.DiffOriginZ < box.Z + box.SizeZ && rec.DiffOriginZ + rec.DiffSizeZ > box.Z;
+    }
+
+    /// <summary>Notes a build: takes out the items it replaced or deleted, and adds the new ones.</summary>
+    /// <param name="given">Cells of the replaced items that stay in the world and belong to another item now.</param>
     public void RecordBlueprintBuild(
         long journalId,
         IReadOnlyCollection<long> replacedEntryIds,
-        List<BuiltItemCapture> captures)
+        List<BuiltItemCapture> captures,
+        IReadOnlyList<(long EntryId, StoredVoxelDiff Cell)>? given = null)
     {
         EnsureLoaded();
-
-        var removedEntries = new List<NetworkRecord>();
-        var removedFootprints = new List<FootprintRecord>();
-
         FootprintBook? fpBook = null;
         NetworkBook? netBook = null;
         try
@@ -215,360 +364,229 @@ internal sealed class PlannerRegistry(Logger log)
             netBook = WorldData.Get<NetworkBook>(NetworkKey);
             if (netBook.NextId > _nextLocalId) _nextLocalId = netBook.NextId;
         }
-        catch (Exception e) when (e is KilnUnavailableException or InvalidOperationException)
+        catch (Exception e) when (e is KilnUnavailableException or InvalidOperationException or InvalidDataException)
         {
+            log.Warn($"the built items can't be kept with this world: {e.Message}");
         }
 
-        // Remove any replaced/removed network entries first (remembering them in case the player hits Undo!).
-        if (replacedEntryIds.Count > 0)
+        // Another player may have built since the plan was worked out, so this is done afresh.
+        var taken = TakeOut(replacedEntryIds);
+        foreach (var (to, cell) in given ?? [])
         {
-            foreach (var rid in replacedEntryIds)
+            if (!_networkCache.TryGetValue(to, out var rec)) continue;
+            if (!taken.Changed.TryGetValue(to, out var list)) taken.Changed[to] = list = DecodeDiffs(rec);
+            list.Add(cell);
+        }
+
+        // What an undo has to bring back.
+        var removed = new List<NetworkRecord>();
+        foreach (var id in replacedEntryIds)
+            if (_networkCache.Remove(id, out var rec))
             {
-                if (_networkCache.Remove(rid, out var oldRec))
-                    removedEntries.Add(oldRec);
-                if (netBook is not null)
-                    netBook.Entries.RemoveAll(e => e.Id == rid);
-                if (fpBook is not null)
-                {
-                    for (var i = fpBook.Records.Count - 1; i >= 0; i--)
-                    {
-                        if (fpBook.Records[i].EntryId == rid)
-                        {
-                            removedFootprints.Add(fpBook.Records[i]);
-                            fpBook.Records.RemoveAt(i);
-                        }
-                    }
-                }
+                removed.Add(rec);
+                _rawCells.Remove(rec);
+                netBook?.Entries.RemoveAll(e => e.Id == id);
             }
-            if (journalId != 0 && removedEntries.Count > 0)
-                _removedByJournal[journalId] = removedEntries;
-            if (journalId != 0 && removedFootprints.Count > 0)
-                _removedFootprintsByJournal[journalId] = removedFootprints;
-        }
-
-        // Add newly built items.
-        for (var i = 0; i < captures.Count; i++)
+        var changed = Change(taken.Changed, netBook);
+        var footprints = fpBook?.Records.Where(r => r.EntryId != 0 && replacedEntryIds.Contains(r.EntryId)).ToList() ?? [];
+        if (footprints.Count > 0) fpBook!.Records.RemoveAll(footprints.Contains);
+        if (journalId != 0)
         {
-            var cap = captures[i];
-            if (cap.Chain is null && cap.Plot is null) continue;
-
-            var entryId = _nextLocalId++;
-            var netRec = PackNetworkRecord(entryId, journalId, cap);
-            if (netRec is not null)
-            {
-                _networkCache[entryId] = netRec;
-                if (netBook is not null)
-                {
-                    netBook.NextId = _nextLocalId;
-                    netBook.Entries.Add(netRec);
-                    if (netBook.Entries.Count > MaxStoredRecords)
-                    {
-                        var dropped = netBook.Entries[0];
-                        netBook.Entries.RemoveAt(0);
-                        _networkCache.Remove(dropped.Id);
-                    }
-                }
-            }
-
-            if (cap.Columns.Count > 0)
-            {
-                var kind = cap.Plot is not null ? "plot" : cap.Chain!.Profile.IsBridge ? "bridge" : cap.Chain.Profile.HasWater ? "canal" : "road";
-                var fpRec = PackFootprint(journalId, entryId, kind, cap.Columns);
-                if (fpRec is not null && fpBook is not null)
-                {
-                    fpBook.Records.Add(fpRec);
-                    if (fpBook.Records.Count > MaxStoredRecords)
-                        fpBook.Records.RemoveRange(0, fpBook.Records.Count - MaxStoredRecords);
-                }
-                foreach (var (key, range) in cap.Columns)
-                    MergeOwned(key, range.YLo, range.YHi);
-            }
+            if (removed.Count > 0) _removedByJournal[journalId] = removed;
+            if (footprints.Count > 0) _removedFootprintsByJournal[journalId] = footprints;
+            if (changed.Count > 0) _changedByJournal[journalId] = changed;
         }
 
-        if (fpBook is not null)
+        foreach (var cap in captures)
         {
-            if (replacedEntryIds.Count > 0) RebuildFootprintCache(fpBook);
-            try { WorldData.Set(FootprintsKey, fpBook); } catch { }
+            if (PackNetworkRecord(_nextLocalId, journalId, cap) is not { } rec) continue;
+            _nextLocalId++;
+            _networkCache[rec.Id] = rec;
+            netBook?.Entries.Add(rec);
         }
+
         if (netBook is not null)
         {
             netBook.NextId = _nextLocalId;
-            try { WorldData.Set(NetworkKey, netBook); } catch { }
+            WorldData.Set(NetworkKey, netBook);
+        }
+        if (fpBook is not null && footprints.Count > 0)
+        {
+            WorldData.Set(FootprintsKey, fpBook);
+            ReadOldFootprints(fpBook);
         }
     }
 
-    /// <summary>Reverts footprint &amp; network records for an undone journal (restoring any entries it had replaced/removed).</summary>
+    /// <summary>Gives items other cells, as new records, so that the old ones can come back.</summary>
+    private List<(NetworkRecord Was, NetworkRecord Now)> Change(Dictionary<long, List<StoredVoxelDiff>> cells, NetworkBook? book)
+    {
+        var changed = new List<(NetworkRecord Was, NetworkRecord Now)>();
+        foreach (var (id, list) in cells)
+        {
+            if (!_networkCache.TryGetValue(id, out var was)) continue;
+            var now = was.Copy();
+            PackDiffs(now, list);
+            Swap(was, now, book);
+            changed.Add((was, now));
+        }
+        return changed;
+    }
+
+    private void Swap(NetworkRecord was, NetworkRecord now, NetworkBook? book)
+    {
+        _networkCache[now.Id] = now;
+        _rawCells.Remove(was);
+        var at = book?.Entries.FindIndex(e => e.Id == now.Id) ?? -1;
+        if (at >= 0) book!.Entries[at] = now;
+    }
+
+    /// <summary>Takes back what a build noted, once it was undone: its items go, and the ones it replaced or changed are as they were.</summary>
     public void RemoveJournal(long journalId)
     {
         if (journalId == 0) return;
         EnsureLoaded();
-
-        // Restore any entries that this journal had replaced/deleted.
         _removedByJournal.Remove(journalId, out var restoredEntries);
         _removedFootprintsByJournal.Remove(journalId, out var restoredFootprints);
+        _changedByJournal.Remove(journalId, out var changedEntries);
 
-        // Update in-memory network cache first.
-        var toRemoveIds = new List<long>();
-        foreach (var (id, rec) in _networkCache)
-            if (rec.JournalId == journalId) toRemoveIds.Add(id);
-        foreach (var id in toRemoveIds)
-            _networkCache.Remove(id);
-        if (restoredEntries is not null)
-            foreach (var r in restoredEntries)
-                _networkCache[r.Id] = r;
-
+        FootprintBook? fpBook = null;
+        NetworkBook? netBook = null;
         try
         {
-            if (WorldData.TryGet<FootprintBook>(FootprintsKey, out var fpBook) && fpBook is not null)
-            {
-                var changed = fpBook.Records.RemoveAll(r => r.JournalId == journalId) > 0;
-                if (restoredFootprints is { Count: > 0 })
-                {
-                    fpBook.Records.AddRange(restoredFootprints);
-                    changed = true;
-                }
-                if (changed)
-                {
-                    WorldData.Set(FootprintsKey, fpBook);
-                    RebuildFootprintCache(fpBook);
-                }
-            }
-
-            if (WorldData.TryGet<NetworkBook>(NetworkKey, out var netBook) && netBook is not null)
-            {
-                var changed = netBook.Entries.RemoveAll(e => e.JournalId == journalId) > 0;
-                if (restoredEntries is { Count: > 0 })
-                {
-                    netBook.Entries.AddRange(restoredEntries);
-                    changed = true;
-                }
-                if (changed)
-                    WorldData.Set(NetworkKey, netBook);
-            }
+            fpBook = WorldData.Get<FootprintBook>(FootprintsKey);
+            netBook = WorldData.Get<NetworkBook>(NetworkKey);
         }
-        catch (Exception e) when (e is KilnUnavailableException or InvalidOperationException)
+        catch (Exception e) when (e is KilnUnavailableException or InvalidOperationException or InvalidDataException)
         {
+        }
+
+        foreach (var (was, now) in changedEntries ?? [])
+            if (_networkCache.TryGetValue(now.Id, out var current) && ReferenceEquals(current, now))
+                Swap(now, was, netBook);
+
+        var gone = _networkCache.Values.Where(r => r.JournalId == journalId).ToList();
+        // Another player may have built on it in the meantime.
+        Change(TakeOut([.. gone.Select(r => r.Id)]).Changed, netBook);
+        foreach (var rec in gone)
+        {
+            _networkCache.Remove(rec.Id);
+            _rawCells.Remove(rec);
+        }
+        netBook?.Entries.RemoveAll(e => e.JournalId == journalId);
+        foreach (var rec in restoredEntries ?? [])
+        {
+            _networkCache[rec.Id] = rec;
+            netBook?.Entries.Add(rec);
+        }
+
+        if (netBook is not null) WorldData.Set(NetworkKey, netBook);
+        if (fpBook is not null && fpBook.Records.RemoveAll(r => r.JournalId == journalId) + (restoredFootprints?.Count ?? 0) > 0)
+        {
+            fpBook.Records.AddRange(restoredFootprints ?? []);
+            WorldData.Set(FootprintsKey, fpBook);
+            ReadOldFootprints(fpBook);
         }
     }
 
     private void EnsureLoaded()
     {
         var currentWorld = Saves.Available ? Saves.WorldId : null;
-        if (_loadedWorldId == currentWorld && _loadedWorldId is not null)
+        // Without the world's data, what was built since is still known.
+        if (_loadedWorldId == currentWorld && (_loaded || _networkCache.Count > 0))
             return;
 
-        _loadedWorldId = currentWorld;
-        _owned.Clear();
+        var tellFailure = _loadedWorldId != currentWorld;
+        _loaded = true;
+        _loadedWorldId = currentWorld; // null until a new world is saved for the first time
+        _oldColumns.Clear();
+        _withoutCells.Clear();
         _networkCache.Clear();
+        _rawCells.Clear();
         _removedByJournal.Clear();
         _removedFootprintsByJournal.Clear();
+        _changedByJournal.Clear();
         _nextLocalId = 1;
-        if (currentWorld is null) return;
 
         try
         {
-            if (WorldData.TryGet<FootprintBook>(FootprintsKey, out var book) && book is not null)
-            {
-                RebuildFootprintCache(book);
-                if (book.Records.Count > 0)
-                    log.Info($"loaded {book.Records.Count} City Planner build footprint(s) ({_owned.Count} cols) from WorldData");
-            }
             if (WorldData.TryGet<NetworkBook>(NetworkKey, out var netBook) && netBook is not null)
             {
                 _nextLocalId = Math.Max(1, netBook.NextId);
-                for (var i = 0; i < netBook.Entries.Count; i++)
+                foreach (var e in netBook.Entries)
                 {
-                    var e = netBook.Entries[i];
+                    // Earlier versions took the bounds from the points alone, without the width and the curves.
+                    if (TryDeserializeItem(e, out var item) && BoundsOf(item!.Chain, item.Plot) is { } b)
+                        (e.MinX, e.MaxX, e.MinZ, e.MaxZ) = b;
                     _networkCache[e.Id] = e;
                     if (e.Id >= _nextLocalId) _nextLocalId = e.Id + 1;
                 }
                 if (_networkCache.Count > 0)
                     log.Info($"loaded {_networkCache.Count} City Planner network item(s) from WorldData");
             }
+            if (WorldData.TryGet<FootprintBook>(FootprintsKey, out var book) && book is not null)
+                ReadOldFootprints(book);
         }
         catch (Exception e) when (e is KilnUnavailableException or InvalidOperationException or InvalidDataException)
         {
-            log.Info($"could not load City Planner data from WorldData ({e.Message})");
+            _loaded = false;
+            if (tellFailure) log.Info($"could not load City Planner data from WorldData ({e.Message})");
         }
     }
 
-    private void RebuildFootprintCache(FootprintBook book)
+    /// <summary>Earlier versions kept the columns of each item too. They matter only for items without their cells.</summary>
+    private void ReadOldFootprints(FootprintBook book)
     {
-        _owned.Clear();
-        for (var i = 0; i < book.Records.Count; i++)
+        _oldColumns.Clear();
+        _withoutCells.Clear();
+        foreach (var rec in book.Records)
         {
-            var rec = book.Records[i];
             if (string.IsNullOrEmpty(rec.CompressedColumns)) continue;
+            if (_networkCache.TryGetValue(rec.EntryId, out var item))
+            {
+                if (!string.IsNullOrEmpty(item.CompressedDiff)) continue;
+                _withoutCells.Add(rec.EntryId);
+            }
             try
             {
                 var raw = Decompress(Convert.FromBase64String(rec.CompressedColumns));
                 for (var off = 0; off + 8 <= raw.Length; off += 8)
                 {
-                    var dx = raw[off] | (raw[off + 1] << 8);
-                    var dz = raw[off + 2] | (raw[off + 3] << 8);
-                    var lo = (short)(raw[off + 4] | (raw[off + 5] << 8));
-                    var hi = (short)(raw[off + 6] | (raw[off + 7] << 8));
-                    MergeOwned((rec.MinX + dx, rec.MinZ + dz), lo, hi);
+                    var key = (rec.MinX + (raw[off] | (raw[off + 1] << 8)), rec.MinZ + (raw[off + 2] | (raw[off + 3] << 8)));
+                    int lo = (short)(raw[off + 4] | (raw[off + 5] << 8)), hi = (short)(raw[off + 6] | (raw[off + 7] << 8));
+                    _oldColumns[key] = _oldColumns.TryGetValue(key, out var prev) ? (Math.Min(prev.YLo, lo), Math.Max(prev.YHi, hi)) : (lo, hi);
                 }
             }
-            catch
+            catch (Exception e) when (e is FormatException or InvalidDataException)
             {
             }
         }
     }
 
-    private void MergeOwned((int X, int Z) key, int yLo, int yHi)
+    private static (int MinX, int MaxX, int MinZ, int MaxZ)? BoundsOf(PlannedChain? chain, PlannedPlot? plot)
     {
-        if (_owned.TryGetValue(key, out var prev))
-            _owned[key] = (Math.Min(prev.YLo, yLo), Math.Max(prev.YHi, yHi));
-        else
-            _owned[key] = (yLo, yHi);
-    }
-
-    private static FootprintRecord? PackFootprint(long journalId, long entryId, string kind, Dictionary<(int X, int Z), (int YLo, int YHi)> columns)
-    {
-        int minX = int.MaxValue, maxX = int.MinValue, minZ = int.MaxValue, maxZ = int.MinValue;
-        foreach (var (cx, cz) in columns.Keys)
-        {
-            if (cx < minX) minX = cx;
-            if (cx > maxX) maxX = cx;
-            if (cz < minZ) minZ = cz;
-            if (cz > maxZ) maxZ = cz;
-        }
-        if (maxX - minX > ushort.MaxValue || maxZ - minZ > ushort.MaxValue) return null;
-
-        var raw = new byte[columns.Count * 8];
-        var off = 0;
-        foreach (var ((cx, cz), (yLo, yHi)) in columns)
-        {
-            var dx = (ushort)(cx - minX);
-            var dz = (ushort)(cz - minZ);
-            var lo = (short)Math.Clamp(yLo, short.MinValue, short.MaxValue);
-            var hi = (short)Math.Clamp(yHi, short.MinValue, short.MaxValue);
-            raw[off++] = (byte)(dx & 0xFF);
-            raw[off++] = (byte)(dx >> 8);
-            raw[off++] = (byte)(dz & 0xFF);
-            raw[off++] = (byte)(dz >> 8);
-            raw[off++] = (byte)(lo & 0xFF);
-            raw[off++] = (byte)(lo >> 8);
-            raw[off++] = (byte)(hi & 0xFF);
-            raw[off++] = (byte)(hi >> 8);
-        }
-
-        return new FootprintRecord
-        {
-            JournalId = journalId,
-            EntryId = entryId,
-            Kind = kind,
-            MinX = minX,
-            MaxX = maxX,
-            MinZ = minZ,
-            MaxZ = maxZ,
-            CompressedColumns = Convert.ToBase64String(Compress(raw)),
-        };
+        if (chain is not null && RoadGeometry.TryBoundsMulti([chain], out var x0, out var x1, out var z0, out var z1)) return (x0, x1, z0, z1);
+        if (plot is not null && PlotGeometry.TryBoundsMulti([plot], out x0, out x1, out z0, out z1)) return (x0, x1, z0, z1);
+        return null;
     }
 
     private static NetworkRecord? PackNetworkRecord(long entryId, long journalId, BuiltItemCapture cap)
     {
-        int minX = int.MaxValue, maxX = int.MinValue, minZ = int.MaxValue, maxZ = int.MinValue;
-        string serialized;
-        string style;
-        bool isPlot;
-
-        if (cap.Plot is { } pp)
-        {
-            isPlot = true;
-            style = pp.StyleName;
-            foreach (var pt in pp.Shape.Points)
-            {
-                if (pt.CellX < minX) minX = pt.CellX;
-                if (pt.CellX > maxX) maxX = pt.CellX;
-                if (pt.CellZ < minZ) minZ = pt.CellZ;
-                if (pt.CellZ > maxZ) maxZ = pt.CellZ;
-            }
-            serialized = SerializePlot(pp);
-        }
-        else if (cap.Chain is { } pc)
-        {
-            isPlot = false;
-            style = pc.StyleName;
-            foreach (var pt in pc.Chain.Points)
-            {
-                if (pt.CellX < minX) minX = pt.CellX;
-                if (pt.CellX > maxX) maxX = pt.CellX;
-                if (pt.CellZ < minZ) minZ = pt.CellZ;
-                if (pt.CellZ > maxZ) maxZ = pt.CellZ;
-            }
-            serialized = SerializeChain(pc);
-        }
-        else
-        {
-            return null;
-        }
-
-        if (minX > maxX) return null;
-
-        // Pack per-voxel diff (capped at 40,000 voxels per item so WorldData stays snappy).
-        var originX = 0;
-        var originY = 0;
-        var originZ = 0;
-        var diffB64 = "";
-        if (cap.Diffs.Count > 0 && cap.Diffs.Count <= 40_000)
-        {
-            int dMinX = int.MaxValue, dMaxX = int.MinValue;
-            int dMinY = int.MaxValue, dMaxY = int.MinValue;
-            int dMinZ = int.MaxValue, dMaxZ = int.MinValue;
-            for (var i = 0; i < cap.Diffs.Count; i++)
-            {
-                var v = cap.Diffs[i];
-                if (v.X < dMinX) dMinX = v.X; if (v.X > dMaxX) dMaxX = v.X;
-                if (v.Y < dMinY) dMinY = v.Y; if (v.Y > dMaxY) dMaxY = v.Y;
-                if (v.Z < dMinZ) dMinZ = v.Z; if (v.Z > dMaxZ) dMaxZ = v.Z;
-            }
-            if (dMaxX - dMinX <= ushort.MaxValue && dMaxY - dMinY <= ushort.MaxValue && dMaxZ - dMinZ <= ushort.MaxValue)
-            {
-                originX = dMinX;
-                originY = dMinY;
-                originZ = dMinZ;
-                var raw = new byte[cap.Diffs.Count * 9];
-                var off = 0;
-                for (var i = 0; i < cap.Diffs.Count; i++)
-                {
-                    var v = cap.Diffs[i];
-                    var dx = (ushort)(v.X - originX);
-                    var dy = (ushort)(v.Y - originY);
-                    var dz = (ushort)(v.Z - originZ);
-                    raw[off++] = (byte)(dx & 0xFF);
-                    raw[off++] = (byte)(dx >> 8);
-                    raw[off++] = (byte)(dy & 0xFF);
-                    raw[off++] = (byte)(dy >> 8);
-                    raw[off++] = (byte)(dz & 0xFF);
-                    raw[off++] = (byte)(dz >> 8);
-                    raw[off++] = v.OldMaterial;
-                    raw[off++] = v.PlacedMaterial;
-                    raw[off++] = (byte)((v.OldWater ? 1 : 0) | (v.PlacedWater ? 2 : 0));
-                }
-                diffB64 = Convert.ToBase64String(Compress(raw));
-            }
-        }
-
-        return new NetworkRecord
+        if (BoundsOf(cap.Chain, cap.Plot) is not { } bounds) return null;
+        var rec = new NetworkRecord
         {
             Id = entryId,
             JournalId = journalId,
-            IsPlot = isPlot,
-            StyleName = style,
-            MinX = minX,
-            MaxX = maxX,
-            MinZ = minZ,
-            MaxZ = maxZ,
-            SerializedGeometry = serialized,
-            DiffOriginX = originX,
-            DiffOriginY = originY,
-            DiffOriginZ = originZ,
-            CompressedDiff = diffB64,
+            IsPlot = cap.Plot is not null,
+            StyleName = cap.Plot?.StyleName ?? cap.Chain!.StyleName,
+            MinX = bounds.MinX,
+            MaxX = bounds.MaxX,
+            MinZ = bounds.MinZ,
+            MaxZ = bounds.MaxZ,
+            SerializedGeometry = cap.Plot is { } plot ? SerializePlot(plot) : SerializeChain(cap.Chain!),
             BuiltSurfaceY = cap.BuiltSurfaceY,
         };
+        PackDiffs(rec, cap.Diffs);
+        return rec;
     }
 
     private static string SerializeChain(PlannedChain pc)

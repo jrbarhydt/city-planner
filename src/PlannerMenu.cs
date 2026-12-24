@@ -110,6 +110,7 @@ internal sealed partial class PlannerMode
             CancelCutawayDrag();
             _backKeyPressed = false;
             _escPressed = false;
+            _closeRequested = false;
             _deleteKeyPressed = false;
             _panelsHidden = false;
             _picker = Picker.None;
@@ -127,6 +128,11 @@ internal sealed partial class PlannerMode
 
         _menu.Closed += () =>
         {
+            // The settings kept for next time are the player's own, not those of the item being edited.
+            _placing?.PutBack(config.Value);
+            _placing = null;
+            _edited = null;
+            _justDrawn = null;
             _cam3D.Release();
             HideGameHud(false);
             _active3DView = null;
@@ -136,11 +142,6 @@ internal sealed partial class PlannerMode
             _panning = false;
             CancelNodeDrag();
             CancelCutawayDrag();
-            // The settings kept for next time are the player's own, not those of the item being edited.
-            _placing?.PutBack(config.Value);
-            _placing = null;
-            _edited = null;
-            _justDrawn = null;
             if (_configDirty)
             {
                 _configDirty = false;
@@ -1051,21 +1052,20 @@ internal sealed partial class PlannerMode
             var item = items[idx];
             if (IsEntryBeingEdited(item.EntryId)) continue;
 
-            var isSel = _selPlanKind == SelectedPlanKind.BuiltNetwork && _selNetworkEntryId == item.EntryId;
             var isHov = _hoverNetworkEntryId == item.EntryId;
 
             if (item.Plot is { } pp)
             {
                 var pts = pp.Shape.Points;
                 if (pts.Count < 3) continue;
-                var col = isSel ? Gold : isHov ? White : new Color(118, 214, 146, 175);
+                var col = isHov ? White : new Color(118, 214, 146, 175);
                 for (var i = 0; i < pts.Count; i++)
-                    DrawNetworkEdge(ui, map, pts[i], null, pts[(i + 1) % pts.Count], drawX, drawY, drawW, drawH, u0, v0, u1, v1, col, isSel || isHov ? 2.2f : 1.4f);
+                    DrawNetworkEdge(ui, map, pts[i], null, pts[(i + 1) % pts.Count], drawX, drawY, drawW, drawH, u0, v0, u1, v1, col, isHov ? 2.2f : 1.4f);
                 for (var i = 0; i < pts.Count; i++)
                 {
                     if (!WorldCellToScreen(map, pts[i].CellX, pts[i].CellZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1, out var sx, out var sy)) continue;
                     ui.DrawRect(UiLayer.Window, sx - nodeR, sy - nodeR, sx + nodeR, sy + nodeR, new Color(16, 22, 34, 220), nodeR, 0);
-                    ui.DrawRect(UiLayer.Window, sx - nodeR, sy - nodeR, sx + nodeR, sy + nodeR, col, nodeR, isSel || isHov ? 1.6f : 1.1f);
+                    ui.DrawRect(UiLayer.Window, sx - nodeR, sy - nodeR, sx + nodeR, sy + nodeR, col, nodeR, isHov ? 1.6f : 1.1f);
                 }
             }
             else if (item.Chain is { } pc)
@@ -1077,8 +1077,8 @@ internal sealed partial class PlannerMode
                     : pc.Profile.HasWater || pc.Profile.LevelElevation
                         ? new Color(76, 198, 244, 195)
                         : new Color(228, 196, 118, 180);
-                var col = isSel ? Gold : isHov ? White : baseCol;
-                var thick = isSel || isHov ? 2.5f : pc.Profile.IsBridge ? 2.2f : 1.5f;
+                var col = isHov ? White : baseCol;
+                var thick = isHov ? 2.5f : pc.Profile.IsBridge ? 2.2f : 1.5f;
 
                 for (var si = 0; si < pc.Chain.SegmentCount; si++)
                     DrawNetworkEdge(ui, map, pts[si], pc.Chain.ControlAt(si), pts[si + 1], drawX, drawY, drawW, drawH, u0, v0, u1, v1, col, thick);
@@ -1086,9 +1086,9 @@ internal sealed partial class PlannerMode
                 for (var i = 0; i < pts.Count; i++)
                 {
                     if (!WorldCellToScreen(map, pts[i].CellX, pts[i].CellZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1, out var sx, out var sy)) continue;
-                    var r = isSel || isHov ? nodeR * 1.25f : nodeR;
+                    var r = isHov ? nodeR * 1.25f : nodeR;
                     ui.DrawRect(UiLayer.Window, sx - r, sy - r, sx + r, sy + r, new Color(16, 22, 34, 225), r, 0);
-                    ui.DrawRect(UiLayer.Window, sx - r, sy - r, sx + r, sy + r, col, r, isSel || isHov ? 1.6f : 1.1f);
+                    ui.DrawRect(UiLayer.Window, sx - r, sy - r, sx + r, sy + r, col, r, isHov ? 1.6f : 1.1f);
                 }
 
             }
@@ -1664,6 +1664,9 @@ internal sealed partial class PlannerMode
         var middleDown = ui.ButtonHeld(UiMouseButton.Middle);
         var panDown = rightDown || middleDown;
 
+        // Also when the mouse has left the window meanwhile.
+        if (!leftDown && _leftButtonWasDown && IsDraggingHandle)
+            action = MapClickAction.EndDrag;
         if (ui.Pointer is { } ptr)
         {
             var overMap = f.Has(ptr) && !IsOverMapControls(ptr);
@@ -1672,8 +1675,6 @@ internal sealed partial class PlannerMode
             {
                 action = PressMap(ptr);
             }
-            if (!leftDown && _leftButtonWasDown && IsDraggingHandle)
-                action = MapClickAction.EndDrag;
 
             var panJustPressed = (rightDown && !_rightButtonWasDown) || (middleDown && !_middleButtonWasDown);
             if (!_panning && !IsDraggingHandle && panJustPressed && overMap)
@@ -1791,6 +1792,8 @@ internal sealed partial class PlannerMode
         var orbitDown = middleDown || (rightDown && altHeld);
         var panDown = rightDown && !altHeld;
 
+        if (!leftDown && _leftButtonWasDown && IsDraggingHandle)
+            action = MapClickAction.EndDrag;
         if (ui.Pointer is { } ptr)
         {
             var overMap = f.Has(ptr) && !IsOverMapControls(ptr);
@@ -1799,8 +1802,6 @@ internal sealed partial class PlannerMode
             {
                 action = PressMap(ptr);
             }
-            if (!leftDown && _leftButtonWasDown && IsDraggingHandle)
-                action = MapClickAction.EndDrag;
 
             var orbitJustPressed = (middleDown && !_middleButtonWasDown) || (rightDown && !_rightButtonWasDown && altHeld);
             if (!_orbiting3D && !_panning && !IsDraggingHandle && orbitJustPressed && overMap)

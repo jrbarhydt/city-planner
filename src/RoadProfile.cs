@@ -660,39 +660,6 @@ public sealed class RoadProfile
                 s.SelectedMaterial = primary.MaterialId;
         }
     }
-
-    /// <summary>Adjusts the primary Roadway width from the Map tab slider, shifting outer mirrored layers smoothly.</summary>
-    public void SetPrimaryRoadWidthMetres(int newWidthMetres)
-    {
-        var idx = PrimaryRoadIndex();
-        if (idx < 0) return;
-        var road = Boxes[idx];
-        var oldHalf = Math.Max(1, (road.MaxX - road.MinX) / 2);
-        var newHalf = Math.Clamp(newWidthMetres, 1, 8);
-        var delta = newHalf - oldHalf;
-        if (delta == 0) return;
-
-        Boxes[idx] = (road with { MinX = -newHalf, MaxX = newHalf }).Clamped();
-
-        // Shift outer boxes (curbs, sidewalks, walls) outward/inward and stretch centered foundations to match.
-        for (var i = 0; i < Boxes.Count; i++)
-        {
-            if (i == idx) continue;
-            var b = Boxes[i];
-            if (b.Kind == RoadBoxKind.Foundation && b.MinX < 0 && b.MaxX > 0)
-            {
-                Boxes[i] = (b with { MinX = b.MinX - delta, MaxX = b.MaxX + delta }).Clamped();
-            }
-            else if (b.MinX >= oldHalf)
-            {
-                Boxes[i] = (b with { MinX = b.MinX + delta, MaxX = b.MaxX + delta }).Clamped();
-            }
-            else if (b.MaxX <= -oldHalf)
-            {
-                Boxes[i] = (b with { MinX = b.MinX - delta, MaxX = b.MaxX - delta }).Clamped();
-            }
-        }
-    }
 }
 
 /// <summary>Named road, canal, or bridge cross-section preset (built-in or player-saved custom preset).</summary>
@@ -782,7 +749,7 @@ internal sealed partial record RoadPreset(string Name, List<CrossSectionBox> Box
 
     public string Format()
     {
-        var safeName = Name.Replace("::", ":").Replace('\n', ' ').Trim();
+        var safeName = Names.Clean(Name);
         var serializedBoxes = string.Join(";", Boxes.Take(RoadProfile.MaxBoxes).Select(b => b.Clamped().Format()));
         return Bridge is not null
             ? $"{safeName}::{serializedBoxes}::{Bridge.Format()}"
