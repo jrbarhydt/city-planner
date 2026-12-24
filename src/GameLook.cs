@@ -536,6 +536,7 @@ internal sealed partial class GameLook : IDisposable
     public bool FieldActive { get; private set; }
 
     /// <summary>A field to type in. True when the text changed.</summary>
+    /// <param name="max">How many characters can be typed.</param>
     /// <param name="focus">Starts typing in it, without a click.</param>
     public bool TextField(string id, float x, float y, float w, float h, ref string value, string hint, float size, bool lit, int max,
         ArtPiece? start = null, ArtPiece? end = null, bool focus = false)
@@ -575,7 +576,8 @@ internal sealed partial class GameLook : IDisposable
             Place(Px(from), Px(y + (h - _fieldHeight) / 2));
             _ui.NextItemWidth(Px(to - from));
             if (pressed || focus) _ui.FocusKeyboardHere();
-            changed = _ui.InputText("##" + id, ref value, max);
+            // The field counts bytes and can't be typed in when there are more. A longer text can be made shorter.
+            changed = _ui.InputText("##" + id, ref value, Math.Max(value.Length, max) + System.Text.Encoding.UTF8.GetByteCount(value) - value.Length);
         }
         var r = _ui.LastItem;
         if (r.MaxY - r.MinY > 4) _fieldHeight = (r.MaxY - r.MinY) / K;

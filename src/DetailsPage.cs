@@ -143,10 +143,10 @@ internal sealed partial class PlannerMode
 
         var isOwn = asStyle ? from is { Saved: true } : from!.Variant.Own is not null && !(from.Saved && from.Variant == from.Style.Variants[0]);
         if (!_nameTyped)
-            _nameField = from is null ? (active.Length > 0 && !active.StartsWith("Custom ", StringComparison.Ordinal) ? active : $"My {ToolNoun(_tool)}")
+            _nameField = from is null ? (active.Length > 0 && !active.StartsWith("Custom ", StringComparison.Ordinal) ? active : FreeName(s, _tool, $"My {ToolNoun(_tool)}"))
                 : asStyle ? isOwn ? from.Name : NewName(s, _tool, from.Name, shape ?? materials!)
                 : isOwn ? from.Variant.Name : NewName(s, _tool, from.Name, materials!)[(from.Name.Length + 2)..];
-        var name = _nameField.Replace("::", ":").Trim();
+        var name = Names.Clean(_nameField);
         var taken = WhoHas(s, _tool, asStyle ? name : $"{from!.Name}, {name}");
         var replaces = taken is { } t && (asStyle ? t is { Style: PlayerStyle, Variant: null }
             : ReferenceEquals(t.Style, from!.Style) && t.Variant is { Own: not null } v && !(from.Saved && v == from.Style.Variants[0]));

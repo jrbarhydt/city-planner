@@ -141,14 +141,13 @@ internal sealed partial class PlannerMode
         return $"{name} {n}";
     }
 
-    private const int MaxPartName = 24; // up to 48 are sent, and a copy gets a number
+    private const int MaxPartName = 24; // a copy gets a number
 
     /// <summary>Gives a part a name of the player's own. One that another part has already gets a number.</summary>
     private void RenamePart(PlannerClientConfig s, Draft d, int part, string name)
     {
         // Signs that divide the parts where styles are kept.
-        name = name.Replace("::", ":").Replace('|', '/').Replace(';', ',').Replace('=', '-').Trim();
-        if (name.Length > MaxPartName) name = name[..MaxPartName].TrimEnd();
+        name = Names.Cut(Names.Clean(name.Replace('|', '/').Replace(';', ',').Replace('=', '-')), MaxPartName);
         var was = d.Parts[part];
         if (name.Length == 0 || name == was.Name) return;
         d.Parts[part] = was with { Name = "" };

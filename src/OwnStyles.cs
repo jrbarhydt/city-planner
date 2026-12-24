@@ -14,7 +14,7 @@ internal sealed class PartBlocks
 
     public void Add(string part, byte block) => _blocks.Add((Key(part), block));
 
-    private static string Key(string part) => part.Replace("::", ":").Replace(';', ',').Replace('=', '-').Trim();
+    private static string Key(string part) => Names.Clean(part.Replace(';', ',').Replace('=', '-'));
 
     /// <summary>The block of a part. Of two parts with one name, the one at the same place counts.</summary>
     public byte? Of(string part, int at = -1)
@@ -80,10 +80,8 @@ internal sealed class PartBlocks
 /// <summary>A variant that the player saved, as it is kept in the settings: "Roads::Street::Mossy::Curb=130;Roadway=21".</summary>
 internal sealed record SavedVariant(PlannerTool Tool, string Style, string Name, PartBlocks Blocks)
 {
-    private static string Safe(string text) => text.Replace("::", ":").Replace('\n', ' ').Trim();
-
     public string Format() =>
-        $"{Tool}::{Safe(Style)}::{Safe(Name)}::{string.Join(";", Blocks.All.Select(b => $"{b.Part}={b.Block}"))}";
+        $"{Tool}::{Names.Clean(Style)}::{Names.Clean(Name)}::{string.Join(";", Blocks.All.Select(b => $"{b.Part}={b.Block}"))}";
 
     public static SavedVariant? Parse(string raw)
     {

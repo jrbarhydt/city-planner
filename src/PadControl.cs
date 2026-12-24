@@ -143,6 +143,7 @@ internal sealed partial class PlannerMode
     private void StepPanel(PlannerClientConfig s, int step)
     {
         _picker = Picker.None;
+        _viewMenuOpen = false;
         var order = _tab == PlannerTab.Map ? MapPanels : DetailsPanels;
         var at = Array.IndexOf(order, _padPanel) + step + order.Length;
         if (order[at % order.Length] == PadPanel.Materials && !ChosenHasMaterial(s)) at += step;

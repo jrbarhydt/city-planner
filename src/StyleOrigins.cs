@@ -9,9 +9,7 @@ internal sealed record StyleOrigin(string From, string Start, string[] Without)
 {
     public static readonly StyleOrigin None = new("", "", []);
 
-    private static string Safe(string text) => text.Replace("::", ":").Replace('\n', ' ').Trim();
-
-    public string Format(PlannerTool tool, string style) => $"{tool}::{Safe(style)}::{From}::{Safe(Start)}::{string.Join(";", Without)}";
+    public string Format(PlannerTool tool, string style) => $"{tool}::{Names.Clean(style)}::{From}::{Names.Clean(Start)}::{string.Join(";", Without)}";
 
     public static StyleOrigin Parse(string kept) =>
         kept.Split("::") is { Length: 5 } fields ? new(fields[2], fields[3], fields[4].Split(';', StringSplitOptions.RemoveEmptyEntries)) : None;
@@ -71,7 +69,7 @@ internal sealed partial class PlannerMode
         var renamed = NewPartNames(new Draft(d.Tool, from.Road, from.Plot).Parts, d);
         void Take(string variant, PartBlocks blocks)
         {
-            if (variant.Length > MostForVariant(name)) variant = variant[..MostForVariant(name)].TrimEnd();
+            variant = Names.Cut(variant, MostForVariant(name));
             if (s.CustomVariants.Exists(raw => IsVariantKept(raw, d.Tool, name, variant))) return;
             s.CustomVariants.Add(new SavedVariant(d.Tool, name, variant, blocks.Renamed(renamed)).Format());
         }
