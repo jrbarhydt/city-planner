@@ -1709,6 +1709,7 @@ internal sealed class RoadPlanner(
             {
                 var ownerSlot = rCell.ChainIndex;
                 var profile = chains[rCell.ChainIndex].Profile;
+                int raised = Math.Max(0, chains[rCell.ChainIndex].HeightCells), sunken = Math.Max(0, -chains[rCell.ChainIndex].HeightCells);
                 var baseCellY = (int)MathF.Floor(rCell.SurfaceY - 0.001f);
                 var frac = rCell.SurfaceY - baseCellY;
                 var minSolidDeckY = int.MaxValue;
@@ -1894,7 +1895,7 @@ internal sealed class RoadPlanner(
 
                         if (box.FillToGround)
                         {
-                            var embBottom = Math.Max(minY, yLo - RoadGeometry.MaxEmbankmentCells);
+                            var embBottom = Math.Max(minY, yLo - RoadGeometry.MaxEmbankmentCells - raised);
                             for (var wy = yLo - 1; wy >= embBottom; wy--)
                             {
                                 if (wy < roofY) break;
@@ -1906,19 +1907,19 @@ internal sealed class RoadPlanner(
                         }
                     }
 
-                    if (box.CarveAbove)
+                    if (box.CarveAbove || sunken > 0)
                     {
                         anyCarve = true;
                         var cLo = yHi + 1;
-                        var headroom = (profile.HasWater || profile.LevelElevation)
+                        var headroom = sunken + ((profile.HasWater || profile.LevelElevation)
                             ? RoadGeometry.CanalHeadroomCells
-                            : RoadGeometry.HeadroomCells;
+                            : RoadGeometry.HeadroomCells);
                         var cHi = yHi + headroom;
                         if (cLo < carveLo) carveLo = cLo;
                         if (cHi > carveHi) carveHi = cHi;
                         // Keep building-conflict bounds to the normal clearance (not 12 m canal sky carving),
                         // because the carve pass already skips individual non-planner building blocks cleanly!
-                        var conflictHi = yHi + RoadGeometry.HeadroomCells;
+                        var conflictHi = yHi + RoadGeometry.HeadroomCells + sunken;
                         if (conflictHi > checkHi) checkHi = conflictHi;
                     }
                 }

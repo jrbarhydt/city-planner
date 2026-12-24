@@ -56,6 +56,15 @@ public sealed class PlannerClientConfig
     [Comment("Follow existing terrain elevation instead of grading smooth slopes between waypoints (plain roads only).")]
     public bool HugTerrain { get; set; }
 
+    [Comment("How far new roads are above or below the ground, in cells of 0.5 m (-12 to 16).")]
+    public int RoadHeightCells { get; set; }
+
+    [Comment("Raised and sunken roads stay at their height up to the ends, instead of leading to the ground there.")]
+    public bool RoadLevelEnds { get; set; }
+
+    [Comment("How far the water of new canals is above or below the ground, in cells of 0.5 m (-12 to 16).")]
+    public int CanalHeightCells { get; set; }
+
     [Comment("Draw curved Bezier road segments instead of straight segments.")]
     public bool CurvedRoads { get; set; }
 
@@ -92,7 +101,7 @@ public sealed class PlannerClientConfig
     [Comment("Saved custom bridge presets (including cross-section boxes, arch, clearance, and piers).")]
     public List<string> CustomBridgePresets { get; set; } = [];
 
-    [Comment("Bridge deck clearance above bank/water elevation in 0.5 m voxel cells (0 to 8).")]
+    [Comment("How far a bridge's deck rises above its banks, in cells of 0.5 m (0 to 16).")]
     public int BridgeDeckClearanceCells { get; set; } = 2;
 
     [Comment("Bridge mid-span parabolic arch rise in 0.5 m voxel cells (0 = flat deck, up to 8).")]

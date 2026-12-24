@@ -189,7 +189,7 @@ internal sealed partial class PlannerMode
         }
 
         var at = y + 45;
-        DrawCutaway(inX, at, inW, 132, d.Road, d.Plot);
+        DrawCutaway(inX, at, inW, 132, d.Road, d.Plot, lift: HeightFor(s, _tool));
         g.Outline(inX, at, inW, 132, GameLook.Divider);
         at += 132;
         DrawVariantRow(s, _tool, inX - 6, at, inW + 12);

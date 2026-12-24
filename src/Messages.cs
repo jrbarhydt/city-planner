@@ -587,7 +587,7 @@ internal static class BlueprintWire
         {
             var pc = list[i];
             RoadWire.WriteProfile(w, pc.Profile);
-            w.Bool(pc.HugTerrain).String(pc.StyleName).Int64(pc.ReplacingEntryId);
+            w.Bool(pc.HugTerrain).String(pc.StyleName).Int64(pc.ReplacingEntryId).Int32(pc.HeightCells).Bool(pc.LevelEnds);
             var ptCount = Math.Min(pc.Chain.Points.Count, RoadWire.MaxPointsPerChain);
             w.UInt16((ushort)ptCount);
             for (var j = 0; j < ptCount; j++)
@@ -613,6 +613,8 @@ internal static class BlueprintWire
             var hug = r.Bool();
             var style = r.String(MaxStyleName);
             var replacingId = r.Int64();
+            var height = r.Int32();
+            var levelEnds = r.Bool();
             var ptCount = Math.Min((int)r.UInt16(), RoadWire.MaxPointsPerChain);
             var pts = new List<RoadPoint>(ptCount);
             for (var j = 0; j < ptCount; j++)
@@ -621,7 +623,7 @@ internal static class BlueprintWire
             var ctrls = new List<RoadPoint?>(segCount);
             for (var j = 0; j < segCount; j++)
                 ctrls.Add(r.Bool() ? new RoadPoint(r.Int32(), r.Int32()) : null);
-            list.Add(new PlannedChain(prof, hug, new RoadChain(pts, ctrls), style, replacingId));
+            list.Add(new PlannedChain(prof, hug, new RoadChain(pts, ctrls), style, replacingId, prof.IsBridge ? 0 : height, levelEnds));
         }
         return list;
     }

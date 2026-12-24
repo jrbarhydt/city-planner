@@ -147,7 +147,7 @@ internal sealed partial class PlannerMode
             if (road.Bridge is { } b && oldRoad.Bridge is { } o && b != o)
             {
                 if (b.ArchRiseCells != o.ArchRiseCells) return b.ArchRiseCells == 0 ? "Flat" : $"{Size(b.ArchRiseCells)} Arch";
-                if (b.DeckClearanceCells != o.DeckClearanceCells) return $"{Size(b.DeckClearanceCells)} Clearance";
+                if (b.DeckClearanceCells != o.DeckClearanceCells) return $"{Size(b.DeckClearanceCells)} High";
                 if (b.PierSpacingCells != o.PierSpacingCells) return b.PierSpacingCells == 0 ? "no Piers" : $"Piers {Size(b.PierSpacingCells)}";
                 return b.VaultedUnderside != o.VaultedUnderside ? (b.VaultedUnderside ? "Vaulted" : "no Vault") : "New Piers";
             }
@@ -222,9 +222,9 @@ internal sealed partial class PlannerMode
     private static string MarkOf(PlannerClientConfig s, PlannerTool tool) => tool switch
     {
         PlannerTool.Plots => s.CurrentPlotProfile,
-        PlannerTool.Canals => string.Join(";", s.CurrentCanalBoxes) + s.SealCanalEnds,
+        PlannerTool.Canals => string.Join(";", s.CurrentCanalBoxes) + s.SealCanalEnds + s.CanalHeightCells,
         PlannerTool.Bridges => string.Join(";", s.CurrentBridgeBoxes) + BridgeSpec.FromConfig(s).Format(),
-        _ => string.Join(";", s.CurrentBoxes) + s.HugTerrain,
+        _ => string.Join(";", s.CurrentBoxes) + s.HugTerrain + s.RoadHeightCells + s.RoadLevelEnds,
     } + ActiveName(s, tool);
 
     /// <summary>Every frame of the Details page: notices a finished change and keeps what was there before it.</summary>

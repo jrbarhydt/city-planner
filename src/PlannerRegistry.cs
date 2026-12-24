@@ -574,7 +574,7 @@ internal sealed class PlannerRegistry(Logger log)
     private static string SerializeChain(PlannedChain pc)
     {
         var p = pc.Profile;
-        var flags = (p.LevelElevation ? 1 : 0) | (p.SealEnds ? 2 : 0) | (pc.HugTerrain ? 4 : 0);
+        var flags = (p.LevelElevation ? 1 : 0) | (p.SealEnds ? 2 : 0) | (pc.HugTerrain ? 4 : 0) | (pc.LevelEnds ? 8 : 0);
         var boxes = string.Join(";", p.Boxes.Select(b => b.Clamped().Format()));
         var bridge = p.Bridge is not null ? p.Bridge.Format() : "";
         var pts = string.Join(";", pc.Chain.Points.Select(pt => $"{pt.CellX},{pt.CellZ}"));
@@ -586,7 +586,8 @@ internal sealed class PlannerRegistry(Logger log)
             boxes,
             bridge,
             pts,
-            ctrls);
+            ctrls,
+            pc.HeightCells.ToString(CultureInfo.InvariantCulture));
     }
 
     private static string SerializePlot(PlannedPlot pp)
@@ -644,7 +645,9 @@ internal sealed class PlannerRegistry(Logger log)
                     ctrls.Add(null);
             }
             var profile = new RoadProfile(fb, boxes, levelElevation: (flags & 1) != 0, sealEnds: (flags & 2) != 0, bridge: bridge);
-            item = new BuiltNetworkItem(rec.Id, new PlannedChain(profile, (flags & 4) != 0, new RoadChain(pts, ctrls), rec.StyleName), null);
+            var height = parts.Length > 6 && int.TryParse(parts[6], CultureInfo.InvariantCulture, out var cells) ? cells : 0;
+            item = new BuiltNetworkItem(rec.Id, new PlannedChain(profile, (flags & 4) != 0, new RoadChain(pts, ctrls), rec.StyleName,
+                heightCells: height, levelEnds: (flags & 8) != 0), null);
             return true;
         }
     }

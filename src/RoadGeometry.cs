@@ -30,8 +30,12 @@ public sealed class RoadChain
 }
 
 /// <summary>One planned road, canal, or bridge chain paired with its own profile snapshot so mixed styles intersect cleanly.</summary>
-public sealed class PlannedChain(RoadProfile profile, bool hugTerrain, RoadChain chain, string styleName = "", long replacingEntryId = 0)
+public sealed class PlannedChain(RoadProfile profile, bool hugTerrain, RoadChain chain, string styleName = "", long replacingEntryId = 0,
+    int heightCells = 0, bool levelEnds = false)
 {
+    public const int MinHeightCells = -12;
+    public const int MaxHeightCells = 16;
+
     public RoadProfile Profile { get; set; } = profile;
     public bool HugTerrain { get; set; } = hugTerrain;
     public RoadChain Chain { get; } = chain;
@@ -39,7 +43,15 @@ public sealed class PlannedChain(RoadProfile profile, bool hugTerrain, RoadChain
     /// <summary>When non-zero, building this chain updates/replaces an existing built Network entry cleanly.</summary>
     public long ReplacingEntryId { get; set; } = replacingEntryId;
 
-    public PlannedChain Clone() => new(Profile.Clone(), HugTerrain, Chain.Clone(), StyleName, ReplacingEntryId);
+    /// <summary>How far a road, or a canal's water, is above or below the ground. Bridges have it in their own settings.</summary>
+    public int HeightCells { get; set; } = Math.Clamp(heightCells, MinHeightCells, MaxHeightCells);
+
+    /// <summary>A raised or sunken road stays at its height up to the ends, instead of leading to the ground there.</summary>
+    public bool LevelEnds { get; set; } = levelEnds;
+
+    public bool FollowsGround => HugTerrain && HeightCells == 0 && !Profile.HasDetails;
+
+    public PlannedChain Clone() => new(Profile.Clone(), HugTerrain, Chain.Clone(), StyleName, ReplacingEntryId, HeightCells, LevelEnds);
 }
 
 /// <summary>One rasterized horizontal column belonging to a planned road, canal, or bridge cross-section.</summary>
@@ -72,6 +84,8 @@ internal static class RoadGeometry
     public const int CanalHeadroomCells = 24; // 12.0 m clear sky opening above canal trenches so hillsides never leave floating grass shelves
     public const int TerrainCellsPerItem = 16;
     private const float CrossingSine = 0.42f; // about 25 degrees: roads that meet at less run along each other
+    private const float TouchCells = 1.5f;    // ends this close to each other are joined
+    private const float EndPlaneSlack = 0.15f, EndRounding = 0.01f;
 
     /// <summary>Result of rasterizing all road chains into unique horizontal columns with zone classification.</summary>
     public readonly record struct Footprint(
@@ -571,12 +585,13 @@ internal static class RoadGeometry
                 var pc = planned[i];
                 if (!pc.Profile.LevelElevation || pc.Chain.Points.Count < 2) continue;
                 foreach (var pt in pc.Chain.Points)
-                    if (sampleSurfaceCellY(pt.CellX, pt.CellZ) is { } sy && sy < minCanalY)
-                        minCanalY = sy;
+                    if (sampleSurfaceCellY(pt.CellX, pt.CellZ) is { } sy && sy + pc.HeightCells < minCanalY)
+                        minCanalY = sy + pc.HeightCells;
             }
             if (minCanalY < float.MaxValue)
                 flatCanalY = minCanalY;
         }
+        if (flatCanalY is { } water && planned.Any(p => p.Profile.LevelElevation && p.HeightCells > 0)) ClimbToBridges(planned, lines, water);
 
         var roadSegs = 0;
         var canalSegs = 0;
@@ -594,7 +609,7 @@ internal static class RoadGeometry
             // The pieces of one road are put together first. Otherwise the round end of one piece could win a column from
             // another road, where the road's own next piece belongs.
             var own = new Dictionary<(int X, int Z), MultiRasterEntry>();
-            var effectiveHug = pc.HugTerrain && !profile.HasDetails;
+            var effectiveHug = pc.FollowsGround;
             var maxRadius = profile.MaxOuterCells;
             var maxRadiusSq = maxRadius * maxRadius;
             var pad = (int)MathF.Ceiling(maxRadius);
@@ -635,6 +650,7 @@ internal static class RoadGeometry
                         // never yank a ground endpoint up onto an adjacent 1-sided house wall!
                         if (bankY.HasValue && y.HasValue && (highSides >= 2 || (flatCanalY.HasValue && y.Value < flatCanalY.Value)))
                             y = bankY;
+                        if (i == 0 || i == pts.Count - 1) y = RaisedEndAt(lines, pts[i]) ?? y;
                         if (flatCanalY.HasValue && (!y.HasValue || y.Value < flatCanalY.Value))
                             y = flatCanalY.Value;
                     }
@@ -753,6 +769,8 @@ internal static class RoadGeometry
                         {
                             sy0 = line.HeightAt(line.PointArcs[i] + cumLen[s]);
                             sy1 = line.HeightAt(line.PointArcs[i] + cumLen[s + 1]);
+                            if (pc.HeightCells != 0)
+                                maxSlope = MathF.Max(maxSlope, MathF.Abs(sy1 - sy0) / MathF.Max(1f, cumLen[s + 1] - cumLen[s]) * 100f);
                         }
                         var spanT0 = totalChainArc > 0.01f ? (chainArcBase + cumLen[s]) / totalChainArc : 0f;
                         var spanT1 = totalChainArc > 0.01f ? (chainArcBase + cumLen[s + 1]) / totalChainArc : 1f;
@@ -782,8 +800,11 @@ internal static class RoadGeometry
                     if (line?.Between(line.PointArcs[i], line.PointArcs[i + 1]) is { Count: > 0 } stops)
                     {
                         float ux = (b.CellX - a.CellX) / lenCells, uz = (b.CellZ - a.CellZ) / lenCells;
-                        (float, float, float, float)? startAt = clipStart ? (a.CellX - ux * extendStart, a.CellZ - uz * extendStart, ux, uz) : null;
-                        (float, float, float, float)? endAt = clipEnd ? (b.CellX + ux * extendEnd, b.CellZ + uz * extendEnd, ux, uz) : null;
+                        // Exactly where the first and the last piece end: a column that only a middle one reached would get its height.
+                        const float exact = EndPlaneSlack - EndRounding;
+                        float fromStart = exact - extendStart, fromEnd = extendEnd - exact;
+                        (float, float, float, float)? startAt = clipStart ? (a.CellX + ux * fromStart, a.CellZ + uz * fromStart, ux, uz) : null;
+                        (float, float, float, float)? endAt = clipEnd ? (b.CellX + ux * fromEnd, b.CellZ + uz * fromEnd, ux, uz) : null;
                         stops.Add((lenCells, yB.Value));
                         var from = (Along: 0f, Y: yA.Value);
                         for (var k = 0; k < stops.Count; k++)
@@ -868,21 +889,33 @@ internal static class RoadGeometry
         public readonly List<(float X0, float Z0, float X1, float Z1, float Arc0, float Arc1)> Pieces = [];
         public readonly List<float> PointArcs = [0f];
         public readonly List<(float Arc, float Y)> Heights = [];
+        public readonly List<(float From, float To, float Y)> Meets = []; // where other roads set the height of a raised one
         public float ExtendStart, ExtendEnd;
         public float Length => PointArcs[^1];
 
-        public float HeightAt(float arc)
+        public (int X, int Z) CellAt(float arc)
         {
-            if (arc <= Heights[0].Arc) return Heights[0].Y;
-            for (var i = 1; i < Heights.Count; i++)
+            foreach (var p in Pieces)
             {
-                if (arc > Heights[i].Arc) continue;
-                var (a0, y0) = Heights[i - 1];
-                var (a1, y1) = Heights[i];
-                return a1 - a0 < 1e-3f ? y1 : y0 + (y1 - y0) * (arc - a0) / (a1 - a0);
+                if (arc > p.Arc1) continue;
+                var t = Math.Clamp((arc - p.Arc0) / (p.Arc1 - p.Arc0), 0f, 1f);
+                return ((int)MathF.Round(p.X0 + (p.X1 - p.X0) * t), (int)MathF.Round(p.Z0 + (p.Z1 - p.Z0) * t));
             }
-            return Heights[^1].Y;
+            return (Road.Chain.Points[^1].CellX, Road.Chain.Points[^1].CellZ);
         }
+
+        public bool Touches(RoadPoint at)
+        {
+            foreach (var p in Pieces)
+            {
+                float dx = p.X1 - p.X0, dz = p.Z1 - p.Z0;
+                var t = Math.Clamp(((at.CellX - p.X0) * dx + (at.CellZ - p.Z0) * dz) / (dx * dx + dz * dz), 0f, 1f);
+                if (Hypot(p.X0 + dx * t - at.CellX, p.Z0 + dz * t - at.CellZ) <= TouchCells) return true;
+            }
+            return false;
+        }
+
+        public float HeightAt(float arc) => Along(Heights, arc);
 
         /// <summary>The places between two waypoints where the height is set by another road, measured from the first.</summary>
         public List<(float Along, float Y)> Between(float from, float to)
@@ -891,6 +924,13 @@ internal static class RoadGeometry
             foreach (var (arc, y) in Heights)
                 if (arc > from + 0.5f && arc < to - 0.5f) list.Add((arc - from, y));
             return list;
+        }
+
+        public void SetLevel(float from, float to, float y)
+        {
+            Heights.RemoveAll(h => h.Arc >= from - 0.5f && h.Arc <= to + 0.5f);
+            var at = Heights.FindIndex(h => h.Arc > to);
+            Heights.InsertRange(at < 0 ? Heights.Count : at, [(from, y), (to, y)]);
         }
 
         public void SetHeight(float arc, float y)
@@ -915,16 +955,197 @@ internal static class RoadGeometry
         IReadOnlyList<PlannedChain> planned, IReadOnlyList<PlannedChain>? meet, Func<int, int, float?> sampleSurfaceCellY)
     {
         var lines = new RoadLine?[planned.Count];
+        for (var i = 0; i < planned.Count; i++) lines[i] = LineOf(planned[i], sampleSurfaceCellY);
         for (var i = 0; i < planned.Count; i++)
         {
-            if (LineOf(planned[i], sampleSurfaceCellY) is not { } line) continue;
+            if (lines[i] is not { } line) continue;
             for (var j = 0; j < i; j++)
                 if (lines[j] is { } earlier) MeetRoad(line, earlier, false, sampleSurfaceCellY);
             for (var j = 0; meet is not null && j < meet.Count; j++)
                 if (LineOf(meet[j], sampleSurfaceCellY) is { } there) MeetRoad(line, there, true, sampleSurfaceCellY);
-            lines[i] = line;
+            if (planned[i].HeightCells != 0) Raise(planned, lines, i, sampleSurfaceCellY);
         }
         return lines;
+    }
+
+    /// <summary>
+    /// Brings a road to its height above or below the ground. It keeps the height of the roads it meets, and leads to the
+    /// ground at its ends, unless they are to stay level or something raised goes on there.
+    /// </summary>
+    private static void Raise(IReadOnlyList<PlannedChain> planned, RoadLine?[] lines, int index, Func<int, int, float?> sampleSurfaceCellY)
+    {
+        const float nearCells = 12f;   // past what an end may stand on, like the edge of a plot
+        const float slopeCells = 2f;   // more than that between the end and there isn't the slope of the ground
+        var line = lines[index]!;
+        if (line.Heights.Count == 0 || line.Pieces.Count == 0) return;
+        float lift = line.Road.HeightCells, length = line.Length, near = MathF.Min(nearCells, length / 2f);
+        // Gentle, but a short road gets steeper ramps rather than never reaching its height.
+        var slope = Math.Clamp(MathF.Abs(lift) / MathF.Max(1f, length * 0.4f), 0.25f, 0.5f);
+        float? Surface(float arc) => line.CellAt(arc) is var (x, z) ? sampleSurfaceCellY(x, z) : null;
+
+        // ---- where the height is given ----
+        var meets = new List<(float From, float To, float Y)>();
+        foreach (var m in line.Meets.OrderBy(m => m.From))
+        {
+            var from = meets.Count > 0 ? MathF.Max(m.From, meets[^1].To + 0.5f) : m.From;
+            if (from <= m.To) meets.Add((from, m.To, m.Y));
+        }
+        for (var end = 0; end < 2; end++)
+        {
+            var arc = end == 0 ? 0f : length;
+            if (meets.Exists(m => arc >= m.From - TouchCells && arc <= m.To + TouchCells)) continue;
+            var at = line.Road.Chain.Points[end == 0 ? 0 : ^1];
+            float? y = null;
+            for (var j = 0; j < index && y is null; j++)
+                if (planned[j].HeightCells != 0 && lines[j] is { } earlier) y = EndHeightAt(earlier, at);
+            if (y is null && !line.Road.LevelEnds && !GoesOn(planned, lines, index, at)) y = Surface(arc);
+            if (y is { } height) meets.Insert(end == 0 ? 0 : meets.Count, (arc, arc, height));
+        }
+
+        // ---- the ground between the points, without what the road stands on where it meets something ----
+        var ground = new List<(float Arc, float Y)>();
+        void AddGround(float arc, float? y)
+        {
+            if (y is { } g && !ground.Exists(o => MathF.Abs(o.Arc - arc) < 1f)) ground.Add((arc, g));
+        }
+        bool IsMet(float arc) => meets.Exists(m => arc >= m.From - 0.5f && arc <= m.To + 0.5f);
+        float? first = Surface(near), last = Surface(length - near);
+        foreach (var (arc, y) in line.Heights)
+        {
+            if (IsMet(arc)) continue;
+            if (arc < 0.5f && first is { } a && MathF.Abs(a - y) > slopeCells) continue;
+            if (arc > length - 0.5f && last is { } b && MathF.Abs(b - y) > slopeCells) continue;
+            AddGround(arc, y);
+        }
+        if (!IsMet(near)) AddGround(near, first);
+        if (!IsMet(length - near)) AddGround(length - near, last);
+        foreach (var m in meets)
+        {
+            if (m.To - m.From < 0.5f) continue;
+            if (m.From - 2f > 0f && !IsMet(m.From - 2f)) AddGround(m.From - 2f, Surface(m.From - 2f));
+            if (m.To + 2f < length && !IsMet(m.To + 2f)) AddGround(m.To + 2f, Surface(m.To + 2f));
+        }
+        if (ground.Count == 0) AddGround(line.Heights[0].Arc, line.Heights[0].Y);
+        ground.Sort((p, q) => p.Arc.CompareTo(q.Arc));
+
+        // ---- the road above it ----
+        float HeightAt(float arc)
+        {
+            var before = meets.FindLastIndex(m => m.From <= arc);
+            if (before >= 0 && arc <= meets[before].To) return meets[before].Y;
+            var g = Along(ground, arc);
+            float lo = float.MinValue, hi = float.MaxValue;
+            if (before >= 0)
+            {
+                var off = meets[before].Y - Along(ground, meets[before].To);
+                var way = slope * (arc - meets[before].To);
+                (lo, hi) = (off - way, off + way);
+            }
+            if (before + 1 < meets.Count)
+            {
+                var next = meets[before + 1];
+                var off = next.Y - Along(ground, next.From);
+                var way = slope * (next.From - arc);
+                (lo, hi) = (MathF.Max(lo, off - way), MathF.Min(hi, off + way));
+                if (lo > hi) // too close to each other for a gentle ramp
+                {
+                    var (from, y) = (meets[before].To, meets[before].Y);
+                    return y + (next.Y - y) * (arc - from) / (next.From - from);
+                }
+            }
+            return g + Math.Clamp(lift, lo, hi);
+        }
+
+        var bends = new List<float> { 0f, length };
+        foreach (var (arc, _) in ground) bends.Add(arc);
+        for (var i = 0; i < meets.Count; i++)
+        {
+            bends.Add(meets[i].From);
+            bends.Add(meets[i].To);
+            float offFrom = meets[i].Y - Along(ground, meets[i].From), offTo = meets[i].Y - Along(ground, meets[i].To);
+            bends.Add(meets[i].From - MathF.Abs(lift - offFrom) / slope);
+            bends.Add(meets[i].To + MathF.Abs(lift - offTo) / slope);
+            if (i + 1 == meets.Count) break;
+            // Where the ramps of two of them meet before they reach the height.
+            var (from, gap) = (meets[i].To, meets[i + 1].From - meets[i].To);
+            var apart = (meets[i + 1].Y - Along(ground, meets[i + 1].From) - offTo) / slope;
+            bends.Add(from + (gap + apart) / 2f);
+            bends.Add(from + (gap - apart) / 2f);
+        }
+        bends.Sort();
+        var heights = new List<(float Arc, float Y)>();
+        foreach (var arc in bends)
+            if (arc >= 0f && arc <= length && (heights.Count == 0 || arc - heights[^1].Arc > 0.05f)) heights.Add((arc, HeightAt(arc)));
+        line.Heights.Clear();
+        line.Heights.AddRange(heights);
+    }
+
+    /// <summary>A bridge over a raised canal starts at least as high as the water. A road that ends there climbs to it.</summary>
+    private static void ClimbToBridges(IReadOnlyList<PlannedChain> planned, RoadLine?[] lines, float waterY)
+    {
+        foreach (var line in lines)
+        {
+            if (line is null || line.Heights.Count == 0) continue;
+            foreach (var arc in (ReadOnlySpan<float>)[0f, line.Length])
+            {
+                var at = line.Road.Chain.Points[arc == 0f ? 0 : ^1];
+                if (line.HeightAt(arc) >= waterY) continue;
+                foreach (var bridge in planned)
+                    if (bridge.Profile.IsBridge && bridge.Chain.Points.Count > 1 && (AreNear(bridge.Chain.Points[0], at) || AreNear(bridge.Chain.Points[^1], at)))
+                        line.SetHeight(arc, waterY);
+            }
+        }
+    }
+
+    private static float Along(List<(float Arc, float Y)> knots, float arc)
+    {
+        if (arc <= knots[0].Arc) return knots[0].Y;
+        for (var i = 1; i < knots.Count; i++)
+        {
+            if (arc > knots[i].Arc) continue;
+            var (a0, y0) = knots[i - 1];
+            var (a1, y1) = knots[i];
+            return a1 - a0 < 1e-3f ? y1 : y0 + (y1 - y0) * (arc - a0) / (a1 - a0);
+        }
+        return knots[^1].Y;
+    }
+
+    private static bool AreNear(RoadPoint a, RoadPoint b) => Hypot(a.CellX - b.CellX, a.CellZ - b.CellZ) <= TouchCells;
+
+    /// <summary>The height of a road that starts or ends at a place, or null.</summary>
+    private static float? EndHeightAt(RoadLine line, RoadPoint at)
+    {
+        if (line.Heights.Count == 0) return null;
+        return AreNear(line.Road.Chain.Points[0], at) ? line.HeightAt(0f) : AreNear(line.Road.Chain.Points[^1], at) ? line.HeightAt(line.Length) : null;
+    }
+
+    /// <summary>The height of a raised or sunken road that ends where a bridge does.</summary>
+    private static float? RaisedEndAt(RoadLine?[] lines, RoadPoint at)
+    {
+        foreach (var line in lines)
+            if (line is not null && line.Road.HeightCells != 0 && EndHeightAt(line, at) is { } y) return y;
+        return null;
+    }
+
+    /// <summary>Whether a raised or sunken road that ends at a place leads on from there: over a bridge, or into another road
+    /// like it.</summary>
+    private static bool GoesOn(IReadOnlyList<PlannedChain> planned, RoadLine?[] lines, int index, RoadPoint at)
+    {
+        var own = planned[index].Chain.Points;
+        if (own.Count > 3 && AreNear(own[0], own[^1])) return true; // a ring
+        for (var j = 0; j < planned.Count; j++)
+        {
+            if (j == index || planned[j].Chain.Points.Count < 2) continue;
+            if (planned[j].Profile.IsBridge)
+            {
+                if (AreNear(planned[j].Chain.Points[0], at) || AreNear(planned[j].Chain.Points[^1], at)) return true;
+            }
+            else if (Math.Sign(planned[j].HeightCells) == Math.Sign(planned[index].HeightCells) && lines[j] is { } other && other.Touches(at))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static RoadLine? LineOf(PlannedChain road, Func<int, int, float?> sampleSurfaceCellY)
@@ -956,10 +1177,11 @@ internal static class RoadGeometry
 
     private static void MeetRoad(RoadLine road, RoadLine other, bool otherIsBuilt, Func<int, int, float?> sampleSurfaceCellY)
     {
-        const float touchCells = 1.5f;
-        const float maxStepCells = 8f; // 4 m: anything more is a road passing over the other, not joining it
-        var hugs = road.Road.HugTerrain && !road.Road.Profile.HasDetails;
-        var otherHugs = other.Road.HugTerrain && !other.Road.Profile.HasDetails;
+        const float touchCells = TouchCells;
+        // 4 m: anything more is a road passing over the other, not joining it. A raised one is that much higher.
+        var maxStepCells = 8f + Math.Abs(other.Road.HeightCells);
+        var hugs = road.Road.FollowsGround;
+        var otherHugs = other.Road.FollowsGround;
         var otherMedian = MedianHalfCells(other.Road.Profile);
         var last = float.MinValue;
         foreach (var p in road.Pieces)
@@ -1001,9 +1223,20 @@ internal static class RoadGeometry
                     var y1 = sampleSurfaceCellY((int)MathF.Round(x + ux * aside), (int)MathF.Round(z + uz * aside));
                     y = y0 is { } a && y1 is { } b ? MathF.Min(a, b) : y0 ?? y1;
                 }
-                if (y is not { } height || MathF.Abs(height - road.HeightAt(arc)) > maxStepCells) continue;
+                if (y is not { } height) continue;
+                var step = height - road.HeightAt(arc);
+                if (MathF.Abs(step) > maxStepCells && MathF.Abs(step - road.Road.HeightCells) > maxStepCells) continue;
                 last = arc;
-                road.SetHeight(arc, height);
+                if (road.Road.HeightCells == 0 && other.Road.HeightCells == 0)
+                {
+                    road.SetHeight(arc, height);
+                    continue;
+                }
+                // Level as far as the other one is wide, so that neither stands out of the other.
+                var half = other.Road.Profile.MaxOuterCells / MathF.Abs(sine) + 1f;
+                float from = MathF.Max(0f, arc - half), to = MathF.Min(road.Length, arc + half);
+                if (road.Road.HeightCells != 0) road.Meets.Add((from, to, height));
+                else road.SetLevel(from, to, height);
             }
         }
     }
@@ -1105,16 +1338,16 @@ internal static class RoadGeometry
         {
             for (var cx = minX; cx <= maxX; cx++)
             {
-                if (startPlane is { } sp && ((cx - sp.Ox) * sp.Dx + (cz - sp.Oz) * sp.Dz) < -0.15f)
+                if (startPlane is { } sp && ((cx - sp.Ox) * sp.Dx + (cz - sp.Oz) * sp.Dz) < -EndPlaneSlack)
                     continue;
-                if (endPlane is { } ep && ((cx - ep.Ox) * ep.Dx + (cz - ep.Oz) * ep.Dz) > 0.15f)
+                if (endPlane is { } ep && ((cx - ep.Ox) * ep.Dx + (cz - ep.Oz) * ep.Dz) > EndPlaneSlack)
                     continue;
 
                 var apx = cx - ax;
                 var apz = cz - az;
                 var rawT = (apx * abx + apz * abz) / lenSq;
-                if (clipStart && rawT < tStart) continue;
-                if (clipEnd && rawT > tEnd) continue;
+                if (clipStart && rawT < tStart - 1e-4f) continue;
+                if (clipEnd && rawT > tEnd + 1e-4f) continue;
 
                 var t = Math.Clamp(rawT, tStart, tEnd);
                 var projX = ax + abx * t;

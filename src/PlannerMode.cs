@@ -1067,7 +1067,7 @@ internal sealed partial class PlannerMode(
             chain.Points.Add(pt);
             var prof = ActiveProfile(s).Clone();
             var hug = _tool == PlannerTool.Roads && s.HugTerrain && !prof.HasDetails;
-            _activeChain = new PlannedChain(prof, hug, chain, StyleLabel(s, _tool));
+            _activeChain = new PlannedChain(prof, hug, chain, StyleLabel(s, _tool), heightCells: HeightFor(s, _tool), levelEnds: _tool == PlannerTool.Roads && s.RoadLevelEnds);
             _chains.Add(_activeChain);
             _line.Clear();
             _line.Add(_activeChain);
@@ -1109,7 +1109,7 @@ internal sealed partial class PlannerMode(
             if (pieces.Count > 1 || (pieces.Count == 1 && pieces[0].IsBridge))
             {
                 var roadProf = _activeChain.Profile;
-                var roadHug = _activeChain.HugTerrain;
+                var (roadHug, roadHeight, roadLevelEnds) = (_activeChain.HugTerrain, _activeChain.HeightCells, _activeChain.LevelEnds);
                 var roadStyle = _activeChain.StyleName;
                 var bridgeProfBase = RoadProfile.BridgeFromConfig(s);
                 if (s.AutoBridgeMatchWidth)
@@ -1131,7 +1131,7 @@ internal sealed partial class PlannerMode(
                         else if (_chains.Count < RoadPreviewRequest.MaxChains)
                         {
                             var rc = new RoadChain([piece.A, piece.B], [piece.Control]);
-                            currentRoad = new PlannedChain(roadProf.Clone(), roadHug, rc, roadStyle);
+                            currentRoad = new PlannedChain(roadProf.Clone(), roadHug, rc, roadStyle, heightCells: roadHeight, levelEnds: roadLevelEnds);
                             _chains.Add(currentRoad);
                             _line.Add(currentRoad);
                         }
@@ -1390,7 +1390,8 @@ internal sealed partial class PlannerMode(
 
     private void RebuildCombinedFootprint(DecodedMap map)
     {
-        _plotFootprint = _plots.Count > 0 ? PlotGeometry.RasterizeMulti(_plots, map.SampleWorldSurfaceCellY) : default;
+        var surface = SurfaceWithoutEdited(map);
+        _plotFootprint = _plots.Count > 0 ? PlotGeometry.RasterizeMulti(_plots, surface) : default;
         Func<RoadPoint, bool>? isOpenCanalEnd = null;
         if (_chains.Count > 0 && _chains.Any(c => c.Profile.HasWater || c.Profile.LevelElevation))
         {
@@ -1418,8 +1419,8 @@ internal sealed partial class PlannerMode(
             foreach (var item in _networkItems)
                 if (item.Chain is { } road && RoadGeometry.IsPlainRoad(road.Profile) && !IsEntryBeingEdited(item.EntryId))
                     roads.Add(road);
-            _footprint = RoadGeometry.RasterizeMulti(_chains, map.SampleWorldSurfaceCellY, isOpenCanalEnd: isOpenCanalEnd, meet: roads);
-            _footprint = RoadGeometry.JoinBuiltRoads(_footprint, _chains, roads, map.SampleWorldSurfaceCellY);
+            _footprint = RoadGeometry.RasterizeMulti(_chains, surface, isOpenCanalEnd: isOpenCanalEnd, meet: roads);
+            _footprint = RoadGeometry.JoinBuiltRoads(_footprint, _chains, roads, surface);
         }
 
         var totalCols = (_plotFootprint.Columns?.Count ?? 0) + (_footprint.Columns?.Count ?? 0);
@@ -1442,6 +1443,23 @@ internal sealed partial class PlannerMode(
                 merged[key] = mcol.Primary with { OnBuilt = built.Contains(key) };
         }
         _combinedOverlay = merged;
+    }
+
+    /// <summary>The surface on the map, without what the built items that are being edited were raised or sunken by: the new
+    /// ones stand on the ground that was there before.</summary>
+    private Func<int, int, float?> SurfaceWithoutEdited(DecodedMap map)
+    {
+        var lift = new Dictionary<(int X, int Z), float>();
+        foreach (var item in _networkItems)
+        {
+            if (!IsEntryBeingEdited(item.EntryId)) continue;
+            if (item.Chain is { HeightCells: not 0 } chain && RoadGeometry.RasterizeMulti([chain], (_, _) => 0f).Columns is { } road)
+                foreach (var (key, col) in road) lift[key] = col.Primary.SurfaceY;
+            if (item.Plot is { Profile.ElevationOffsetCells: not 0 } plot && PlotGeometry.RasterizeMulti([plot], (_, _) => 0f).Columns is { } pad)
+                foreach (var key in pad.Keys) lift[key] = plot.Profile.ElevationOffsetCells;
+        }
+        if (lift.Count == 0) return map.SampleWorldSurfaceCellY;
+        return (x, z) => map.SampleWorldSurfaceCellY(x, z) - lift.GetValueOrDefault((x, z));
     }
 
     private HashSet<(int X, int Z)> _builtColumns = [];

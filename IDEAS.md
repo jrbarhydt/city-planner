@@ -11,9 +11,11 @@
 - Multi-style unified blueprints, cross-style intersections, and persistent Network editing (click built or planned edges to adjust width live, drag nodes, restyle & rebuild, or remove/Delete with terrain restoration and water clearing).
 - Built-in styles gone over: wider bridges, and 29 more roads, canals, bridges and plots, some with walls of roof tiles without a cap.
 - Styles and variants: a style is the shape, a variant its set of materials, with one for each biome.
+- Height for roads, canals and bridges in the main menu, as plots have it, with ramps at the ends of a road.
 - Live 3D bird's-eye view (`Kiln.Camera`) with planning, Info Views and the snap grid drawn over the real base.
 
 ## Open Ideas
+- **Height for a single point:** Raise or lower one point of a road, so that a road can climb where the player wants it to.
 - **3D preview under roofs:** The map only knows the highest surface, so the 3D preview of a road under a roof is drawn on top of the roof and in red, even though it builds correctly on the ground. Send the ground height to the preview too.
 - **More in the right-click menu of a part:** swap a material in the whole style at once, copy the look of one part to another, and lock a part so it can't be moved by accident.
 - **City walls:** A high, thick wall with a path on top that is drawn like a road, where streets that cross it get a gate of their own width. As a road style it doesn't work: the wall and the street cut into each other.

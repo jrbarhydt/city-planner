@@ -644,7 +644,7 @@ internal sealed partial class PlannerMode
         }
 
         const float inX = LeftX + 13, inW = LeftW - 26, picH = 132;
-        DrawCutaway(inX + 30, pic, inW - 60, picH, road, plot);
+        DrawCutaway(inX + 30, pic, inW - 60, picH, road, plot, lift: HeightFor(s, _tool));
         var step = 0;
         if (g.IconButton("L.style.back", inX, pic, 30, picH, Icon.Left, size: 18)) step = -1;
         g.Tooltip("The style before");
@@ -824,6 +824,26 @@ internal sealed partial class PlannerMode
         if (wider != 0 && road.AdjustChannelWidthCells(wider))
             ApplyProfileChange(s, road, immediatePreview: true, presetName: null, kind: kind);
 
+        if (kind is DetailsKind.Road or DetailsKind.Canal)
+        {
+            var height = HeightFor(s, _tool);
+            var raise = Step("L.height", Icon.Offset, "Height", $"{height * 0.5f:+0.#;-0.#;0} m", height > PlannedChain.MinHeightCells, height < PlannedChain.MaxHeightCells);
+            var stay = -1;
+            if (kind == DetailsKind.Road && height != 0)
+            {
+                stay = Choice("L.levelends", Icon.Slope, "Ends", ["Ramp", "Level"], s.RoadLevelEnds ? 1 : 0);
+                g.Tooltip("Ramp leads to the ground. Level stays at the height, to go on from there.");
+            }
+            if (raise != 0 || stay >= 0)
+            {
+                if (kind == DetailsKind.Canal) s.CanalHeightCells = height + raise;
+                else s.RoadHeightCells = height + raise;
+                if (stay >= 0) s.RoadLevelEnds = stay == 1;
+                _styleEditedSinceSelect = true;
+                SaveConfigLater();
+            }
+        }
+
         if (kind == DetailsKind.Canal)
         {
             var ends = Choice("L.ends", road.SealEnds ? Icon.Sealed : Icon.Open, "Ends", ["Sealed", "Open"], road.SealEnds ? 0 : 1);
@@ -838,8 +858,9 @@ internal sealed partial class PlannerMode
         {
             var b = road.Bridge ?? new BridgeSpec();
             var next = b;
-            var clear = Step("L.clearance", Icon.Clearance, "Clearance", $"{b.DeckClearanceMetres:+0.#;-0.#;0} m",
+            var clear = Step("L.height", Icon.Offset, "Height", $"{b.DeckClearanceMetres:+0.#;-0.#;0} m",
                 b.DeckClearanceCells > BridgeSpec.MinClearanceCells, b.DeckClearanceCells < BridgeSpec.MaxClearanceCells);
+            g.Tooltip("How far the deck rises above the banks. A short bridge only rises as far as it can be walked up.");
             var arch = Step("L.arch", Icon.Arch, "Arch rise", b.ArchRiseCells > 0 ? $"{b.ArchRiseMetres:+0.#;-0.#;0} m" : "Flat",
                 b.ArchRiseCells > BridgeSpec.MinArchCells, b.ArchRiseCells < BridgeSpec.MaxArchCells);
             var pier = Step("L.pier", Icon.Piers, "Pier every", b.PierSpacingCells > 0 ? $"{b.PierSpacingMetres:0.#} m" : "None",
@@ -859,10 +880,11 @@ internal sealed partial class PlannerMode
             return y;
         }
 
-        var hug = s.HugTerrain && !road.HasDetails;
-        var ground = Choice("L.ground", hug ? Icon.Hug : Icon.Graded, "Ground", ["Graded", "Hug Terrain"], hug ? 1 : 0, road.HasDetails ? 1 : -1);
-        g.Tooltip(road.HasDetails
-            ? "Only a plain road can hug the terrain. One with curbs or sidewalks is always graded."
+        var graded = road.HasDetails || s.RoadHeightCells != 0;
+        var hug = s.HugTerrain && !graded;
+        var ground = Choice("L.ground", hug ? Icon.Hug : Icon.Graded, "Ground", ["Graded", "Hug Terrain"], hug ? 1 : 0, graded ? 1 : -1);
+        g.Tooltip(graded
+            ? "Only a plain road at the height of the ground can hug the terrain. Others are always graded."
             : "Graded makes an even slope between the points. Hug Terrain follows the ground.");
         if (ground >= 0)
         {
@@ -1591,7 +1613,7 @@ internal sealed partial class PlannerMode
         g.Icon(ToolIcons[(int)tool], cx + 22, cy + 21, 21, ToolColors[(int)tool]);
         g.Text(ItemName(item), cx + 40, cy + 21, 18, GameLook.Ink, bold: true);
         g.Text(built ? "Built" : "Planned", cx + cw - 12, cy + 21, 16, built ? GameLook.Ok : GameLook.Gold, align: 1);
-        DrawCutaway(cx + 11, cy + 40, cw - 22, 84, road, plot);
+        DrawCutaway(cx + 11, cy + 40, cw - 22, 84, road, plot, lift: item is PlannedChain raised ? raised.HeightCells : 0);
         g.Outline(cx + 11, cy + 40, cw - 22, 84, GameLook.Divider);
         g.Text(style, cx + 12, cy + 141, 17, GameLook.Ink, maxW: cw - 24);
         g.Text(Tell("Click to change it"), cx + 12, cy + 165, 15.5f, GameLook.Sub);

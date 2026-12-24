@@ -175,7 +175,7 @@ public sealed record BridgeSpec(
     bool VaultedUnderside = true)
 {
     public const int MinClearanceCells = 0;
-    public const int MaxClearanceCells = 8;
+    public const int MaxClearanceCells = 16;
     public const int MinArchCells = 0;
     public const int MaxArchCells = 8;
     public const int MinPierSpacingCells = 6;

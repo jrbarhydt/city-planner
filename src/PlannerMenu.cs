@@ -813,15 +813,15 @@ internal sealed partial class PlannerMode
             {
                 if (_dragIndex > 0 && _dragIndex < draggedChain.Points.Count)
                     DrawLiveSegmentOrCurve(ui, draggedProf, map, draggedChain.Points[_dragIndex - 1], draggedChain.ControlAt(_dragIndex - 1),
-                        draggedChain.Points[_dragIndex], drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, showTag: true);
+                        draggedChain.Points[_dragIndex], drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, showTag: true, HeightNote(draggedPc));
                 if (_dragIndex >= 0 && _dragIndex + 1 < draggedChain.Points.Count)
                     DrawLiveSegmentOrCurve(ui, draggedProf, map, draggedChain.Points[_dragIndex], draggedChain.ControlAt(_dragIndex),
-                        draggedChain.Points[_dragIndex + 1], drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, showTag: _dragIndex == 0);
+                        draggedChain.Points[_dragIndex + 1], drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, showTag: _dragIndex == 0, HeightNote(draggedPc));
             }
             else if (_dragKind == DragKind.Bend && _dragIndex >= 0 && _dragIndex + 1 < draggedChain.Points.Count)
             {
                 DrawLiveSegmentOrCurve(ui, draggedProf, map, draggedChain.Points[_dragIndex], draggedChain.ControlAt(_dragIndex),
-                    draggedChain.Points[_dragIndex + 1], drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, showTag: true);
+                    draggedChain.Points[_dragIndex + 1], drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, showTag: true, HeightNote(draggedPc));
             }
         }
 
@@ -1024,8 +1024,10 @@ internal sealed partial class PlannerMode
             }
         }
 
-        DrawLiveSegmentOrCurve(ui, activeProf, map, tail, control, target, drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, showTag: true);
+        DrawLiveSegmentOrCurve(ui, activeProf, map, tail, control, target, drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, showTag: true, HeightNote(_activeChain));
     }
+
+    private static string? HeightNote(PlannedChain? chain) => chain is { HeightCells: not 0 } ? $" · {HeightText(chain.HeightCells)}" : null;
 
     private void DrawBuiltNetworkOverlay(
         UiDraw ui, DecodedMap map,

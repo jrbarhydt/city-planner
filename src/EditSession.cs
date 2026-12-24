@@ -14,7 +14,8 @@ internal sealed partial class PlannerMode
         private readonly List<string> _boxes = [.. s.CurrentBoxes], _canalBoxes = [.. s.CurrentCanalBoxes], _bridgeBoxes = [.. s.CurrentBridgeBoxes];
         private readonly string _road = s.ActivePreset, _canal = s.ActiveCanalPreset, _bridge = s.ActiveBridgePreset, _plot = s.ActivePlotPreset;
         private readonly string _plotProfile = s.CurrentPlotProfile;
-        private readonly bool _hug = s.HugTerrain, _seal = s.SealCanalEnds;
+        private readonly bool _hug = s.HugTerrain, _seal = s.SealCanalEnds, _levelEnds = s.RoadLevelEnds;
+        private readonly int _roadHeight = s.RoadHeightCells, _canalHeight = s.CanalHeightCells;
         private readonly int _material = s.SelectedMaterial, _width = s.RoadWidthMetres;
         private readonly BridgeSpec _bridgeSpec = BridgeSpec.FromConfig(s);
 
@@ -30,6 +31,9 @@ internal sealed partial class PlannerMode
             s.CurrentPlotProfile = _plotProfile;
             s.HugTerrain = _hug;
             s.SealCanalEnds = _seal;
+            s.RoadLevelEnds = _levelEnds;
+            s.RoadHeightCells = _roadHeight;
+            s.CanalHeightCells = _canalHeight;
             s.SelectedMaterial = _material;
             s.RoadWidthMetres = _width;
             _bridgeSpec.SaveToConfig(s);
@@ -167,15 +171,33 @@ internal sealed partial class PlannerMode
             case PlannerTool.Canals:
                 new RoadProfile(p.FallbackMaterial, p.Boxes, levelElevation: true, sealEnds: p.SealEnds).SaveToConfig(s);
                 s.ActiveCanalPreset = chain.StyleName;
+                s.CanalHeightCells = chain.HeightCells;
                 break;
             default:
                 p.SaveToConfig(s);
                 s.ActivePreset = chain.StyleName;
                 s.HugTerrain = chain.HugTerrain;
+                s.RoadHeightCells = chain.HeightCells;
+                s.RoadLevelEnds = chain.LevelEnds;
                 break;
         }
         if (p.FallbackMaterial != 0) s.SelectedMaterial = p.FallbackMaterial;
     }
+
+    /// <summary>How far a new road or canal is above or below the ground, in cells. The other tools have it in their styles.</summary>
+    private static int HeightFor(PlannerClientConfig s, PlannerTool tool) => tool switch
+    {
+        PlannerTool.Roads => Math.Clamp(s.RoadHeightCells, PlannedChain.MinHeightCells, PlannedChain.MaxHeightCells),
+        PlannerTool.Canals => Math.Clamp(s.CanalHeightCells, PlannedChain.MinHeightCells, PlannedChain.MaxHeightCells),
+        _ => 0,
+    };
+
+    private static string HeightText(int cells) => cells switch
+    {
+        0 => "",
+        > 0 => $"raised {cells * 0.5f:0.#} m",
+        _ => $"lowered {-cells * 0.5f:0.#} m",
+    };
 
     /// <summary>Gives a planned road, canal or bridge the style in the settings.</summary>
     private static void GiveStyle(PlannerClientConfig s, PlannedChain pc)
@@ -190,11 +212,14 @@ internal sealed partial class PlannerMode
             case PlannerTool.Canals:
                 pc.Profile = RoadProfile.CanalFromConfig(s);
                 pc.HugTerrain = false;
+                pc.HeightCells = HeightFor(s, PlannerTool.Canals);
                 pc.StyleName = StyleLabel(s, PlannerTool.Canals);
                 break;
             default:
                 pc.Profile = RoadProfile.FromConfig(s);
                 pc.HugTerrain = s.HugTerrain && !pc.Profile.HasDetails;
+                pc.HeightCells = HeightFor(s, PlannerTool.Roads);
+                pc.LevelEnds = s.RoadLevelEnds;
                 pc.StyleName = StyleLabel(s, PlannerTool.Roads);
                 break;
         }

@@ -285,12 +285,23 @@ internal sealed partial class PlannerMode
 
     /// <summary>A small picture of a style cut across, with a person for size. The parts have the same colours as on the
     /// Details pages, and show their block where there is room.</summary>
-    private void DrawCutaway(float x, float y, float w, float h, RoadProfile? road, PlotProfile? plot, bool person = true)
+    /// <param name="lift">How far a road or canal is above or below the ground, in cells.</param>
+    private void DrawCutaway(float x, float y, float w, float h, RoadProfile? road, PlotProfile? plot, bool person = true, int lift = 0)
     {
         var g = _g;
         g.Rect(x, y, w, h, CutawayBg);
         var stand = CutAcross(_cutBoxes, road, plot, 40);
         if (_cutBoxes.Count == 0) return;
+        if (road is not null && lift != 0)
+        {
+            var parts = _cutBoxes.ToArray();
+            _cutBoxes.Clear();
+            if (lift < 0) _cutBoxes.Add(new(PartNone, parts.Min(b => b.X0), parts.Max(b => b.X1), 0, -lift, default, Look: CutLook.Opening));
+            foreach (var b in parts)
+                if (lift > 0 && b.Part >= 0 && b.Part < road.Boxes.Count && road.Boxes[b.Part].FillToGround && b.Look != CutLook.Support && b.Y0 > -lift)
+                    _cutBoxes.Add(new(b.Part, b.X0, b.X1, -lift, b.Y0, default, Look: CutLook.Support));
+            _cutBoxes.AddRange(parts);
+        }
 
         float x0 = plot is null ? stand.X - 1 : -10, x1 = stand.X + 1, y0 = -2, y1 = person ? stand.Y + 3.8f : 1;
         foreach (var b in _cutBoxes)
@@ -301,6 +312,7 @@ internal sealed partial class PlannerMode
             y0 = Math.Min(y0, b.Y0);
             y1 = Math.Max(y1, b.Y1);
         }
+        if (road is not null) y0 = Math.Min(y0, -lift - 1);
         x0 -= 2;
         x1 += plot is not null ? 5 : 2;
         y0 -= 1;
@@ -309,7 +321,7 @@ internal sealed partial class PlannerMode
         var left = x + (w - scale * (x1 - x0)) / 2 - x0 * scale;
         var bottom = y + h - (h - scale * (y1 - y0)) / 2 + y0 * scale;
 
-        var ground = plot is null ? bottom : bottom - scale;
+        var ground = plot is null ? bottom + lift * scale : bottom - scale;
         g.Rect(x, ground, w, y + h - ground, GroundFill);
         g.Rect(x, ground, w, 2, GroundGrass);
         foreach (var b in _cutBoxes)
