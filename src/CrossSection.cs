@@ -188,9 +188,11 @@ internal sealed partial class PlannerMode
         var hover = PartNone;
         var hoverMode = CutDragMode.None;
         var hoverMirrored = false;
+        _emptySpotX = null;
         if (_cutDragMode == CutDragMode.None && !_cutPanning && over && ptr is { } p)
         {
             (hover, hoverMode, hoverMirrored) = PartAt(d, p, ToX, ToY);
+            if (hover == PartNone) _emptySpotX = ToCell(p).X;
             if (menuAsked) OpenPartMenu(hover, hoverMirrored, p, ToCell(p).X);
             if (pressed && hover != PartNone)
             {

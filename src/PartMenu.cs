@@ -81,8 +81,6 @@ internal sealed partial class PlannerMode
                 if (recent.Count > 0) materials.Add(("Recent", recent));
                 if (favorites.Count > 0) materials.Add(("Favorites", favorites));
 
-                if (!several && Follows(d, _part) is { Label.Length: > 0, Own: true } follows)
-                    rows.Add(new("follow", follows.Label, Icon.Refresh, GameLook.Caption, "", () => SetMaterials(s, d, 0)));
                 if (has != 0)
                 {
                     rows.Add(new("find", "Show in the Material List", Icon.Search, GameLook.Caption, g.Pad ? "" : "Double-click", () => ShowInList(s, has, focus: true)));
@@ -92,12 +90,21 @@ internal sealed partial class PlannerMode
                 }
             }
             if (!several) AddPartRows(s, d, rows);
+            if (ChosenBoxes(d).Count is var boxes and > 0)
+            {
+                if (CanAddBoxes(d, boxes)) rows.Add(new("copy", "Duplicate", Icon.Copy, GameLook.Caption, "", () => DuplicateParts(s, d)));
+                rows.Add(new("clip", "Copy", Icon.Plan, GameLook.Caption, g.Pad ? "" : "Ctrl+C", () => CopyParts(d)));
+            }
+            if (g.Pad) AddPasteRow(s, d, rows, null);
+            if (!several) AddOrderRows(s, d, rows);
+            if (WithPartsReset(s, d) is { } reset) rows.Add(new("reset", ResetText(d), Icon.Refresh, GameLook.Caption, "", () => ResetParts(s, reset)));
             var goes = several ? "Delete These Parts" : _part is PartSteps or PartPiers ? $"Remove {PartName(d, _part)}" : "Delete";
             if (several || _part is PartSteps or PartPiers || (_part >= 0 && (d.Plot is not null || d.Parts.Count > 1)))
                 rows.Add(new("delete", goes, Icon.Trash, GameLook.DangerInk, g.Pad ? "" : "Del", () => DeletePart(s, d), Danger: true));
         }
         else
         {
+            AddPasteRow(s, d, rows, menu.CellX);
             var i = 0;
             foreach (var (label, kind) in AddableParts(_tool))
             {
@@ -201,19 +208,18 @@ internal sealed partial class PlannerMode
                 d.Parts[_part] = b with { Mirror = !b.Mirror };
                 ApplyDraft(s, d);
             }));
-        if (CanAddBox(d)) rows.Add(new("copy", "Duplicate", Icon.Copy, GameLook.Caption, "", () => DuplicatePart(s, d)));
-        if (_part + 1 < d.Parts.Count) rows.Add(new("front", "To the Front", Icon.Offset, GameLook.Caption, "", () => OrderPart(s, d, 1)));
-        if (_part > 0) rows.Add(new("back", "To the Back", Icon.Topdown, GameLook.Caption, "", () => OrderPart(s, d, -1)));
     }
 
-    private static bool CanAddBox(Draft d) => d.Parts.Count < (d.Plot is null ? RoadProfile.MaxBoxes : PlotProfile.MaxPerimeterBoxes);
-
-    private void DuplicatePart(PlannerClientConfig s, Draft d)
+    private void AddPasteRow(PlannerClientConfig s, Draft d, List<MenuRow> rows, float? atX)
     {
-        var b = d.Parts[_part];
-        d.Parts.Add((b with { Name = b.Name + " 2", MinY = b.MaxY, MaxY = b.MaxY + b.HeightCells }).Clamped());
-        _part = d.Parts.Count - 1;
-        ApplyDraft(s, d);
+        if (_copied.Count > 0) rows.Add(new("paste", $"Paste {CopiedText()}", Icon.Plan, GameLook.Caption, _g.Pad ? "" : "Ctrl+V", () => PasteParts(s, d, atX)));
+    }
+
+    private void AddOrderRows(PlannerClientConfig s, Draft d, List<MenuRow> rows)
+    {
+        if (_part < 0) return;
+        if (_part + 1 < d.Parts.Count) rows.Add(new("front", "To the Front", Icon.Offset, GameLook.Caption, "", () => OrderPart(s, d, 1)));
+        if (_part > 0) rows.Add(new("back", "To the Back", Icon.Topdown, GameLook.Caption, "", () => OrderPart(s, d, -1)));
     }
 
     private void OrderPart(PlannerClientConfig s, Draft d, int by)

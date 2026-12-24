@@ -26,9 +26,7 @@ internal sealed partial class PlannerMode
         if (_partTool != _tool || !HasPart(d, _part)) ChoosePart(FirstPart(d), add: false);
         _partTool = _tool;
         // Another style, or parts that were added or taken away: the numbers of the others stand for something else now.
-        var names = new HashCode();
-        foreach (var b in d.Parts) names.Add(b.Name);
-        if (names.ToHashCode() is var now && now != _partNames) _alsoParts.Clear();
+        if (NamesOf(d) is var now && now != _partNames) _alsoParts.Clear();
         _partNames = now;
         _alsoParts.RemoveWhere(part => !HasPart(d, part));
 
@@ -277,7 +275,7 @@ internal sealed partial class PlannerMode
     };
 
     private static bool CanAdd(Draft d, RoadBoxKind? kind) =>
-        kind is not null ? CanAddBox(d)
+        kind is not null ? CanAddBoxes(d)
         : d.Plot is { } plot ? plot.Steps == GateSteps.None || plot.GateWidthCells == 0
         : d.Road!.Bridge?.PierSpacingCells == 0;
 
@@ -505,14 +503,6 @@ internal sealed partial class PlannerMode
         // ---- short ways ----
         var rowY = y + 72;
         at = ix;
-        var (follows, own) = Follows(d, _part);
-        if (follows.Length > 0 && !several)
-        {
-            var bw = g.Measure(follows, 16, bold: true) + 58;
-            if (g.Button("D.follow", at, rowY, bw, 42, follows, icon: Icon.Refresh, enabled: own, size: 16)) SetMaterials(s, d, 0);
-            g.Tooltip(own ? "Follows that part again when its material changes" : "It follows that part now");
-            at += bw + 16;
-        }
         at += g.Text("IN THIS STYLE", at, rowY + 21, 16, GameLook.Caption, bold: true) + 12;
         byte use = 0, marked = 0, show = 0;
         // The first click of a double click may already have moved these along: the second one counts for the same material.
@@ -664,21 +654,6 @@ internal sealed partial class PlannerMode
         PartPiers => d.Road!.EffectivePierMaterial(),
         _ => d.Parts[part] is { IsFluidOrAir: true } b && (d.Plot is null || b.Kind != RoadBoxKind.Water) ? null : d.MaterialOf(d.Parts[part]),
     };
-
-    /// <summary>What a part without a material of its own takes it from, and whether it has one of its own now.</summary>
-    private static (string Label, bool Own) Follows(Draft d, int part)
-    {
-        if (d.Plot is { } plot)
-            return part switch
-            {
-                PartPad => ("", false),
-                PartFoundation => ("Same as Pad", plot.PadFoundationMaterial != 0),
-                PartSteps => ("Automatic", plot.StepMaterial != 0),
-                _ => (d.Parts[part].Kind == RoadBoxKind.Water ? "Automatic" : "Same as Foundation", d.Parts[part].MaterialId != 0),
-            };
-        if (part == PartPiers) return ("Automatic", d.Road!.Bridge?.PierMaterialId > 0);
-        return d.Tool == PlannerTool.Roads && part != d.Road!.PrimaryRoadIndex() ? ("Same as Road", d.Parts[part].MaterialId != 0) : ("", false);
-    }
 
     // ---- right: parts and options ----
 
@@ -852,7 +827,8 @@ internal sealed partial class PlannerMode
             p.CarvePadAbove = !p.CarvePadAbove;
             ApplyDraft(s, d);
         }
-        return y;
+        DrawReset(s, d, x, y + 10, w);
+        return y + 50;
     }
 
     private float DrawStepOptions(PlannerClientConfig s, Draft d, float x, float y, float w)
@@ -864,9 +840,13 @@ internal sealed partial class PlannerMode
             : "Drag them across the edge in the picture to put them inside or outside.";
         y += 8;
         y += _g.Wrapped(note, x, y, w, 16.5f, GameLook.Sub) + 10;
+        DrawReset(s, d, x, y, w);
+        y += 46;
         if (_g.Button("D.delete", x, y, w, 42, $"Remove {PartName(d, PartSteps)}", GameLook.Look.Danger, Icon.Trash, "Del", size: 17)) DeletePart(s, d);
         return y + 42;
     }
+
+    private string DuplicateTip => _g.Pad ? "Puts a copy on top" : "Puts a copy on top. Ctrl+C and Ctrl+V put one where the mouse is, also in another style.";
 
     private float DrawSeveralOptions(PlannerClientConfig s, Draft d, float x, float y, float w)
     {
@@ -886,8 +866,13 @@ internal sealed partial class PlannerMode
         if (g.Button("D.down", x + half + 8, y, half, 40, "Down", enabled: boxes.Count > 0, size: 16.5f)) dy = -1;
         y += 46;
         if ((dx != 0 || dy != 0) && MoveParts(d, boxes, dx, dy, rightSide: true)) ApplyDraft(s, d);
-        if (g.Button("D.delete", x, y, w, 42, $"Delete {_alsoParts.Count + 1} Parts", GameLook.Look.Danger, Icon.Trash, "Del", size: 17)) DeletePart(s, d);
-        return y + 42;
+        var copy = g.Button("D.copy", x, y, half, 40, "Duplicate", icon: Icon.Copy, enabled: CanAddBoxes(d, boxes.Count), size: 16.5f);
+        g.Tooltip(DuplicateTip);
+        var delete = g.Button("D.delete", x + half + 8, y, half, 40, $"Delete {_alsoParts.Count + 1} Parts", GameLook.Look.Danger, Icon.Trash, size: 16.5f);
+        DrawReset(s, d, x, y + 46, w);
+        if (delete) DeletePart(s, d);
+        else if (copy) DuplicateParts(s, d);
+        return y + 86;
     }
 
     private float DrawPierOptions(PlannerClientConfig s, Draft d, float x, float y, float w)
@@ -896,7 +881,9 @@ internal sealed partial class PlannerMode
         var b = road.Bridge!;
         var thick = StepRow("D.pier", x, ref y, w, Icon.Width, "Thickness", $"{b.PierWidthMetres:0.#} m", b.PierWidthCells > BridgeSpec.MinPierWidthCells, b.PierWidthCells < BridgeSpec.MaxPierWidthCells);
         if (thick != 0) ApplyBridge(s, road, b with { PierWidthCells = b.PierWidthCells + thick }, "");
-        y += 12;
+        y += 10;
+        DrawReset(s, d, x, y, w);
+        y += 46;
         if (_g.Button("D.delete", x, y, w, 42, "Remove Piers", GameLook.Look.Danger, Icon.Trash, "Del", size: 17)) DeletePart(s, d);
         return y + 42;
     }
@@ -961,8 +948,11 @@ internal sealed partial class PlannerMode
         if (g.Button("D.back", x + half + 8, y, half, 40, "To the Back", icon: Icon.Topdown, enabled: _part > 0, size: 16.5f)) order = -1;
         g.Tooltip("Where two parts overlap, the one in front is built.");
         y += 46;
-        var copy = g.Button("D.copy", x, y, half, 40, "Duplicate", icon: Icon.Copy, enabled: CanAddBox(d), size: 16.5f);
+        var copy = g.Button("D.copy", x, y, half, 40, "Duplicate", icon: Icon.Copy, enabled: CanAddBoxes(d), size: 16.5f);
+        g.Tooltip(DuplicateTip);
         var delete = g.Button("D.delete", x + half + 8, y, half, 40, "Delete", GameLook.Look.Danger, Icon.Trash, enabled: plot || d.Parts.Count > 1, size: 16.5f);
+        y += 46;
+        DrawReset(s, d, x, y, w);
         y += 40;
 
         if (delete)
@@ -971,7 +961,7 @@ internal sealed partial class PlannerMode
         }
         else if (copy)
         {
-            DuplicatePart(s, d);
+            DuplicateParts(s, d);
         }
         else if (order != 0)
         {

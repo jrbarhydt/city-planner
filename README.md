@@ -33,9 +33,10 @@ Plan and build roads across your Enshrouded bases from a top-down topographic ma
   - `H`: hide or show the side panels · `O`: Map Options · `E`: Details · `V`: straight or curved lines
 - **Details page (keyboard & mouse):**
   - Drag a part, or its edge, to move or resize it · Right-drag: move the picture · Mouse wheel: zoom
-  - Right-click a part: give it a material of this style, a recent one or a favorite, duplicate it, move it to the front or back, or delete it · Right-click an empty spot: add a part there
+  - Right-click a part: give it a material of this style, a recent one or a favorite, duplicate or copy it, move it to the front or back, reset it to how the style had it, or delete it · Right-click an empty spot: add or paste a part there
+  - `Ctrl` + `C` / `Ctrl` + `V`: copy the selected parts and paste them where the mouse is, also into another style
   - Double-click a part or a material above the list: show that material in the list
-  - `Shift` + Click: select several parts, to move, delete or give a material to all of them at once
+  - `Shift` + Click: select several parts, to move, duplicate, reset, delete or give a material to all of them at once
   - Click the star on a style or material, or press `F` with the mouse on it: make it a favorite (also in the map's Styles list)
   - `Del`: delete the selected parts · `Z` / `Backspace`: undo · `E`: back to the map
 - **3D view (keyboard & mouse):**

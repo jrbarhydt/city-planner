@@ -235,13 +235,19 @@ internal sealed partial class PlannerMode
         if (_padDragging) padB = padX = padY = padLB = padRB = padStart = back = false;
 
         if ((esc || padB) && CloseList()) return true;
-        if (_partMenu is not null)
+        // C and V alone are the map's.
+        var ctrl = ui.HeldMods.HasFlag(KeyMods.Ctrl);
+        bool keyC = ui.KeyPressed(UiKey.C, claim: true), keyV = ui.KeyPressed(UiKey.V, claim: true);
+        if (_partMenu is { } menu)
         {
             // Only the menu hears the controller while it is open.
-            if (delete)
+            if (delete || (ctrl && (keyC || keyV)))
             {
                 _partMenu = null;
-                DeletePart(s, DraftOf(s, _tool));
+                var d = DraftOf(s, _tool);
+                if (delete) DeletePart(s, d);
+                else if (keyC) CopyParts(d);
+                else PasteParts(s, d, menu.OnPart ? null : menu.CellX);
             }
             MoveWithPad(gamepad);
             MoveWithArrows(ui, s, buildKey);
@@ -304,8 +310,13 @@ internal sealed partial class PlannerMode
             else UndoStyleChange(s);
         }
         if (ui.KeyPressed(UiKey.U, claim: true) && onMap) TriggerUndoBuild();
-        if (ui.KeyPressed(UiKey.C, claim: true) && onMap) ClearRoadPlan();
-        if (ui.KeyPressed(UiKey.V, claim: true) && onMap) SetSecondShape(s, _tool == PlannerTool.Plots ? !s.PolygonPlots : !s.CurvedRoads);
+        if (ctrl && !onMap && _cutDragMode == CutDragMode.None)
+        {
+            if (keyC) CopyParts(DraftOf(s, _tool));
+            else if (keyV) PasteParts(s, DraftOf(s, _tool), _emptySpotX);
+        }
+        if (!ctrl && keyC && onMap) ClearRoadPlan();
+        if (!ctrl && keyV && onMap) SetSecondShape(s, _tool == PlannerTool.Plots ? !s.PolygonPlots : !s.CurvedRoads);
         if (ui.KeyPressed(UiKey.O, claim: true) && onMap)
         {
             _mapOptionsTab = _panelsHidden || !_mapOptionsTab;
@@ -1680,6 +1691,7 @@ internal sealed partial class PlannerMode
     private string DoingNow(PlannerClientConfig s)
     {
         if (_building) return _actionFeedback ?? "Working...";
+        if (_tab != PlannerTab.Map && Environment.TickCount64 - _partNoteAt < 4000) return _partNote;
         if (_tab != PlannerTab.Map)
             return _edited is { } changing ? $"Changes here go to {ItemName(changing)}" : $"The style for new {ToolNames[(int)_tool].ToLowerInvariant()}";
         if (_edited is { } item) return IsDraggingHandle ? $"Moving a point of {ItemName(item)}" : $"Editing {ItemName(item)}";
@@ -1761,7 +1773,8 @@ internal sealed partial class PlannerMode
         if (_tab != PlannerTab.Map)
             return
             [
-                Mouse(_icons.MouseLeft, "Drag a part or its edge", 0), Mouse(_icons.MouseRight, "Material and more, drag to move", 1), Mouse(_icons.MouseWheel, "Zoom", 4), Key("Shift", "Select more", 2), Key("F", "Favorite", 5),
+                Mouse(_icons.MouseLeft, "Drag a part or its edge", 0), Mouse(_icons.MouseRight, "Material and more, drag to move", 1), Mouse(_icons.MouseWheel, "Zoom", 4), Key("Shift", "Select more", 2), new Hint(null, ["Ctrl", "C"], null, "Copy", 3),
+                .. _copied.Count > 0 ? [new Hint(null, ["Ctrl", "V"], null, "Paste", 1)] : (Hint[])[], Key("F", "Favorite", 5),
                 Key("Del", "Delete part", 2), Key("Z", "Undo", 1), Key("E", "Back to the map", 0), CloseHint(),
             ];
         var in3D = Is3DViewActive(s);
