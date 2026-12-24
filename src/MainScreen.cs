@@ -158,6 +158,7 @@ internal sealed partial class PlannerMode
         DrawHints(s, gamepad);
         _g.Inert = false;
         if (_partMenu is not null && !onMap) DrawPartMenu(s, creative);
+        DrawVariantInfo(s);
         DrawLetters();
         DrawWheel(s);
         _g.DrawFocusTip(_w, _h - 50);
@@ -554,7 +555,14 @@ internal sealed partial class PlannerMode
         }
         else
         {
-            y = DrawOptions(s, LeftX, LeftW, y, IsEditing ? $"{editedName} options" : $"{ToolNoun(_tool)} options");
+            var from = y - 14;
+            var room = last - 8 - from - (IsEditing ? 126 : 0);
+            var shown = Math.Min(room, _optionsHeight > 0 ? _optionsHeight : room);
+            var top = g.BeginScroll("L.options", LeftX - 4, from, LeftW + 8, shown);
+            y = DrawOptions(s, LeftX, _optionsHeight > room ? LeftW - 14 : LeftW, top + 14, IsEditing ? $"{editedName} options" : $"{ToolNoun(_tool)} options");
+            _optionsHeight = y + 4 - top;
+            g.EndScroll(y);
+            y = Math.Min(y, from + shown);
             if (!IsEditing)
             {
                 if (g.Button("L.details", LeftX, last, LeftW, 44, $"{ToolNoun(_tool)} Details", icon: Icon.Details, key: "E"))
@@ -601,6 +609,8 @@ internal sealed partial class PlannerMode
         }
     }
 
+    private float _optionsHeight;
+
     private bool IsOnlyUntouched(object? item) => _loadedUntouchedEntryId != 0 && ReplacingId(item) == _loadedUntouchedEntryId;
 
     /// <summary>What is being placed or edited: its picture, its name and the way to other styles. Returns where it ends.</summary>
@@ -609,14 +619,17 @@ internal sealed partial class PlannerMode
         var g = _g;
         var styles = StylesFor(s, _tool);
         var name = StyleLabel(s, _tool);
-        var at = IndexOfStyle(styles, name);
-        var from = at >= 0 ? at : IndexOfStyle(styles, StyleBehind(s, _tool, name)?.Name ?? "");
+        var behind = StyleBehind(s, _tool, name);
+        var from = IndexOfStyle(styles, behind);
+        var unchanged = behind?.IsIn(name) == true;
+        // The variant has a row of its own.
+        if (behind?.BuiltIn is not null && name.StartsWith(behind.FullName, StringComparison.OrdinalIgnoreCase)) name = behind.Name + name[behind.FullName.Length..];
         var road = _tool == PlannerTool.Plots ? null : ActiveProfile(s);
         var plot = _tool == PlannerTool.Plots ? PlotProfile.FromConfig(s) : null;
 
         var editing = _edited is not null;
         var pic = editing ? y + 50 : y + 37;
-        var end = pic + 211;
+        var end = pic + 239;
         g.Box(LeftX, y, LeftW, end - y, GameLook.Dark, editing ? GameLook.Gold : GameLook.Edge);
         if (_edited is { } item)
         {
@@ -627,10 +640,10 @@ internal sealed partial class PlannerMode
         }
         else
         {
-            g.Heading("Now placing", LeftX + 13, y + 19, LeftW - 26, at >= 0 ? $"{at + 1} of {styles.Count}" : "Not saved");
+            g.Heading("Now placing", LeftX + 13, y + 19, LeftW - 26, unchanged ? $"{from + 1} of {styles.Count}" : "Not saved");
         }
 
-        const float inX = LeftX + 13, inW = LeftW - 26, picH = 146;
+        const float inX = LeftX + 13, inW = LeftW - 26, picH = 132;
         DrawCutaway(inX + 30, pic, inW - 60, picH, road, plot);
         var step = 0;
         if (g.IconButton("L.style.back", inX, pic, 30, picH, Icon.Left, size: 18)) step = -1;
@@ -642,13 +655,14 @@ internal sealed partial class PlannerMode
             styles[from < 0 ? (step > 0 ? 0 : styles.Count - 1) : (from + step + styles.Count) % styles.Count].Choose(s);
 
         const float buttonW = 72;
-        g.Text(name, inX, pic + 165, 20, GameLook.Ink, bold: true, maxW: inW - buttonW - 10);
+        g.Text(name, inX, pic + 151, 20, GameLook.Ink, bold: true, maxW: inW - buttonW - 10);
         var across = AcrossText(road, plot);
         if (_edited is PlannedChain chain)
             across = $"{road!.TotalWidthMetres:0.#} m across, {LengthMetres(chain.Chain):0} m long";
-        g.Text(across, inX, pic + 190, 16, GameLook.Sub, maxW: inW - buttonW - 10);
-        if (g.Button("L.styles", inX + inW - buttonW, pic + 157, buttonW, 38, _stylesOpen == StylesOpen.Tool ? "Close" : "Styles", size: 17))
+        g.Text(across, inX, pic + 175, 16, GameLook.Sub, maxW: inW - buttonW - 10);
+        if (g.Button("L.styles", inX + inW - buttonW, pic + 143, buttonW, 38, _stylesOpen == StylesOpen.Tool ? "Close" : "Styles", size: 17))
             _stylesOpen = _stylesOpen == StylesOpen.Tool ? StylesOpen.None : StylesOpen.Tool;
+        DrawVariantRow(s, _tool, inX - 6, pic + 191, inW + 12);
         return end;
     }
 
@@ -681,9 +695,14 @@ internal sealed partial class PlannerMode
         var forBridges = _stylesOpen == StylesOpen.AutoBridge;
         var tool = forBridges ? PlannerTool.Bridges : _tool;
         var styles = StylesFor(s, tool);
-        var active = StyleLabel(s, tool);
+        var active = IndexOfStyle(styles, StyleBehind(s, tool, ActiveName(s, tool)));
         g.Heading(forBridges ? "Bridges on this road" : $"{ToolNoun(tool)} styles", LeftX, y, LeftW, forBridges ? "Choose one" : $"{styles.Count}");
         y += 16;
+        if (forBridges)
+        {
+            DrawVariantRow(s, tool, LeftX, y - 4, LeftW, "L.bridgevariant");
+            y += GameLook.RowHeight;
+        }
 
         const float rowH = 62;
         var top = g.BeginScroll("L.list", LeftX - 4, y, LeftW + 8, end - y);
@@ -696,11 +715,10 @@ internal sealed partial class PlannerMode
             var style = styles[i];
             var star = StarHit($"L.list.{i}.star", LeftX + 9, ry + 7);
             var hit = g.Hit($"L.list.{i}", LeftX, ry, rowW, rowH - 1);
-            if (style.About.Length > 0) g.Tooltip(style.About);
             if (hit.Clicked) chosen = style;
             if (star || (_favoritePressed && (hit.Hovered || hit.Focused))) mark = style.Name;
             if (!g.InView(ry, rowH)) continue;
-            var on = style.Name.Equals(active, StringComparison.OrdinalIgnoreCase);
+            var on = i == active;
             if (hit.Hovered || hit.Focused) g.Rect(LeftX, ry, rowW, rowH - 1, GameLook.Hover);
             if (on)
             {

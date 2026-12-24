@@ -103,6 +103,7 @@ ICONS = {
     "space": 'M3 20.500h18M12 13V4.500M8.500 8L12 4.500 15.500 8|M5 15h14v3H5z',
     "ground": 'M3 19h18M3 22h18|M6 8h12v9H6z',
     "stairs": 'M3 20h5v-5h5v-5h5V5h3',
+    "variant": 'M9 9h12v12H9z|M3 3h12v4H7v8H3z',
 }
 
 pieces = {}      # name: (x, y, w, h)

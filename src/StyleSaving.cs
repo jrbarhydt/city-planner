@@ -16,7 +16,7 @@ internal sealed partial class PlannerMode
             : Road!.EffectiveMaterial(part);
     }
 
-    private const int MaxStyleName = 48;
+    private const int MaxStyleName = 72;
 
     private string _nameField = "";
     private bool _nameTyped;            // the player wrote the name, so changes don't replace it
@@ -57,12 +57,11 @@ internal sealed partial class PlannerMode
         _ => s.CustomPresets,
     };
 
-    private static RoadPreset.BuiltInSpec[] BuiltInRoads(PlannerTool tool) => tool switch
-    {
-        PlannerTool.Canals => RoadPreset.CanalBuiltInSpecs,
-        PlannerTool.Bridges => RoadPreset.BridgeBuiltInSpecs,
-        _ => RoadPreset.BuiltInSpecs,
-    };
+    private static bool IsSavedStyle(PlannerClientConfig s, PlannerTool tool, string name) =>
+        SavedStyles(s, tool).Exists(raw => IsKeptAs(raw, name));
+
+    private static bool IsKeptAs(string raw, string name) =>
+        raw.IndexOf("::", StringComparison.Ordinal) is var end and > 0 && raw.AsSpan(0, end).Trim().Equals(name, StringComparison.OrdinalIgnoreCase);
 
     private void ApplyDraft(PlannerClientConfig s, Draft d, bool immediate = true, string? name = "")
     {
@@ -72,30 +71,33 @@ internal sealed partial class PlannerMode
 
     // ---- names ----
 
-    /// <summary>The style that a name stands for, or that "Cobble Street, Dirt Curb" was made from.</summary>
+    /// <summary>The style that a name stands for, or that "Street, Cobble, Dirt Curb" was made from.</summary>
     private StyleChoice? StyleBehind(PlannerClientConfig s, PlannerTool tool, string name)
     {
-        var styles = StylesFor(s, tool);
-        if (IndexOfStyle(styles, name) is var at and >= 0) return styles[at];
         StyleChoice? from = null;
-        foreach (var style in styles)
+        foreach (var style in StylesFor(s, tool))
+        {
+            if (!style.Saved) continue;
+            if (style.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) return style;
             if (name.StartsWith(style.Name + ",", StringComparison.OrdinalIgnoreCase) && style.Name.Length > (from?.Name.Length ?? 0)) from = style;
-        return from;
+        }
+        return BuiltInStyle.Named(BuiltInStyles(tool), name) is { } found && found.Length > (from?.Name.Length ?? 0)
+            ? BuiltInChoice(s, tool, found.Style, found.Variant) : from;
     }
 
     /// <summary>The name for a style that was just changed. A style of the player's own keeps its name.</summary>
     private string NameAfterChange(PlannerClientConfig s, Draft d)
     {
         if (StyleBehind(s, d.Tool, ActiveName(s, d.Tool)) is not { } from) return "";
-        return from.Saved || Difference(d, from) is not { } what ? from.Name : NewName(s, d.Tool, from, what);
+        return from.Saved || Difference(d, from) is not { } what ? from.FullName : NewName(s, d.Tool, from.FullName, what);
     }
 
-    private string NewName(PlannerClientConfig s, PlannerTool tool, StyleChoice from, string what)
+    private static string NewName(PlannerClientConfig s, PlannerTool tool, string from, string what)
     {
-        var name = $"{from.Name}, {what}";
+        var name = $"{from}, {what}";
         if (name.Length > MaxStyleName - 4) name = name[..(MaxStyleName - 4)].TrimEnd();
-        var styles = StylesFor(s, tool);
-        for (var n = 2; IndexOfStyle(styles, name) >= 0 && n < 100; n++) name = $"{from.Name}, {what} {n}";
+        var first = name;
+        for (var n = 2; n < 100 && (IsSavedStyle(s, tool, name) || IsBuiltInName(tool, name)); n++) name = $"{first} {n}";
         return name;
     }
 
@@ -188,7 +190,7 @@ internal sealed partial class PlannerMode
         }
 
         var list = SavedStyles(s, d.Tool);
-        var at = list.FindIndex(raw => raw.IndexOf("::", StringComparison.Ordinal) is var end and > 0 && raw[..end].Trim().Equals(name, StringComparison.OrdinalIgnoreCase));
+        var at = list.FindIndex(raw => IsKeptAs(raw, name));
         if (at >= 0) list[at] = kept;
         else list.Add(kept);
         SetActiveName(s, d.Tool, name);
@@ -204,7 +206,7 @@ internal sealed partial class PlannerMode
 
     private void DeleteSavedStyle(PlannerClientConfig s, PlannerTool tool, string name)
     {
-        SavedStyles(s, tool).RemoveAll(raw => raw.IndexOf("::", StringComparison.Ordinal) is var end and > 0 && raw[..end].Trim().Equals(name, StringComparison.OrdinalIgnoreCase));
+        SavedStyles(s, tool).RemoveAll(raw => IsKeptAs(raw, name));
         s.FavoriteStyles.RemoveAll(o => IsKeyOf(o, tool, name));
         SaveConfigLater();
         log.Info($"deleted {ToolNoun(tool).ToLowerInvariant()} style '{name}'");
@@ -319,35 +321,18 @@ internal sealed partial class PlannerMode
     /// style. Not known: only styles that are just as they came are looked at.</param>
     private Draft? WithAllowedMaterials(PlannerClientConfig s, Draft d, string name, Func<byte, bool>? before)
     {
-        foreach (var raw in SavedStyles(s, d.Tool))
-            if (raw.StartsWith(name + "::", StringComparison.OrdinalIgnoreCase)) return null;
+        if (IsSavedStyle(s, d.Tool, name) || BuiltInStyle.Named(BuiltInStyles(d.Tool), name) is not { } from) return null;
+        var asItCame = name.Length == from.Length;
+        if (!asItCame && before is null) return null;
 
         var fallback = (byte)Math.Clamp(s.SelectedMaterial, 0, 255);
-        Draft? now = null, old = null;
-        var asItCame = false;
-        bool IsFrom(string style) => (asItCame = name.Equals(style, StringComparison.OrdinalIgnoreCase)) || name.StartsWith(style + ",", StringComparison.OrdinalIgnoreCase);
-        if (d.Plot is not null)
+        Draft Made(Func<byte, bool> isAllowed)
         {
-            foreach (var spec in PlotPreset.BuiltInSpecs)
-            {
-                if (!IsFrom(spec.Name)) continue;
-                now = new(d.Tool, null, PlotPreset.ResolveBuiltIn(spec, _materials, IsMaterialAllowed, fallback));
-                if (before is not null) old = new(d.Tool, null, PlotPreset.ResolveBuiltIn(spec, _materials, before, fallback));
-                break;
-            }
+            var (madeRoad, madePlot) = Resolved(d.Tool, from.Style, from.Variant, isAllowed, fallback);
+            return new(d.Tool, madeRoad, madePlot);
         }
-        else
-        {
-            foreach (var spec in BuiltInRoads(d.Tool))
-            {
-                if (!IsFrom(spec.Name)) continue;
-                RoadProfile Made(Func<byte, bool> allowed) => new(fallback, RoadPreset.ResolveBuiltIn(spec, _materials, allowed, fallback));
-                now = new(d.Tool, Made(IsMaterialAllowed), null);
-                if (before is not null) old = new(d.Tool, Made(before), null);
-                break;
-            }
-        }
-        if (now is null || (!asItCame && old is null)) return null;
+        var now = Made(IsMaterialAllowed);
+        var old = before is null ? null : Made(before);
 
         var changed = false;
         byte Pick(byte has, byte came, byte wanted)

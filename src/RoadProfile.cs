@@ -698,39 +698,41 @@ public sealed class RoadProfile
 /// <summary>Named road, canal, or bridge cross-section preset (built-in or player-saved custom preset).</summary>
 internal sealed partial record RoadPreset(string Name, List<CrossSectionBox> Boxes, bool BuiltIn, BridgeSpec? Bridge = null)
 {
-    public readonly record struct BuiltInSpec(string Name, string Description, Func<Func<string[], bool, byte>, List<CrossSectionBox>> Build, BridgeSpec? Bridge = null);
-
-    // Left and right edge of each part in the built-in styles before they were widened.
-    private static readonly (string Name, int[] Edges)[] NarrowSizes =
+    // Left and right edge of each part in the built-in styles before they were widened, and the first settings that have the
+    // new size. The names are the styles' new ones.
+    private static readonly (int Until, string Name, int[] Edges)[] NarrowSizes =
     [
-        ("Plain Road", [-3, 3]),
-        ("Cobble Street", [-7, 7, -3, 3, 3, 4, 4, 7]),
-        ("City Avenue", [-9, 9, -4, 4, 4, 5, 5, 9]),
-        ("Grand Boulevard", [-11, 11, -6, 6, -1, 1, 6, 7, 7, 11]),
-        ("Elevated Bridge", [-4, 4, 4, 5]),
-        ("Timber Footbridge", [-2, 2, 2, 3]),
-        ("Venetian Canal Bridge", [-3, 3, -3, 3, 3, 4]),
-        ("Stone Arch Bridge", [-3, 3, -4, 4, 3, 4, 4, 5]),
-        ("Grand Viaduct", [-4, 4, -5, 5, 4, 5, 5, 6]),
-        ("Timber Footbridge", [-2, 2, 2, 4]),
-        ("Venetian Canal Bridge", [-3, 3, -4, 4, 3, 5]),
-        ("Stone Arch Bridge", [-3, 3, -5, 5, 3, 4, 4, 6]),
-        ("Grand Viaduct", [-4, 4, -6, 6, 4, 5, 5, 7]),
+        (1, "Plain Road", [-3, 3]),
+        (1, "Street", [-7, 7, -3, 3, 3, 4, 4, 7]),
+        (4, "Street", [-9, 9, -4, 4, 4, 5, 5, 9]),
+        (1, "City Avenue", [-9, 9, -4, 4, 4, 5, 5, 9]),
+        (4, "City Avenue", [-11, 11, -6, 6, 6, 7, 7, 11]),
+        (1, "Grand Boulevard", [-11, 11, -6, 6, -1, 1, 6, 7, 7, 11]),
+        (1, "Elevated Bridge", [-4, 4, 4, 5]),
+        (1, "Footbridge", [-2, 2, 2, 3]),
+        (1, "Venetian Canal Bridge", [-3, 3, -3, 3, 3, 4]),
+        (1, "Arch Bridge", [-3, 3, -4, 4, 3, 4, 4, 5]),
+        (1, "Grand Viaduct", [-4, 4, -5, 5, 4, 5, 5, 6]),
+        (3, "Footbridge", [-2, 2, 2, 4]),
+        (3, "Venetian Canal Bridge", [-3, 3, -4, 4, 3, 5]),
+        (3, "Arch Bridge", [-3, 3, -5, 5, 3, 4, 4, 6]),
+        (3, "Grand Viaduct", [-4, 4, -6, 6, 4, 5, 5, 7]),
     ];
 
     /// <summary>
     /// Gives a style kept from an earlier version the new size of the built-in one it came from, with its own materials.
     /// Styles whose size was changed are left alone.
     /// </summary>
-    public static bool WidenKeptStyle(RoadProfile kept)
+    /// <param name="sizes">Which sizes the settings had.</param>
+    public static bool WidenKeptStyle(RoadProfile kept, int sizes)
     {
-        foreach (var (name, edges) in NarrowSizes)
+        foreach (var (until, name, edges) in NarrowSizes)
         {
-            if (edges.Length != kept.Boxes.Count * 2) continue;
+            if (sizes >= until || edges.Length != kept.Boxes.Count * 2) continue;
             var specs = kept.IsBridge ? BridgeBuiltInSpecs : BuiltInSpecs;
             var at = Array.FindIndex(specs, s => s.Name == name);
             if (at < 0) continue;
-            var wide = specs[at].Build((_, _) => 0);
+            var wide = specs[at].Build(_ => 0);
             var same = wide.Count == kept.Boxes.Count;
             for (var i = 0; same && i < wide.Count; i++)
             {
@@ -746,16 +748,15 @@ internal sealed partial record RoadPreset(string Name, List<CrossSectionBox> Box
         return false;
     }
 
-    /// <summary>Builds a built-in preset by resolving preferred materials from the loaded catalog (respecting survival unlocks).</summary>
+    /// <summary>The parts of a style that comes with the mod, in blocks that the player may use.</summary>
     public static List<CrossSectionBox> ResolveBuiltIn(
-        BuiltInSpec spec,
+        RoadStyle spec,
+        StyleVariant variant,
         IReadOnlyList<RoadMaterial>? catalog,
         Func<byte, bool> isAllowed,
         byte fallbackMaterial)
     {
-        byte Pick(string[] wanted, bool preferRoad) => StyleBlocks.Pick(wanted, preferRoad, catalog, isAllowed, fallbackMaterial);
-
-        var boxes = spec.Build(Pick);
+        var boxes = spec.Build(use => StyleBlocks.Pick(variant, use, catalog, isAllowed, fallbackMaterial));
 
         // With few materials unlocked, curb and sidewalk can end up the same. Then the sidewalk takes another stone.
         var curb = boxes.Find(b => b.Kind == RoadBoxKind.Curb);

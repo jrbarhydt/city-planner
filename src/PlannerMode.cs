@@ -248,10 +248,11 @@ internal sealed partial class PlannerMode(
         return _learnedMaterials is not { } learned || learned.Contains(materialId);
     }
 
-    /// <summary>Once: the road and bridge last used get the new, wider size of the built-in style they came from.</summary>
+    /// <summary>Once: the road and bridge last used get the new, wider size of the built-in style they came from, and the names
+    /// of built-in styles are the new ones.</summary>
     private static bool WidenKeptStyles(PlannerClientConfig s)
     {
-        const int current = 3;
+        const int current = 4;
         if (s.StyleSizes >= current) return false;
         var before = s.StyleSizes;
         s.StyleSizes = current;
@@ -261,17 +262,15 @@ internal sealed partial class PlannerMode(
             plot.Steps = GateSteps.Stairs;
             plot.SaveToConfig(s);
         }
-        if (before < 1)
+        if (s.CurrentBoxes.Count == 0)
         {
-            if (s.CurrentBoxes.Count == 0)
-            {
-                if (s.RoadWidthMetres == 3) s.RoadWidthMetres = 4;
-            }
-            else if (RoadProfile.FromConfig(s) is var road && RoadPreset.WidenKeptStyle(road))
-                road.SaveToConfig(s);
+            if (before < 1 && s.RoadWidthMetres == 3) s.RoadWidthMetres = 4;
         }
-        if (s.CurrentBridgeBoxes.Count > 0 && RoadProfile.BridgeFromConfig(s) is var bridge && RoadPreset.WidenKeptStyle(bridge))
+        else if (RoadProfile.FromConfig(s) is var road && RoadPreset.WidenKeptStyle(road, before))
+            road.SaveToConfig(s);
+        if (s.CurrentBridgeBoxes.Count > 0 && RoadProfile.BridgeFromConfig(s) is var bridge && RoadPreset.WidenKeptStyle(bridge, before))
             bridge.SaveToConfig(s);
+        UseNewStyleNames(s);
         return true;
     }
 
@@ -320,10 +319,10 @@ internal sealed partial class PlannerMode(
         if (s.CurrentCanalBoxes.Count == 0)
         {
             var defaultSpec = RoadPreset.CanalBuiltInSpecs.First(p => p.Name == "Venetian Quay");
-            var canalBoxes = RoadPreset.ResolveBuiltIn(defaultSpec, all, IsMaterialAllowed, (byte)Math.Clamp(s.SelectedMaterial, 0, 255));
+            var canalBoxes = RoadPreset.ResolveBuiltIn(defaultSpec, defaultSpec.Variants[0], all, IsMaterialAllowed, (byte)Math.Clamp(s.SelectedMaterial, 0, 255));
             var canalProfile = new RoadProfile((byte)Math.Clamp(s.SelectedMaterial, 0, 255), canalBoxes, levelElevation: true, sealEnds: s.SealCanalEnds);
             canalProfile.SaveToConfig(s);
-            s.ActiveCanalPreset = defaultSpec.Name;
+            s.ActiveCanalPreset = defaultSpec.NameWith(defaultSpec.Variants[0]);
             changed = true;
         }
         else
@@ -346,14 +345,14 @@ internal sealed partial class PlannerMode(
             }
         }
 
-        // Seed default Stone Arch Bridge preset on first load, or sanitize Survival unlocks.
+        // Seed default Arch Bridge preset on first load, or sanitize Survival unlocks.
         if (s.CurrentBridgeBoxes.Count == 0)
         {
-            var defaultBrSpec = RoadPreset.BridgeBuiltInSpecs.First(p => p.Name == "Stone Arch Bridge");
-            var brBoxes = RoadPreset.ResolveBuiltIn(defaultBrSpec, all, IsMaterialAllowed, (byte)Math.Clamp(s.SelectedMaterial, 0, 255));
+            var defaultBrSpec = RoadPreset.BridgeBuiltInSpecs.First(p => p.Name == "Arch Bridge");
+            var brBoxes = RoadPreset.ResolveBuiltIn(defaultBrSpec, defaultBrSpec.Variants[0], all, IsMaterialAllowed, (byte)Math.Clamp(s.SelectedMaterial, 0, 255));
             var brProfile = new RoadProfile((byte)Math.Clamp(s.SelectedMaterial, 0, 255), brBoxes, levelElevation: false, sealEnds: false, bridge: defaultBrSpec.Bridge ?? new BridgeSpec());
             brProfile.SaveToConfig(s);
-            s.ActiveBridgePreset = defaultBrSpec.Name;
+            s.ActiveBridgePreset = defaultBrSpec.NameWith(defaultBrSpec.Variants[0]);
             changed = true;
         }
         else
@@ -385,9 +384,9 @@ internal sealed partial class PlannerMode(
         if (string.IsNullOrWhiteSpace(s.CurrentPlotProfile))
         {
             var defaultPlotSpec = PlotPreset.BuiltInSpecs.First(p => p.Name == "Walled Estate");
-            var plotProfile = PlotPreset.ResolveBuiltIn(defaultPlotSpec, all, IsMaterialAllowed, (byte)Math.Clamp(s.SelectedMaterial, 0, 255));
+            var plotProfile = PlotPreset.ResolveBuiltIn(defaultPlotSpec, defaultPlotSpec.Variants[0], all, IsMaterialAllowed, (byte)Math.Clamp(s.SelectedMaterial, 0, 255));
             plotProfile.SaveToConfig(s);
-            s.ActivePlotPreset = defaultPlotSpec.Name;
+            s.ActivePlotPreset = defaultPlotSpec.NameWith(defaultPlotSpec.Variants[0]);
             changed = true;
         }
         else
@@ -497,6 +496,7 @@ internal sealed partial class PlannerMode(
 
     public void OnNetworkSnapshot(NetworkSnapshot snapshot)
     {
+        UseNewStyleNames(config.Value, snapshot.Items);
         _networkItems = snapshot.Items;
         if (_selPlanKind == SelectedPlanKind.BuiltNetwork && !snapshot.Items.Any(i => i.EntryId == _selNetworkEntryId))
             ClearPlanSelection();

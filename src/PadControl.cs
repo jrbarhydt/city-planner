@@ -168,8 +168,7 @@ internal sealed partial class PlannerMode
                 _g.WantFocus(last, $"L.tool.{(int)_tool}");
                 break;
             case PadPanel.Left:
-                var from = StyleBehind(s, _tool, ActiveName(s, _tool))?.Name;
-                _g.WantFocus(last, $"L.styles.{StylesFor(s, _tool).FindIndex(o => o.Name.Equals(from, StringComparison.OrdinalIgnoreCase))}", $"L.tool.{(int)_tool}");
+                _g.WantFocus(last, $"L.styles.{IndexOfStyle(StylesFor(s, _tool), StyleBehind(s, _tool, ActiveName(s, _tool)))}", $"L.tool.{(int)_tool}");
                 break;
             case PadPanel.Materials:
                 // The material that the part has now.
@@ -208,8 +207,7 @@ internal sealed partial class PlannerMode
         {
             _listOpener = _g.At;
             var tool = _stylesOpen == StylesOpen.AutoBridge ? PlannerTool.Bridges : _tool;
-            var active = StyleLabel(s, tool);
-            _g.WantFocus($"L.list.{StylesFor(s, tool).FindIndex(o => o.Name.Equals(active, StringComparison.OrdinalIgnoreCase))}", "L.list.0");
+            _g.WantFocus($"L.list.{IndexOfStyle(StylesFor(s, tool), StyleBehind(s, tool, ActiveName(s, tool)))}", "L.list.0");
         }
         else
         {

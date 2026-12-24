@@ -64,7 +64,7 @@ internal sealed partial class PlannerMode
 
         var styles = StylesFor(s, _tool);
         var active = ActiveName(s, _tool);
-        var from = StyleBehind(s, _tool, active)?.Name ?? "";
+        var from = IndexOfStyle(styles, StyleBehind(s, _tool, active));
         // Favorites, the player's own, and the ones that come with the mod.
         int favorites = styles.Count(o => o.Favorite), own = styles.Count(o => o is { Favorite: false, Saved: true }), builtIn = styles.Count - favorites - own;
         var ownNote = !styles.Exists(o => o.Saved);
@@ -100,12 +100,11 @@ internal sealed partial class PlannerMode
             var hitW = !style.Saved ? rowW : asked ? rowW - 166 : rowW - 44;
             var star = StarHit($"L.styles.{i}.star", LeftX + 9, at + 6);
             var hit = g.Hit($"L.styles.{i}", LeftX, at, hitW, rowH - 1);
-            if (style.About.Length > 0) g.Tooltip(style.About);
             if (hit.Clicked) chosen = style;
             if (star || (_favoritePressed && (hit.Hovered || hit.Focused))) mark = style.Name;
             if (g.InView(at, rowH))
             {
-                var on = style.Name.Equals(from, StringComparison.OrdinalIgnoreCase);
+                var on = i == from;
                 if (hit.Hovered) g.Rect(LeftX, at, rowW, rowH - 1, GameLook.Hover);
                 if (on)
                 {
@@ -166,15 +165,15 @@ internal sealed partial class PlannerMode
         if (writtenFor != _nameFieldFor) _nameTyped = false;
         _nameFieldFor = writtenFor;
         var given = from is null ? (active.Length > 0 && !active.StartsWith("Custom ", StringComparison.Ordinal) ? active : $"My {ToolNoun(_tool)}")
-            : !changed || from.Saved ? from.Name
-            : NewName(s, _tool, from, what!);
+            : !changed || from.Saved ? from.FullName
+            : NewName(s, _tool, from.Name, what!);
         if (!_nameTyped) _nameField = given;
         var name = _nameField.Replace("::", ":").Trim();
-        var isBuiltIn = StylesFor(s, _tool).Exists(o => !o.Saved && o.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
-        var renamed = from is not null && !name.Equals(from.Name, StringComparison.OrdinalIgnoreCase);
+        var isBuiltIn = IsBuiltInName(_tool, name);
+        var renamed = from is not null && !name.Equals(from.FullName, StringComparison.OrdinalIgnoreCase);
         var canSave = name.Length > 0 && !isBuiltIn && (changed || renamed);
 
-        var end = y + 316;
+        var end = y + 358;
         var editing = _edited is not null;
         g.Box(LeftX, y, LeftW, end - y, GameLook.Dark, editing ? GameLook.Gold : GameLook.Edge);
         if (_edited is { } item)
@@ -192,13 +191,15 @@ internal sealed partial class PlannerMode
         var at = y + 45;
         DrawCutaway(inX, at, inW, 132, d.Road, d.Plot);
         g.Outline(inX, at, inW, 132, GameLook.Divider);
-        at += 141;
+        at += 132;
+        DrawVariantRow(s, _tool, inX - 6, at, inW + 12);
+        at += GameLook.RowHeight + 5;
         if (g.TextField("L.name", inX, at, inW, 40, ref _nameField, "Name", 19, lit: canSave, MaxStyleName, end: Icon.Edit)) _nameTyped = true;
         at += 54;
         var note = isBuiltIn && changed ? "A built-in style has that name"
             : changed && from is null ? "Not saved"
             : changed && from!.Saved ? renamed ? "Saves as a new style" : "Changed since you saved it"
-            : changed ? $"Not saved. Based on {from!.Name}"
+            : changed ? $"Not saved. Based on {from!.FullName}"
             : renamed && canSave ? "Saves under the new name"
             : from!.Saved ? "Saved in Your Styles" : "No changes";
         g.Icon(changed || canSave ? Icon.Info : Icon.Check, inX + 10, at, 18, changed || canSave ? GameLook.Gold : GameLook.Sub);
@@ -214,7 +215,7 @@ internal sealed partial class PlannerMode
             if (from is not null) from.Choose(s);
             else UndoStyleChange(s, all: true);
         }
-        g.Tooltip(from is not null ? $"Back to {from.Name} as it was" : "Back to how it was");
+        g.Tooltip(from is not null ? $"Back to {from.FullName} as it was" : "Back to how it was");
         return end;
     }
 
@@ -1060,15 +1061,19 @@ internal sealed partial class PlannerMode
 
     // ---- using a style ----
 
-    private void ApplyBuiltInPreset(PlannerClientConfig s, RoadPreset.BuiltInSpec spec, bool creative, DetailsKind kind = DetailsKind.Road)
+    private void UseBuiltIn(PlannerClientConfig s, PlannerTool tool, BuiltInStyle style, StyleVariant variant)
     {
-        var isCanal = kind == DetailsKind.Canal;
-        var selected = (byte)Math.Clamp(s.SelectedMaterial, 0, 255);
-        var boxes = RoadPreset.ResolveBuiltIn(spec, _materials, mat => creative || IsMaterialAllowed(mat), selected);
-        var fallback = boxes.FirstOrDefault(b => !b.IsFluidOrAir && b.MaterialId != 0)?.MaterialId ?? selected;
+        var made = BuiltInChoice(s, tool, style, variant);
         CancelCutawayDrag();
-        ApplyProfileChange(s, new RoadProfile(fallback, boxes, levelElevation: isCanal, sealEnds: !isCanal || s.SealCanalEnds,
-            bridge: kind == DetailsKind.Bridge ? spec.Bridge ?? new BridgeSpec() : null), immediatePreview: true, presetName: spec.Name, kind: kind);
+        RememberVariant(s, tool, style, variant);
+        if (made.Plot is { } plot)
+        {
+            ApplyPlotProfileChange(s, plot.Clone(), immediatePreview: true, presetName: made.FullName);
+            return;
+        }
+        var road = made.Road!.Clone();
+        ApplyProfileChange(s, new RoadProfile(road.FallbackMaterial, road.Boxes, road.LevelElevation, sealEnds: !road.LevelElevation || s.SealCanalEnds, road.Bridge),
+            immediatePreview: true, presetName: made.FullName, kind: KindOf(tool));
     }
 
     private void ApplyCustomPreset(PlannerClientConfig s, RoadPreset cp, DetailsKind kind = DetailsKind.Road)
@@ -1079,13 +1084,6 @@ internal sealed partial class PlannerMode
         ApplyProfileChange(s, new RoadProfile(fallback, cp.Boxes.Select(b => b with { }).ToList(), levelElevation: isCanal, sealEnds: !isCanal || s.SealCanalEnds,
             bridge: kind == DetailsKind.Bridge ? cp.Bridge ?? BridgeSpec.FromConfig(s) : null), immediatePreview: true, presetName: cp.Name, kind: kind);
         EnsureSelectedMaterialAllowed();
-    }
-
-    private void ApplyBuiltInPlotPreset(PlannerClientConfig s, PlotPreset.BuiltInSpec spec, bool creative)
-    {
-        CancelCutawayDrag();
-        ApplyPlotProfileChange(s, PlotPreset.ResolveBuiltIn(spec, _materials, mat => creative || IsMaterialAllowed(mat), (byte)Math.Clamp(s.SelectedMaterial, 0, 255)),
-            immediatePreview: true, presetName: spec.Name);
     }
 
     private void ApplyCustomPlotPreset(PlannerClientConfig s, PlotPreset cp)

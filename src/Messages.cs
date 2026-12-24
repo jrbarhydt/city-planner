@@ -577,6 +577,8 @@ internal static class PlotWire
 
 internal static class BlueprintWire
 {
+    private const int MaxStyleName = 96;
+
     public static void WritePlannedChains(NetWriter w, List<PlannedChain> list)
     {
         var count = Math.Min(list.Count, RoadWire.MaxChains);
@@ -609,7 +611,7 @@ internal static class BlueprintWire
         {
             var prof = RoadWire.ReadProfile(ref r);
             var hug = r.Bool();
-            var style = r.String(64);
+            var style = r.String(MaxStyleName);
             var replacingId = r.Int64();
             var ptCount = Math.Min((int)r.UInt16(), RoadWire.MaxPointsPerChain);
             var pts = new List<RoadPoint>(ptCount);
@@ -647,7 +649,7 @@ internal static class BlueprintWire
         for (var i = 0; i < count; i++)
         {
             var prof = PlotWire.ReadProfile(ref r);
-            var style = r.String(64);
+            var style = r.String(MaxStyleName);
             var replacingId = r.Int64();
             var isRect = r.Bool();
             var gates = PlotShape.ParseGates(r.String(200));

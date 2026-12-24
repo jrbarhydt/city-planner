@@ -6,24 +6,33 @@ namespace CityPlanner;
 /// <summary>Chooses the blocks for the styles that come with the mod, by their English names.</summary>
 internal static class StyleBlocks
 {
-    // What to take when the block a style is made for isn't learned yet.
-    public static readonly string[] Roads = ["Smooth Stone Road Block", "Rocky Stone Road Block", "Dirt Road Block"];
-    public static readonly string[] Stones = ["Refined Stone Block", "Weathered Stone Block", "Rough Stone Block"];
-    public static readonly string[] Woods = ["Refined Wood Block", "Rough Wood Block", "Wood Block"];
-    public static readonly string[] Roofs = ["Roof Tiles Block", "Stone Shingle Roof Block", "Tarred Shingle Roof Block", "Plant Fiber Roof Block", "Roof Block"];
-    public static readonly string[] Flowers = ["Flower Soil", "Farm Soil", "Fertile Springlands Dirt", "Springlands Dirt"];
-    public static readonly string[] Grass = ["Fertile Springlands Dirt", "Fertile Revelwood Dirt", "Springlands Dirt", "Dirt"];
-    public static readonly string[] Hedge = ["Foliage", "Moss", "Rough Wood Block", .. Stones];
-    public static readonly string[] Carpet = ["Red Carpet Block", "Red Marble Block", "Fired Bricks Block", .. Stones];
+    private static readonly string[] Stones = ["Refined Stone Block", "Weathered Stone Block", "Rough Stone Block"];
+
+    /// <summary>What to take when the block that a variant is made for isn't learned yet.</summary>
+    public static string[] Instead(Use use) => use switch
+    {
+        Use.Road => ["Smooth Stone Road Block", "Rocky Stone Road Block", "Dirt Road Block"],
+        Use.Wood or Use.Beam or Use.Rail => ["Refined Wood Block", "Rough Wood Block", "Wood Block"],
+        Use.Roof => ["Roof Tiles Block", "Stone Shingle Roof Block", "Tarred Shingle Roof Block", "Plant Fiber Roof Block", "Roof Block"],
+        Use.Soil => ["Springlands Dirt", "Farm Soil", "Dirt"],
+        Use.Field => ["Farm Soil", "Springlands Dirt", "Dirt"],
+        Use.Flowers => ["Flower Soil", "Farm Soil", "Fertile Springlands Dirt", "Springlands Dirt"],
+        Use.Grass => ["Fertile Springlands Dirt", "Fertile Revelwood Dirt", "Springlands Dirt", "Dirt"],
+        Use.Hedge => ["Foliage", "Moss", "Rough Wood Block", .. Stones],
+        Use.Strip => ["Red Carpet Block", "Red Marble Block", "Fired Bricks Block", .. Stones],
+        _ => Stones,
+    };
 
     private static readonly ConcurrentDictionary<uint, string> Names = new();
 
-    /// <summary>The first of the wanted blocks that is allowed, or any road or building block that is.</summary>
-    public static byte Pick(string[] wanted, bool preferRoad, IReadOnlyList<RoadMaterial>? catalog, Func<byte, bool> isAllowed, byte fallback)
+    /// <summary>The block for a part: the variant's own, another one for the same use, or any road or building block that is
+    /// allowed.</summary>
+    public static byte Pick(StyleVariant variant, Use use, IReadOnlyList<RoadMaterial>? catalog, Func<byte, bool> isAllowed, byte fallback)
     {
         if (catalog is null || catalog.Count == 0) return fallback;
 
-        foreach (var name in wanted)
+        var preferRoad = use == Use.Road;
+        foreach (var name in variant.BlocksFor(use))
             if (Find(name, catalog, isAllowed) is { } found) return found;
 
         // So that styles in Survival only have blocks the player can make.

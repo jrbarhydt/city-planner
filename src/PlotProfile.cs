@@ -357,17 +357,14 @@ public sealed class PlotProfile
 /// <summary>Named building plot preset (built-in curated material presets or player-saved custom plot presets).</summary>
 internal sealed partial record PlotPreset(string Name, PlotProfile Profile, bool BuiltIn)
 {
-    public readonly record struct BuiltInSpec(string Name, string Description, Func<Func<string[], bool, byte>, PlotProfile> Build);
-
+    /// <summary>A plot that comes with the mod, in blocks that the player may use.</summary>
     public static PlotProfile ResolveBuiltIn(
-        BuiltInSpec spec,
+        PlotStyle spec,
+        StyleVariant variant,
         IReadOnlyList<RoadMaterial>? catalog,
         Func<byte, bool> isAllowed,
-        byte fallbackMaterial)
-    {
-        byte Pick(string[] wanted, bool preferRoad) => StyleBlocks.Pick(wanted, preferRoad, catalog, isAllowed, fallbackMaterial);
-        return spec.Build(Pick);
-    }
+        byte fallbackMaterial) =>
+        spec.Build(use => StyleBlocks.Pick(variant, use, catalog, isAllowed, fallbackMaterial));
 
     public string Format()
     {

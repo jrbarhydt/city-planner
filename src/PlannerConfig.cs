@@ -63,7 +63,7 @@ public sealed class PlannerClientConfig
     public int SelectedMaterial { get; set; }
 
     [Comment("Name of the last selected road preset (empty if customized).")]
-    public string ActivePreset { get; set; } = "Plain Road";
+    public string ActivePreset { get; set; } = "Plain Road, Dirt";
 
     [Comment("Active freeform road cross-section boxes edited in the Road Details cutaway.")]
     public List<string> CurrentBoxes { get; set; } = [];
@@ -72,7 +72,7 @@ public sealed class PlannerClientConfig
     public List<string> CustomPresets { get; set; } = [];
 
     [Comment("Name of the last selected canal preset (empty if customized).")]
-    public string ActiveCanalPreset { get; set; } = "Venetian Quay";
+    public string ActiveCanalPreset { get; set; } = "Venetian Quay, Stone";
 
     [Comment("Active freeform canal & quay cross-section boxes edited in Canal Details.")]
     public List<string> CurrentCanalBoxes { get; set; } = [];
@@ -84,7 +84,7 @@ public sealed class PlannerClientConfig
     public bool SealCanalEnds { get; set; } = true;
 
     [Comment("Name of the last selected bridge preset (empty if customized).")]
-    public string ActiveBridgePreset { get; set; } = "Stone Arch Bridge";
+    public string ActiveBridgePreset { get; set; } = "Arch Bridge, Stone";
 
     [Comment("Active bridge cross-section boxes edited in Bridge Details.")]
     public List<string> CurrentBridgeBoxes { get; set; } = [];
@@ -126,7 +126,7 @@ public sealed class PlannerClientConfig
     public bool PolygonPlots { get; set; }
 
     [Comment("Name of the last selected building plot preset (empty if customized).")]
-    public string ActivePlotPreset { get; set; } = "Walled Estate";
+    public string ActivePlotPreset { get; set; } = "Walled Estate, Stone";
 
     [Comment("Active building plot pad & perimeter configuration edited in Plot Details.")]
     public string CurrentPlotProfile { get; set; } = "";
@@ -143,8 +143,11 @@ public sealed class PlannerClientConfig
     [Comment("Materials used last on the Details page (voxel material ids), the newest first.")]
     public List<int> RecentMaterials { get; set; } = [];
 
-    [Comment("Favorite styles, for example \"Roads: Cobble Street\".")]
+    [Comment("Favorite styles, for example \"Roads: City Avenue\".")]
     public List<string> FavoriteStyles { get; set; } = [];
+
+    [Comment("The variant last used of each built-in style, for example \"Roads: Street, Lantern\".")]
+    public List<string> StyleVariants { get; set; } = [];
 }
 
 /// <summary>World settings, saved in city-planner-server.json.</summary>

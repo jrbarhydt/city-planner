@@ -266,7 +266,7 @@ internal sealed partial class PlannerMode
         var text = ResetText(d);
         if (_g.Measure(text, 16.5f, bold: true) > w - 60) text = "Reset This Part";
         if (_g.Button("D.reset", x, y, w, 40, text, icon: Icon.Refresh, enabled: next is not null, size: 16.5f) && next is not null) ResetParts(s, next);
-        var style = StyleBehind(s, d.Tool, ActiveName(s, d.Tool)) is { } from ? $"as in {from.Name}" : "as it was";
+        var style = StyleBehind(s, d.Tool, ActiveName(s, d.Tool)) is { } from ? $"as in {from.FullName}" : "as it was";
         _g.Tooltip(next is null ? $"Already {style}" : $"Makes it {style}. The other parts keep their changes.");
     }
 }

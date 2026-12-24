@@ -91,7 +91,7 @@ internal sealed partial class GameLook : IDisposable
         _sheetTried = false;
     }
 
-    private float Px(float v) => MathF.Round(v * K);
+    public float Px(float v) => MathF.Round(v * K);
 
     // ---- shapes ----
 
@@ -427,17 +427,18 @@ internal sealed partial class GameLook : IDisposable
     }
 
     /// <summary>Minus, a value, plus. Returns -1, 0 or 1.</summary>
-    public int Stepper(string id, float x, float y, float w, float h, string value, bool canLess, bool canMore)
+    /// <param name="arrows">For a choice out of a list: left and right.</param>
+    public int Stepper(string id, float x, float y, float w, float h, string value, bool canLess, bool canMore, bool arrows = false)
     {
         var result = TakeNudge(id);
         if (TakePress(id)) result = 1;
         if (result < 0 ? !canLess : !canMore) result = 0;
-        if (IconButton($"{id}.less", x, y, 36, h, CityPlanner.Icon.Minus, enabled: canLess)) result = -1;
+        if (IconButton($"{id}.less", x, y, 36, h, arrows ? CityPlanner.Icon.Left : CityPlanner.Icon.Minus, enabled: canLess, size: arrows ? 16 : 20)) result = -1;
         Rect(x + 36, y, w - 72, h, Field);
         Line(x + 36, y, w - 72, FieldEdge);
         Line(x + 36, y + h - 1, w - 72, FieldEdge);
         Text(value, x + w / 2, y + h / 2 - 1, 18, Ink, align: 0.5f, maxW: w - 76);
-        if (IconButton($"{id}.more", x + w - 36, y, 36, h, CityPlanner.Icon.Plus, enabled: canMore)) result = 1;
+        if (IconButton($"{id}.more", x + w - 36, y, 36, h, arrows ? CityPlanner.Icon.Right : CityPlanner.Icon.Plus, enabled: canMore, size: arrows ? 16 : 20)) result = 1;
         return result;
     }
 
