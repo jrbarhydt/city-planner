@@ -6,9 +6,11 @@ namespace CityPlanner;
 /// Draws the planner's own look: frames, buttons, switches, rows and icons from art/ui-sheet.png. Everything here is
 /// measured in units, 1080 to a 16:9 screen's height; <see cref="Begin"/> sets how many pixels a unit is.
 /// </summary>
-internal sealed class GameLook : IDisposable
+internal sealed partial class GameLook : IDisposable
 {
-    public readonly record struct HitState(bool Clicked, bool Hovered, bool Focused, bool Held);
+    /// <param name="Double">The second click of a double click.</param>
+    /// <param name="Right">The right button went down on it.</param>
+    public readonly record struct HitState(bool Clicked, bool Hovered, bool Focused, bool Held, bool Double = false, bool Right = false);
 
     public enum Look : byte { Main, Plain, Danger }
 
@@ -27,12 +29,9 @@ internal sealed class GameLook : IDisposable
     private UiImage? _sheet;
     private bool _sheetTried;
     private UiDraw _ui = null!;
-    private string? _focused;
-    private string? _focusedBefore;
-    private bool _lastDrawn;
-    private string[] _wanted = [];   // controls the focus shall go to: the first one that is there
-    private int _wantedFrames;
-    private int _settling;
+    private string _lastId = "";     // the control drawn last; empty when it took no input
+    private string _clicked = "";    // for a double click
+    private long _clickedAt;
 
     public UiDraw Ui => _ui;
 
@@ -48,13 +47,16 @@ internal sealed class GameLook : IDisposable
     /// <summary>Controls draw but take no pointer: something lies over them.</summary>
     public bool Inert { get; set; }
 
-    private bool _ignoreClicks;
+    private bool _mouseClicks;
+    private bool _rightPressed;
     private float _clipTop = float.MinValue;
     private float _clipBottom = float.MaxValue;
 
     private static Color Rgb(int v) => new((byte)(v >> 16), (byte)(v >> 8), (byte)v);
 
-    public void Begin(UiDraw ui, float k, bool pad, bool showFocus, bool ignoreClicks, Logger log)
+    /// <param name="mouseClicks">The left button is down or was let go in this frame. Kiln's own button focus also clicks,
+    /// and that one isn't used here.</param>
+    public void Begin(UiDraw ui, float k, bool pad, bool showFocus, bool mouseClicks, bool rightPressed, Logger log)
     {
         _ui = ui;
         if (MathF.Abs(k - K) > 0.0001f)
@@ -65,16 +67,9 @@ internal sealed class GameLook : IDisposable
         Pad = pad;
         ShowFocus = showFocus;
         Inert = false;
-        _ignoreClicks = ignoreClicks;
-        _focusedBefore = _focused;
-        _focused = null;
-        if (_settling > 0) _settling--;
-        // It wasn't in the whole last frame, so it isn't on the page: the next one then.
-        if (_wanted.Length > 0 && ++_wantedFrames > 2)
-        {
-            _wanted = _wanted[1..];
-            _wantedFrames = 1;
-        }
+        _mouseClicks = mouseClicks;
+        _rightPressed = rightPressed;
+        BeginFocus();
         if (_sheetTried) return;
         _sheetTried = true;
         using var stream = typeof(GameLook).Assembly.GetManifestResourceStream("ui-sheet.png");
@@ -261,49 +256,49 @@ internal sealed class GameLook : IDisposable
     }
 
     /// <summary>A part of the screen that takes the pointer and the focus.</summary>
-    public HitState Hit(string id, float x, float y, float w, float h, bool enabled = true)
+    /// <param name="adjusts">Left and right change its value.</param>
+    public HitState Hit(string id, float x, float y, float w, float h, bool enabled = true, bool adjusts = false)
     {
-        _lastDrawn = !Inert;
+        _lastId = Inert ? "" : id;
         if (Inert) return default;
         Place(Px(x), Px(y));
-        if (_wanted.Length > 0 && _wanted[0] == id)
-        {
-            _ui.FocusKeyboardHere();
-            _wanted = [];
-            _settling = 1;
-        }
-        var clicked = _ui.Selectable("##" + id, false, Math.Max(1f, Px(w)), Math.Max(1f, Px(h)));
+        var clicked = _ui.Selectable("##" + id, false, Math.Max(1f, Px(w)), Math.Max(1f, Px(h))) && _mouseClicks && enabled;
         var r = _ui.LastItem;
-        if (r.Focused) _focused = id;
-        return new HitState(clicked && enabled && !_ignoreClicks, r.Hovered && enabled, ShowFocus && r.Focused, r.Active && enabled);
+        // What is in an option's row belongs to that row.
+        if (_row.Length == 0 || !IsPartOf(id, _row)) AddSpot(id, x, y, w, h, enabled, adjusts);
+        var twice = false;
+        if (clicked)
+        {
+            var now = Environment.TickCount64;
+            twice = _clicked == id && now - _clickedAt < 400;
+            _clicked = twice ? "" : id;
+            _clickedAt = now;
+        }
+        var hovered = r.Hovered && enabled && !Pad;
+        return new HitState(clicked || (TakePress(id) && enabled), hovered, ShowFocus && At == id, r.Active && enabled, twice, hovered && _rightPressed);
     }
+
+    private static bool IsPartOf(string id, string row) =>
+        id.StartsWith(row, StringComparison.Ordinal) && (id.Length == row.Length || id[row.Length] == '.');
+
+    /// <summary>What the control drawn last is for.</summary>
+    /// <param name="key">Its key on the keyboard, left out with a controller.</param>
+    public void Tooltip(string text, string key) => Tooltip(Pad ? text : $"{text} ({key})");
 
     public void Tooltip(string text)
     {
-        if (!_lastDrawn) return;
+        if (_lastId.Length == 0) return;
+        if (Pad)
+        {
+            if (At.Length > 0 && IsPartOf(_lastId, At)) _tip = text;
+            return;
+        }
         using (_ui.FontSize(Px(19)))
             _ui.Tooltip(text);
     }
 
-    /// <summary>Moves the button focus to a control, or to the next one named here when that one isn't on the page.</summary>
-    public void WantFocus(params string[] ids)
-    {
-        _wanted = ids.Where(id => id.Length > 0).ToArray();
-        _wantedFrames = 0;
-    }
-
-    /// <summary>The focus is on its way to a control.</summary>
-    public bool FocusMoves => _wanted.Length > 0 || _settling > 0;
-
-    /// <summary>The control that had the focus last. Before <see cref="Begin"/>: in the last frame.</summary>
-    public string Focused => _focused ?? "";
-
-    /// <summary>While drawing: the control with the focus, if it shows.</summary>
-    public string FocusAt => ShowFocus ? _focusedBefore ?? "" : "";
-
-    /// <summary>The focus was on this control, or on one whose name starts with this, in the last frame.</summary>
-    public bool HasFocus(string id) =>
-        ShowFocus && _focusedBefore is { } f && f.StartsWith(id, StringComparison.Ordinal) && (f.Length == id.Length || f[id.Length] == '.');
+    /// <summary>The focus is on this control.</summary>
+    public bool HasFocus(string id) => ShowFocus && At == id;
 
     public void FocusRing(float x, float y, float w, float h) => Outline(x - 3, y - 3, w + 6, h + 6, Gold, 2);
 
@@ -397,6 +392,17 @@ internal sealed class GameLook : IDisposable
         Rect(x, y, w, h, Field);
         var at = x;
         var clicked = -1;
+        // On an option's row: left and right stop at the end, a press goes round.
+        var by = TakeNudge(id);
+        var round = by == 0 && TakePress(id);
+        if (by != 0 || round)
+        {
+            var next = chosen;
+            do next += round ? 1 : by;
+            while (next == disabled);
+            if (round && next >= labels.Length) next = disabled == 0 ? 1 : 0;
+            if (next >= 0 && next < labels.Length && next != chosen) clicked = next;
+        }
         for (var i = 0; i < labels.Length; i++)
         {
             var pw = PartWidth(labels[i], icons is not null);
@@ -423,7 +429,9 @@ internal sealed class GameLook : IDisposable
     /// <summary>Minus, a value, plus. Returns -1, 0 or 1.</summary>
     public int Stepper(string id, float x, float y, float w, float h, string value, bool canLess, bool canMore)
     {
-        var result = 0;
+        var result = TakeNudge(id);
+        if (TakePress(id)) result = 1;
+        if (result < 0 ? !canLess : !canMore) result = 0;
         if (IconButton($"{id}.less", x, y, 36, h, CityPlanner.Icon.Minus, enabled: canLess)) result = -1;
         Rect(x + 36, y, w - 72, h, Field);
         Line(x + 36, y, w - 72, FieldEdge);
@@ -459,6 +467,8 @@ internal sealed class GameLook : IDisposable
     /// <summary>The start of an option's row: its icon and name. The control goes at its right end, 8 in.</summary>
     public void Row(string id, float x, float y, float w, ArtPiece icon, string label, bool dim = false)
     {
+        if (_row != id && !Inert) AddSpot(id, x, y, w, RowHeight, enabled: true, adjusts: true);
+        _row = id;
         var focus = HasFocus(id);
         if (focus)
         {
@@ -478,16 +488,24 @@ internal sealed class GameLook : IDisposable
     /// <summary>An on/off row; the whole row takes the click. True when it was switched.</summary>
     public bool SwitchRow(string id, float x, float y, float w, ArtPiece icon, string label, bool on, string note = "", bool dimOff = false)
     {
-        var hit = Hit(id, x, y, w, RowHeight);
+        var by = TakeNudge(id);
+        var hit = Hit(id, x, y, w, RowHeight, adjusts: true);
         if (hit.Hovered && !HasFocus(id)) Rect(x, y, w, RowHeight - 1, Hover);
+        _row = id;
         Row(id, x, y, w, icon, label, dimOff && !on);
         var cy = y + RowHeight / 2 - 1;
         Switch(x + w - 8, cy, on);
         Text(note, x + w - 73, cy, 16, HasFocus(id) ? FocusSub : Sub, align: 1);
-        return hit.Clicked;
+        return hit.Clicked || (by != 0 && by > 0 != on);
     }
 
     private float _fieldHeight = 30; // of a text field, as the game last drew one
+
+    /// <summary>The field that was pressed with a controller: it is typed in with letters on the screen.</summary>
+    public (string Id, string Text, string Hint, int Max)? WantsLetters { get; set; }
+
+    /// <summary>What was typed that way, for the field to take.</summary>
+    public (string Id, string Text)? Letters { get; set; }
 
     /// <summary>A field to type in. True when the text changed.</summary>
     public bool TextField(string id, float x, float y, float w, float h, ref string value, string hint, float size, bool lit, int max,
@@ -499,10 +517,25 @@ internal sealed class GameLook : IDisposable
         var to = x + w - (end is null ? 4 : 36);
         if (start is { } s) Icon(s, x + 21, y + h / 2, 20, Muted);
         if (end is { } e) Icon(e, x + w - 20, y + h / 2, 18, Muted);
-        if (Inert)
+        var typed = false;
+        if (Letters is { } letters && letters.Id == id)
+        {
+            typed = value != letters.Text;
+            value = letters.Text;
+            Letters = null;
+        }
+        var pressed = false;
+        if (!Inert)
+        {
+            AddSpot(id, x, y, w, h, enabled: true, adjusts: false);
+            pressed = TakePress(id);
+        }
+        if (Inert || Pad)
         {
             Text(value.Length > 0 ? value : hint, from + 6, y + h / 2 - 1, size, value.Length > 0 ? Ink : Muted, maxW: to - from - 8);
-            return false;
+            if (pressed) WantsLetters = (id, value, hint, max);
+            if (HasFocus(id)) FocusRing(x, y, w, h);
+            return typed;
         }
         bool changed;
         using (_ui.FontSize(size * 1.2f * K))
@@ -511,13 +544,14 @@ internal sealed class GameLook : IDisposable
         {
             Place(Px(from), Px(y + (h - _fieldHeight) / 2));
             _ui.NextItemWidth(Px(to - from));
+            if (pressed) _ui.FocusKeyboardHere();
             changed = _ui.InputText("##" + id, ref value, max);
         }
         var r = _ui.LastItem;
         if (r.MaxY - r.MinY > 4) _fieldHeight = (r.MaxY - r.MinY) / K;
-        if (r.Active) Outline(x, y, w, h, Gold, 2);
-        else if (value.Length == 0) Text(hint, from + 6, y + h / 2 - 1, size, Muted);
-        return changed;
+        if (r.Active || HasFocus(id)) Outline(x, y, w, h, Gold, 2);
+        if (!r.Active && value.Length == 0) Text(hint, from + 6, y + h / 2 - 1, size, Muted);
+        return changed || typed;
     }
 
     // ---- lists ----
@@ -529,6 +563,8 @@ internal sealed class GameLook : IDisposable
         _ui.BeginChild(id, Px(w), Px(h), UiChildFlags.NavFlattened);
         _clipTop = y;
         _clipBottom = y + h;
+        _areas.Add(new ScrollArea(id, y, h));
+        _area = _areas.Count - 1;
         return y - _ui.Cursor.ScrollY / K;
     }
 
@@ -541,6 +577,8 @@ internal sealed class GameLook : IDisposable
         // Something at the end tells the list how far it can scroll.
         Place(_ui.Cursor.WindowX, Px(bottom));
         _ui.Spacing();
+        ScrollToFocus();
+        _area = -1;
         _ui.EndChild();
         _clipTop = float.MinValue;
         _clipBottom = float.MaxValue;

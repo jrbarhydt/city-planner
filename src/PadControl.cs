@@ -7,21 +7,24 @@ namespace CityPlanner;
 /// the middle the sticks and the D-pad work the map or the cross-section.</summary>
 internal sealed partial class PlannerMode
 {
-    /// <summary>Middle is the map or the cross-section itself. Bar is the buttons around it, which only the D-pad reaches.</summary>
-    private enum PadPanel : byte { Left, Middle, Materials, Right, Bar }
+    /// <summary>Middle is the map or the cross-section itself. Bar is the buttons around it, and those at the very top. What
+    /// comes after it lies over the page and keeps the controller to itself.</summary>
+    private enum PadPanel : byte { Left, Middle, Materials, Right, Bar, ViewList, PartMenu, Letters }
 
-    private static readonly PadPanel[] MapPanels = [PadPanel.Left, PadPanel.Middle, PadPanel.Right];
-    private static readonly PadPanel[] DetailsPanels = [PadPanel.Left, PadPanel.Middle, PadPanel.Materials, PadPanel.Right];
+    private static readonly PadPanel[] MapPanels = [PadPanel.Left, PadPanel.Bar, PadPanel.Middle, PadPanel.Right];
+    private static readonly PadPanel[] DetailsPanels = [PadPanel.Left, PadPanel.Middle, PadPanel.Bar, PadPanel.Materials, PadPanel.Right];
 
     private PadPanel _padPanel = PadPanel.Middle;
-    private readonly string[] _padSpots = ["", "", "", "", ""]; // the control last used in each panel
+    private readonly string[] _padSpots = ["", "", "", "", "", "", "", ""]; // the control last used in each panel
 
     private PadState _pad;                // in this frame; empty while the wheel has it
     private PadButtons _padPressed;       // went down in this frame
     private PadButtons _padBefore;
     private PadButtons _padStale;         // held since before the menu opened: they count once they were let go
     private (int X, int Y) _dpad;         // steps of the D-pad in this frame, up is +1
+    private (int X, int Y) _step;         // the same, also from the left stick: for the panels
     private long _dpadNext;
+    private (int X, int Y) _stepBefore;
     private Vector2? _padAt;              // where its cursor is on the map, in pixels
     private float _padReach;              // half a step of the grid there, in pixels
     private bool _padDragging;            // A holds something on the map
@@ -59,56 +62,92 @@ internal sealed partial class PlannerMode
         _padBefore = held;
 
         // One step for a press, and more while it is held.
-        const PadButtons cross = PadButtons.Up | PadButtons.Down | PadButtons.Left | PadButtons.Right;
-        _dpad = default;
-        var now = Environment.TickCount64;
-        if ((held & cross) == 0) return;
-        var pressed = (_padPressed & cross) != 0;
-        if (!pressed && now < _dpadNext) return;
-        _dpadNext = now + (pressed ? 380 : 85);
         int One(PadButtons b) => (held & b) != 0 ? 1 : 0;
-        _dpad = (One(PadButtons.Right) - One(PadButtons.Left), One(PadButtons.Up) - One(PadButtons.Down));
+        (int X, int Y) cross = (One(PadButtons.Right) - One(PadButtons.Left), One(PadButtons.Up) - One(PadButtons.Down));
+        var way = cross;
+        if (way == default)
+        {
+            // It takes less to stay tilted than to get there, so the stick doesn't stutter at the edge.
+            var stick = _pad.LeftStick;
+            var least = _stepBefore == default ? 0.55f : 0.4f;
+            if (Math.Max(Math.Abs(stick.X), Math.Abs(stick.Y)) > least)
+                way = Math.Abs(stick.X) > Math.Abs(stick.Y) ? (Math.Sign(stick.X), 0) : (0, Math.Sign(stick.Y));
+        }
+        else if (way.X != 0 && way.Y != 0)
+        {
+            way = (0, way.Y); // one direction at a time in the panels
+        }
+        var fresh = way != default && way != _stepBefore;
+        _stepBefore = way;
+        (_dpad, _step) = (default, default);
+        var now = Environment.TickCount64;
+        if (way == default || (!fresh && now < _dpadNext)) return;
+        _dpadNext = now + (fresh ? 380 : 95);
+        (_dpad, _step) = (cross, way);
     }
 
     // ---- panels ----
 
-    private static PadPanel PanelOf(string id)
-    {
-        if (id.StartsWith("L.", StringComparison.Ordinal)) return PadPanel.Left;
-        if (id.StartsWith("R.", StringComparison.Ordinal)) return PadPanel.Right;
-        if (!id.StartsWith("D.", StringComparison.Ordinal)) return PadPanel.Bar;
-        var end = id.IndexOf('.', 2);
-        return (end < 0 ? id[2..] : id[2..end]) switch
-        {
-            "tab" or "material" or "quick" or "recent" or "favorite" or "follow" or "search" => PadPanel.Materials,
-            "fit" or "zoom" or "add" => PadPanel.Bar,
-            _ => PadPanel.Right,
-        };
-    }
-
     /// <summary>Whether a panel gets the gold frame: the controller or the pointer is in it.</summary>
     private bool IsLit(PadPanel panel, float x, float y, float w, float h)
     {
-        if (_g.Pad) return _padPanel == panel || (panel == PadPanel.Middle && _padPanel == PadPanel.Bar);
-        return PointerIn(x, y, w, h) || (_g.FocusAt is { Length: > 0 } at && PanelOf(at) == panel);
+        if (_g.Pad) return _padPanel == panel;
+        return PointerIn(x, y, w, h) || _g.FocusGroup == (int)panel;
     }
 
-    /// <summary>The D-pad can leave a panel on its own.</summary>
-    private void FollowFocus()
+    /// <summary>Something is open that keeps the focus to itself.</summary>
+    private bool IsListOver => _typing is not null || _partMenu is not null || _viewMenuOpen;
+
+    /// <summary>Whether the button focus may go to a control now: a controller stays in its panel until LB or RB.</summary>
+    private bool FocusMayBeOn(GameLook.Spot control)
     {
-        if (_padPanel == PadPanel.Middle || _g.FocusMoves || _g.Focused is not { Length: > 0 } at) return;
-        _padPanel = PanelOf(at);
-        _padSpots[(int)_padPanel] = at;
+        var over = _typing is not null ? PadPanel.Letters : _partMenu is not null ? PadPanel.PartMenu : _viewMenuOpen ? PadPanel.ViewList : (PadPanel?)null;
+        if (over is null && !_menuPad) return control.Group <= (int)PadPanel.Bar;
+        return control.Group == (int)(over ?? _padPanel);
+    }
+
+    private bool FocusShows(bool gamepad) => gamepad ? _padPanel != PadPanel.Middle || IsListOver : _arrowFocus;
+
+    /// <summary>In a panel or a list: the D-pad or the left stick goes from control to control, A presses, the right stick
+    /// scrolls.</summary>
+    private void MoveWithPad(bool gamepad)
+    {
+        if (!gamepad || !FocusShows(true)) return;
+        _g.SettleFocus(FocusMayBeOn);
+        if (_step != default) _g.MoveFocus(_step.X, -_step.Y, FocusMayBeOn);
+        if (!IsListOver && _stylesOpen == StylesOpen.None && _g.At.Length > 0) _padSpots[(int)_padPanel] = _g.At;
+        if ((_padPressed & PadButtons.A) != 0) _g.Press();
+        if (Math.Abs(_pad.RightStick.Y) > 0.12f)
+            _g.ScrollFocused(-_pad.RightStick.Y * 1300 * (float)Math.Clamp(_g.Ui.DeltaSeconds, 0.001, 0.1), FocusMayBeOn);
+    }
+
+    /// <summary>The same with the arrow keys, over the whole page. In 3D they turn the camera.</summary>
+    private void MoveWithArrows(UiDraw ui, PlannerClientConfig s, bool space)
+    {
+        if (_menuPad) return;
+        var enter = ui.KeyPressed(UiKey.Enter, claim: true);
+        if (_tab == PlannerTab.Map && Is3DViewActive(s) && !IsListOver) return;
+        int dx = 0, dy = 0;
+        if (ui.KeyPressed(UiKey.Left, repeat: true, claim: true)) dx = -1;
+        if (ui.KeyPressed(UiKey.Right, repeat: true, claim: true)) dx = 1;
+        if (ui.KeyPressed(UiKey.Up, repeat: true, claim: true)) dy = -1;
+        if (ui.KeyPressed(UiKey.Down, repeat: true, claim: true)) dy = 1;
+        if (!_arrowFocus) return;
+        var shown = _g.At.Length > 0;
+        if (!shown && !IsListOver) _g.WantFocus($"L.tool.{(int)_tool}");
+        _g.SettleFocus(FocusMayBeOn);
+        if (shown && (dx != 0 || dy != 0)) _g.MoveFocus(dx, dx != 0 ? 0 : dy, FocusMayBeOn);
+        if (enter || space) _g.Press();
     }
 
     private void StepPanel(PlannerClientConfig s, int step)
     {
-        var onMap = _tab == PlannerTab.Map;
-        if (onMap) _panelsHidden = false;
-        var order = onMap ? MapPanels : DetailsPanels;
-        var at = Array.IndexOf(order, _padPanel == PadPanel.Bar ? PadPanel.Middle : _padPanel) + step + order.Length;
+        var order = _tab == PlannerTab.Map ? MapPanels : DetailsPanels;
+        var at = Array.IndexOf(order, _padPanel) + step + order.Length;
         if (order[at % order.Length] == PadPanel.Materials && !ChosenHasMaterial(s)) at += step;
-        UsePanel(s, order[at % order.Length]);
+        var next = order[at % order.Length];
+        if (next is PadPanel.Left or PadPanel.Right) _panelsHidden = false;
+        UsePanel(s, next);
     }
 
     private bool ChosenHasMaterial(PlannerClientConfig s)
@@ -144,6 +183,9 @@ internal sealed partial class PlannerMode
             case PadPanel.Right:
                 _g.WantFocus(last, $"D.part.{_part}");
                 break;
+            case PadPanel.Bar:
+                _g.WantFocus(last, onMap ? s.View3D ? "B.view.1" : "B.view.0" : "D.add.0");
+                break;
             default:
                 _g.WantFocus();
                 break;
@@ -156,15 +198,15 @@ internal sealed partial class PlannerMode
         var now = (_viewMenuOpen, _stylesOpen);
         if (now == _listsBefore) return;
         _listsBefore = now;
-        if (!_g.ShowFocus) return;
+        if (!FocusShows(_menuPad)) return;
         if (_viewMenuOpen)
         {
-            _listOpener = _g.Focused;
+            _listOpener = _g.At;
             _g.WantFocus($"V.{Math.Clamp(s.MapInfoView, 0, 3)}");
         }
         else if (_stylesOpen != StylesOpen.None)
         {
-            _listOpener = _g.Focused;
+            _listOpener = _g.At;
             var tool = _stylesOpen == StylesOpen.AutoBridge ? PlannerTool.Bridges : _tool;
             var active = StyleLabel(s, tool);
             _g.WantFocus($"L.list.{StylesFor(s, tool).FindIndex(o => o.Name.Equals(active, StringComparison.OrdinalIgnoreCase))}", "L.list.0");
@@ -431,6 +473,10 @@ internal sealed partial class PlannerMode
     private List<Hint> PadHintsNow()
     {
         static Hint Pad(UiPadButton button, string label, int rank, UiPadButton? also = null) => new(null, [], button, label, rank, also);
+        if (_typing is not null)
+            return [Pad(UiPadButton.Dpad, "Choose a letter", 1), Pad(UiPadButton.FaceBottom, "Type", 0), Pad(UiPadButton.FaceRight, "Cancel", 0)];
+        if (_partMenu is not null)
+            return [Pad(UiPadButton.Dpad, "Choose", 1), Pad(UiPadButton.FaceBottom, "Use", 0), Pad(UiPadButton.FaceRight, "Close", 0)];
         if (_wheelOpen) return [Pad(UiPadButton.LeftStick, "Point", 0, UiPadButton.RightStick), Pad(UiPadButton.FaceRight, "Cancel", 0)];
 
         var onMap = _tab == PlannerTab.Map;
@@ -448,12 +494,13 @@ internal sealed partial class PlannerMode
             list.Add(Pad(UiPadButton.FaceRight, drawing ? "Finish" : IsEditing ? "Done" : "Close", 0));
             list.Add(Pad(UiPadButton.FaceLeft, _hoverKind == DragKind.PlotGate ? "Remove gate" : TotalWaypointCount() > 0 ? "Undo point" : _undoCount > 0 ? "Undo build" : "Refresh", 3));
             list.Add(Pad(UiPadButton.FaceTop, "Grid", 8));
+            if (BirdsEyeCamera.Available) list.Add(Pad(UiPadButton.RightStickPress, config.Value.View3D ? "2D map" : "3D view", 2));
         }
         else if (middle)
         {
             list.Add(Pad(UiPadButton.LeftStick, "Choose a part", 0));
             list.Add(Pad(UiPadButton.Dpad, "Move it", 0));
-            list.Add(Pad(UiPadButton.FaceBottom, "Its material", 1));
+            list.Add(Pad(UiPadButton.FaceBottom, "Material and more", 0));
             list.Add(Pad(UiPadButton.RightStick, "Move the picture", 7));
             list.Add(Pad(UiPadButton.TriggerLeft, "Zoom", 6, UiPadButton.TriggerRight));
             list.Add(Pad(UiPadButton.FaceTop, "Fit", 8));
@@ -462,18 +509,21 @@ internal sealed partial class PlannerMode
         }
         else
         {
-            list.Add(Pad(UiPadButton.Dpad, "Choose", 5));
+            list.Add(Pad(UiPadButton.Dpad, "Choose, left and right change", 5));
             list.Add(Pad(UiPadButton.RightStick, "Scroll", 8));
             list.Add(Pad(UiPadButton.FaceBottom, "Press", 0));
             if (PadMarksFavorite()) list.Add(Pad(UiPadButton.FaceTop, "Favorite", 3));
+            if (IsOnPartRow) list.Add(Pad(UiPadButton.FaceTop, "Material and more", 3));
             if (!onMap) list.Add(Pad(UiPadButton.FaceLeft, "Undo", 6));
             list.Add(Pad(UiPadButton.FaceRight, _viewMenuOpen || _stylesOpen != StylesOpen.None ? "Close the list" : "Back to the map", 0));
         }
-        list.Add(Pad(UiPadButton.ShoulderLeft, "Panels", 1, UiPadButton.ShoulderRight));
+        list.Add(Pad(UiPadButton.ShoulderLeft, "Other panels", 0, UiPadButton.ShoulderRight));
         list.Add(Pad(UiPadButton.View, onMap ? "Details, hold for tools" : "Map, hold for tools", 1));
         list.Add(Pad(UiPadButton.Menu, onMap ? "Build" : "Save", 0));
         return list;
     }
+
+    private bool IsOnPartRow => _padPanel == PadPanel.Right && _tab != PlannerTab.Map && _g.At.StartsWith("D.part.", StringComparison.Ordinal);
 
     /// <summary>On a list of styles or materials Y marks a favorite.</summary>
     private bool PadMarksFavorite() => _tab == PlannerTab.Map ? _padPanel == PadPanel.Left && _stylesOpen != StylesOpen.None : _padPanel is PadPanel.Left or PadPanel.Materials;

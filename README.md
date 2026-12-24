@@ -6,11 +6,11 @@ Plan and build roads across your Enshrouded bases from a top-down topographic ma
 
 - **Planner Hammer:** Crafted at the Workbench (5 Wood Logs, 2 Metal Scraps). Holding it lets `Tab` (`LT` on controller) open the City Planner screen instead of normal build mode.
 - **Top-down topographic map:** Shaded relief with toggleable 2 m / 10 m contour lines, existing roads, buildings, water, Flame Altar boundary, and your live position/heading.
-- **3D view:** Switch the map to a live bird's-eye camera over your base (`M`, or `3D View` in Map Options). Plan, drag and build in it just like on the 2D map.
+- **3D view:** Switch the map to a live bird's-eye camera over your base (`M`, or `3D View` above the map). Plan, drag and build in it just like on the 2D map.
 - **Map navigation & grid:** Zoom (`100%` fit-to-base up to `1200%`), pan with `WASD` or right/middle-drag, and snap to `0.5 m`, `1 m`, `2 m`, `4 m`, or `8 m` grids (`0.5 m` = 1 voxel block).
 - **Interactive road planning:** Place connected road chains (and intersecting branches), click-and-hold any waypoint node to drag it live, adjust width (`1–8 m`), and choose **Graded Slope** (smooth ramps with embankments and 3 m headroom cuts) or **Hug Terrain**.
 - **Plots:** Level, raised or lowered building plots with walls, several gates, posts, a moat, and stairs or a ramp inside or outside.
-- **Details page:** Change the parts, sizes and materials of a road, canal, bridge or plot in a cross-section, and save it as a style of your own. The materials you used last and your favorites are one click away.
+- **Details page:** Change the parts, sizes and materials of a road, canal, bridge or plot in a cross-section, and save it as a style of your own. The materials you used last and your favorites are one click away, also by right-clicking a part.
 - **Materials & crafting:** Supports both terrain road blocks and building blocks, with a search box and Survival recipe filtering (only learned recipes in Survival; all blocks in Creative). Automatically checks Bag → Base Magic Chests → other bases' Magic Chests (`OtherBases`), and can **Craft & Build** missing road blocks on the spot from raw ingredients.
 - **Safe building & Undo:** Existing player buildings are highlighted and preserved automatically. Every road build is one atomic session undo entry with full material refunds (`GiveBackToChests`).
 - **Controller support:** Everything works with a controller: step through the panels, choose tools on a wheel, draw and move roads with the stick, with the buttons shown at the bottom.
@@ -33,6 +33,8 @@ Plan and build roads across your Enshrouded bases from a top-down topographic ma
   - `H`: hide or show the side panels · `O`: Map Options · `E`: Details · `V`: straight or curved lines
 - **Details page (keyboard & mouse):**
   - Drag a part, or its edge, to move or resize it · Right-drag: move the picture · Mouse wheel: zoom
+  - Right-click a part: give it a material of this style, a recent one or a favorite, duplicate it, move it to the front or back, or delete it · Right-click an empty spot: add a part there
+  - Double-click a part or a material above the list: show that material in the list
   - `Shift` + Click: select several parts, to move, delete or give a material to all of them at once
   - Click the star on a style or material, or press `F` with the mouse on it: make it a favorite (also in the map's Styles list)
   - `Del`: delete the selected parts · `Z` / `Backspace`: undo · `E`: back to the map
@@ -43,13 +45,14 @@ Plan and build roads across your Enshrouded bases from a top-down topographic ma
   - `Q`: switch between angled and top-down · `N` button: face north
 - **Controller:**
   - `LT` (while holding Planner Hammer): open the menu
-  - `LB` / `RB`: previous / next panel · `B`: back to the map, or close · `Menu`: build, or save the style on the Details page
-  - `View`: switch between the map and Details · Hold `View` and point a stick: choose a tool, Details, 3D View, Big Map or the grid size, then let go
-  - Map: Left stick / D-pad: move the cursor · Right stick: pan · `LT` / `RT`: zoom · `Y`: toggle grid
+  - `LB` / `RB`: previous / next panel, the buttons above the map included. The D-pad and left stick stay in the panel with the gold frame · `B`: back to the map, or close · `Menu`: build, or save the style on the Details page
+  - `View` (the small button left of the middle): switch between the map and Details · Hold it and point a stick: choose a tool, Details, 3D View, Big Map or the grid size, then let go
+  - Map: Left stick / D-pad: move the cursor · Right stick: pan, press it for the 3D view or the 2D map · `LT` / `RT`: zoom · `Y`: toggle grid
   - Map: `A`: place a point, or edit what is under the cursor; hold it to move a point, a gate or a plot · `B`: finish road / stop editing · `X`: undo, or remove the gate under the cursor
   - 3D view: Left stick / D-pad: pan · Right stick: turn and tilt · `A` works at the center of the view
-  - Panels: D-pad: choose · `A`: press · `Y`: make a style or material a favorite · Right stick: scroll
-  - Cross-section: Left stick: choose a part · D-pad: move it · `A`: its material · Right stick: move the picture · `LT` / `RT`: zoom · `Y`: fit · `X`: undo
+  - Panels: D-pad or left stick: choose, left and right change a value · `A`: press · `Y`: make a style or material a favorite, or open a part's menu · Right stick: scroll
+  - Names and the search: `A` opens letters on the screen
+  - Cross-section: Left stick: choose a part · D-pad: move it · `A`: its menu, with materials and more · Right stick: move the picture · `LT` / `RT`: zoom · `Y`: fit · `X`: undo
 
 ## Configuration
 

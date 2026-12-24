@@ -16,6 +16,8 @@ internal sealed partial class PlannerMode
     private float _partsHeight;   // of what the right side holds, in the last frame
     private string _trashAsked = ""; // the saved style whose bin was clicked once
     private readonly List<RoadMaterial> _shownMaterials = [];
+    private (byte Material, long At, Vector2 Where) _quickUsed; // clicked last in the row above the list
+    private bool _quickTwice;     // and now once more
 
     private void DrawDetailsPage(PlannerClientConfig s, bool creative)
     {
@@ -46,6 +48,7 @@ internal sealed partial class PlannerMode
     private bool DrawStylesPanel(PlannerClientConfig s, Draft d)
     {
         var g = _g;
+        g.Group = (int)PadPanel.Left;
         g.Frame(12, PanelTop, 404, _bottom - PanelTop, IsLit(PadPanel.Left, 12, PanelTop, 404, _bottom - PanelTop));
         DrawToolTabs();
         if (_tab != DetailsTabOf(_tool))
@@ -221,6 +224,7 @@ internal sealed partial class PlannerMode
     private void DrawCrossSectionPanel(PlannerClientConfig s, Draft d, float x, float y, float w, float h)
     {
         var g = _g;
+        g.Group = (int)PadPanel.Bar;
         g.Frame(x, y, w, h, IsLit(PadPanel.Middle, x, y, w, h));
         float ix = x + 24, iw = w - 48;
         var tw = g.Text("CROSS-SECTION", ix, y + 41, 27, GameLook.Ink, bold: true);
@@ -242,10 +246,7 @@ internal sealed partial class PlannerMode
         {
             var (label, kind) = adds[i];
             var steps = d.Plot is not null && kind is null;
-            var piers = d.Road is not null && kind is null;
-            var can = steps ? d.Plot!.Steps == GateSteps.None || d.Plot.GateWidthCells == 0
-                : piers ? d.Road!.Bridge?.PierSpacingCells == 0
-                : d.Parts.Count < (d.Plot is null ? RoadProfile.MaxBoxes : PlotProfile.MaxPerimeterBoxes);
+            var can = CanAdd(d, kind);
             var bx = from + i * (each + 8);
             var hit = g.Hit($"D.add.{i}", bx, ay, each, 40, can);
             g.FadeBox(bx, ay, each, 40, GameLook.StepTop, GameLook.StepBottom);
@@ -254,12 +255,13 @@ internal sealed partial class PlannerMode
             if (hit.Focused) g.FocusRing(bx, ay, each, 40);
             var lw = g.Measure(label, 17);
             var sx = bx + (each - lw - 23) / 2;
-            var color = kind is { } k ? BoxKindColor(k) : steps ? ZoneStepFill : ZoneFoundFill;
+            var color = AddColor(d, kind);
             g.Box(sx, ay + 12, 15, 15, can ? color : color.WithAlpha(90), new Color(255, 255, 255, can ? (byte)120 : (byte)50));
             g.Text(label, sx + 23, ay + 19, 17, can ? GameLook.ButtonInk : GameLook.ButtonInk.WithAlpha(80), maxW: each - 30);
             if (steps) g.Tooltip("Stairs from the gate to the ground, on a raised or lowered plot");
             if (hit.Clicked) AddPart(s, d, kind);
         }
+        if (g.Pad && _padPanel == PadPanel.Bar) g.Outline(ix - 7, ay - 7, iw + 14, 54, GameLook.Gold, 2);
     }
 
     private static (string Label, RoadBoxKind? Kind)[] AddableParts(PlannerTool tool) => tool switch
@@ -274,11 +276,27 @@ internal sealed partial class PlannerMode
             ("Wall", RoadBoxKind.Wall), ("Foundation", RoadBoxKind.Foundation)],
     };
 
-    private void AddPart(PlannerClientConfig s, Draft d, RoadBoxKind? kind)
+    private static bool CanAdd(Draft d, RoadBoxKind? kind) =>
+        kind is not null ? CanAddBox(d)
+        : d.Plot is { } plot ? plot.Steps == GateSteps.None || plot.GateWidthCells == 0
+        : d.Road!.Bridge?.PierSpacingCells == 0;
+
+    private static Color AddColor(Draft d, RoadBoxKind? kind) => kind is { } k ? BoxKindColor(k) : d.Plot is not null ? ZoneStepFill : ZoneFoundFill;
+
+    /// <param name="cellX">Where to put it, if it doesn't lie in the middle. A road's side parts go to both sides.</param>
+    private void AddPart(PlannerClientConfig s, Draft d, RoadBoxKind? kind, float? cellX = null)
     {
         if (kind is { } k)
         {
-            d.Parts.Add(NewPart(d, k));
+            var part = NewPart(d, k);
+            if (cellX is { } x && part.MinX != -part.MaxX)
+            {
+                if (d.Plot is null) x = Math.Abs(x);
+                var wide = part.MaxX - part.MinX;
+                var from = Math.Clamp((int)MathF.Round(x - wide / 2f), d.Plot is null ? 0 : CrossSectionBox.MinCoordX, CrossSectionBox.MaxCoordX - wide);
+                part = part with { MinX = from, MaxX = from + wide };
+            }
+            d.Parts.Add(part);
             ChoosePart(d.Parts.Count - 1, add: false);
             ApplyDraft(s, d);
         }
@@ -439,6 +457,7 @@ internal sealed partial class PlannerMode
     private void DrawMaterialsPanel(PlannerClientConfig s, Draft d, float x, float y, float w, float h, bool creative)
     {
         var g = _g;
+        g.Group = (int)PadPanel.Materials;
         g.Frame(x, y, w, h, IsLit(PadPanel.Materials, x, y, w, h));
         float ix = x + 24, iw = w - 48;
         var several = _alsoParts.Count > 0;
@@ -495,9 +514,14 @@ internal sealed partial class PlannerMode
             at += bw + 16;
         }
         at += g.Text("IN THIS STYLE", at, rowY + 21, 16, GameLook.Caption, bold: true) + 12;
-        Span<byte> seen = stackalloc byte[RoadProfile.MaxBoxes + 6];
-        var count = 0;
-        byte use = 0, marked = 0;
+        byte use = 0, marked = 0, show = 0;
+        // The first click of a double click may already have moved these along: the second one counts for the same material.
+        var pointer = g.Ui.Pointer is { } pt ? new Vector2(pt.X, pt.Y) : default;
+        if (_pressed && Environment.TickCount64 - _quickUsed.At < 400 && Vector2.Distance(pointer, _quickUsed.Where) < 6)
+        {
+            show = _quickUsed.Material;
+            _quickTwice = true;
+        }
         void Quick(string id, byte m)
         {
             var hit = g.Hit($"{id}.{m}", at, rowY, 42, 42);
@@ -506,19 +530,20 @@ internal sealed partial class PlannerMode
             g.ItemIcon(FindMaterialItemId(m), at + 21, rowY + 21, 32);
             if (hit.Focused) g.FocusRing(at, rowY, 42, 42);
             g.Tooltip(ResolveMaterialName(m));
-            if (hit.Clicked && m != has) use = m;
+            if (hit.Clicked && !_quickTwice)
+            {
+                if (m != has) use = m;
+                _quickUsed = (m, Environment.TickCount64, pointer);
+            }
             if (_favoritePressed && (hit.Hovered || hit.Focused)) marked = m;
             at += 50;
         }
-        foreach (var part in PartsOf(d))
-        {
-            if (MaterialOfPart(d, part) is not { } m || m == 0 || seen[..count].Contains(m) || at + 44 > ix + iw) continue;
-            seen[count++] = m;
-            Quick("D.quick", m);
-        }
+        var inStyle = MaterialsInStyle(d);
+        foreach (var m in inStyle)
+            if (at + 44 <= ix + iw) Quick("D.quick", m);
         // The ones used last, but for those that are there already, and the favorites. Favorites that don't fit are on their tab.
         var recent = Usable(s.RecentMaterials, creative);
-        for (var i = 0; i < count; i++) recent.Remove(seen[i]);
+        recent.RemoveAll(inStyle.Contains);
         var favorites = Usable(s.FavoriteMaterials, creative);
         var recentW = g.Measure("RECENT", 16, bold: true) + 26;
         const float starW = 44;
@@ -540,6 +565,8 @@ internal sealed partial class PlannerMode
             for (var i = 0; i < showFavorites; i++) Quick("D.favorite", favorites[i]);
         }
 
+        if (!g.Ui.ButtonHeld(UiMouseButton.Left)) _quickTwice = false;
+
         // ---- all of them ----
         _shownMaterials.Clear();
         var query = _search.Trim();
@@ -547,10 +574,7 @@ internal sealed partial class PlannerMode
         {
             foreach (var m in all)
             {
-                if (_filter == MaterialFilter.Roads && !m.IsRoadTerrain) continue;
-                if (_filter == MaterialFilter.Blocks && !m.IsBuilding) continue;
-                if (_filter == MaterialFilter.Terrain && (m.IsBuilding || m.IsRoadTerrain)) continue;
-                if (_filter == MaterialFilter.Favorites && !s.FavoriteMaterials.Contains(m.MaterialId)) continue;
+                if (!IsOnTab(s, m, _filter)) continue;
                 if (!creative && !IsMaterialAllowed(m.MaterialId)) continue;
                 if (query.Length > 0 && !ResolveMaterialName(m.MaterialId).Contains(query, StringComparison.OrdinalIgnoreCase)) continue;
                 _shownMaterials.Add(m);
@@ -573,6 +597,7 @@ internal sealed partial class PlannerMode
         {
             if (marked != 0) ToggleFavorite(s, marked);
             if (use != 0) SetMaterials(s, d, use);
+            if (show != 0) ShowInList(s, show);
         }
         const float cellH = 50, gap = 6;
         var columns = Math.Max(3, (int)((iw - 14 + gap) / 190));
@@ -587,6 +612,12 @@ internal sealed partial class PlannerMode
             var hit = g.Hit($"D.material.{m.MaterialId}", cx, cy, cellW, cellH);
             if (hit.Clicked && m.MaterialId != has) use = m.MaterialId;
             if (star || (_favoritePressed && (hit.Hovered || hit.Focused))) marked = m.MaterialId;
+            var shown = m.MaterialId == _shownMaterial;
+            if (shown && _showMaterial)
+            {
+                _showMaterial = false;
+                g.ScrollTo(cy, cellH);
+            }
             if (!g.InView(cy, cellH)) continue;
             var favorite = s.FavoriteMaterials.Contains(m.MaterialId);
             var on = m.MaterialId == has;
@@ -599,7 +630,11 @@ internal sealed partial class PlannerMode
             if (g.Measure(label, 16.5f, bold: on) <= room || g.WrappedHeight(label, room, 16) > 44) g.Text(label, cx + 51, cy + cellH / 2 - 1, 16.5f, ink, bold: on, maxW: room);
             else g.Wrapped(label, cx + 51, cy + (cellH - g.WrappedHeight(label, room, 16)) / 2 - 1, room, 16, ink);
             DrawStar(cx + cellW - 27, cy + 1, favorite, hit.Hovered || hit.Focused);
+            // Two flashes, so the eye finds it.
+            if (shown && Environment.TickCount64 - _shownAt is var since and < 1200)
+                g.Outline(cx, cy, cellW, cellH, GameLook.Gold.WithAlpha((byte)(255 * MathF.Abs(MathF.Cos(since * MathF.PI / 600)))), 5);
         }
+        _showMaterial = false;
         g.EndScroll(top + rows * (cellH + gap));
         FinishQuick();
     }
@@ -707,6 +742,7 @@ internal sealed partial class PlannerMode
     private void DrawPartsPanel(PlannerClientConfig s, Draft d, float x, float y, float w, float h)
     {
         var g = _g;
+        g.Group = (int)PadPanel.Right;
         g.Frame(x, y, w, h, IsLit(PadPanel.Right, x, y, w, h));
         var ix = x + 24;
         var room = h - 40;
@@ -722,6 +758,8 @@ internal sealed partial class PlannerMode
         {
             var hit = g.Hit($"D.part.{part}", ix, at, iw, rowH - 1);
             if (hit.Clicked) clicked = part;
+            if (hit.Double && MaterialOfPart(d, part) is { } made) ShowInList(s, made);
+            if (hit.Right && g.Ui.Pointer is { } p) OpenPartMenu(part, false, new(p.X / g.K, p.Y / g.K), 0);
             var on = IsChosen(part);
             if (g.InView(at, rowH))
             {
@@ -908,7 +946,6 @@ internal sealed partial class PlannerMode
 
         y += 10;
         var half = (w - 8) / 2;
-        var full = d.Parts.Count >= (plot ? PlotProfile.MaxPerimeterBoxes : RoadProfile.MaxBoxes);
         if (g.Button("D.center", x, y, half, 40, plot ? "Set on Edge" : "Center", icon: Icon.Center, enabled: !centred && (!plot || b.MinX != 0), size: 16.5f))
         {
             var from = plot ? 0 : -(b.WidthCells / 2);
@@ -924,7 +961,7 @@ internal sealed partial class PlannerMode
         if (g.Button("D.back", x + half + 8, y, half, 40, "To the Back", icon: Icon.Topdown, enabled: _part > 0, size: 16.5f)) order = -1;
         g.Tooltip("Where two parts overlap, the one in front is built.");
         y += 46;
-        var copy = g.Button("D.copy", x, y, half, 40, "Duplicate", icon: Icon.Copy, enabled: !full, size: 16.5f);
+        var copy = g.Button("D.copy", x, y, half, 40, "Duplicate", icon: Icon.Copy, enabled: CanAddBox(d), size: 16.5f);
         var delete = g.Button("D.delete", x + half + 8, y, half, 40, "Delete", GameLook.Look.Danger, Icon.Trash, enabled: plot || d.Parts.Count > 1, size: 16.5f);
         y += 40;
 
@@ -934,15 +971,11 @@ internal sealed partial class PlannerMode
         }
         else if (copy)
         {
-            d.Parts.Add((b with { Name = b.Name + " 2", MinY = b.MaxY, MaxY = b.MaxY + b.HeightCells }).Clamped());
-            _part = d.Parts.Count - 1;
-            ApplyDraft(s, d);
+            DuplicatePart(s, d);
         }
         else if (order != 0)
         {
-            (d.Parts[_part + order], d.Parts[_part]) = (d.Parts[_part], d.Parts[_part + order]);
-            _part += order;
-            ApplyDraft(s, d);
+            OrderPart(s, d, order);
         }
         else if (next != b)
         {

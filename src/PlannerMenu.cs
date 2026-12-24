@@ -114,7 +114,12 @@ internal sealed partial class PlannerMode
             _panelsHidden = false;
             _stylesOpen = StylesOpen.None;
             _viewMenuOpen = false;
+            _partMenu = null;
+            _typing = null;
             _pressedBefore = true;
+            _rightBefore = true;
+            _deviceBefore = UiWidgets.Input.Device;
+            _menuPad = _deviceBefore == UiInputDevice.Gamepad || PadHints.Pad;
             _overMap.Clear();
             _overMapBefore.Clear();
             log.Info("planner menu opened");

@@ -24,6 +24,8 @@ internal sealed partial class PlannerMode
     private StylesOpen _stylesOpen;
     private bool _pressed;              // the left button went down in this frame
     private bool _pressedBefore;
+    private bool _rightBefore;
+    private UiInputDevice _deviceBefore;
 
     // Buttons and boxes lying over the map, in pixels: the map leaves the pointer to them. The last frame's are used,
     // for the map takes its input before they are drawn.
@@ -55,7 +57,10 @@ internal sealed partial class PlannerMode
         PumpDebouncedPreview();
         UploadMapImage(ui);
 
-        var gamepad = UiWidgets.Input.Device == UiInputDevice.Gamepad || PadHints.Pad;
+        // As the menu opens, also what opened it counts; from then on whatever is used in it.
+        var device = UiWidgets.Input.Device;
+        var gamepad = device != _deviceBefore ? device == UiInputDevice.Gamepad : _menuPad;
+        _deviceBefore = device;
         if (gamepad != _menuPad)
         {
             _menuPad = gamepad;
@@ -65,10 +70,8 @@ internal sealed partial class PlannerMode
         var s = config.Value;
         FollowAllowedMaterials(s);
         SyncEditing(s);
-        // A controller's A places a point while it is on the map; it must not also press the button that last had the focus.
-        var inMiddle = _padPanel == PadPanel.Middle;
-        if (!HandleMenuKeys(ui, s, gamepad, out var padPlace)) return;
         FollowLists(s);
+        if (!HandleMenuKeys(ui, s, gamepad, out var padPlace)) return;
 
         float w = ui.Width, h = ui.Height;
         var k = Math.Min(h / 1080f, w / 1920f);
@@ -79,9 +82,15 @@ internal sealed partial class PlannerMode
 
         var left = ui.ButtonHeld(UiMouseButton.Left);
         _pressed = left && !_pressedBefore;
-        var ignoreClicks = gamepad && (inMiddle || _padPanel == PadPanel.Middle || _viewSince != 0) && !left && !_pressedBefore;
+        var mouseClicks = left || _pressedBefore;
         _pressedBefore = left;
-        _g.Begin(ui, k, gamepad, showFocus: (gamepad && _padPanel != PadPanel.Middle) || _arrowFocus, ignoreClicks, log);
+        var right = ui.ButtonHeld(UiMouseButton.Right);
+        var rightPressed = right && !_rightBefore;
+        _rightBefore = right;
+        if (rightPressed) CloseMenuAt(ui, k);
+        _g.Begin(ui, k, gamepad, FocusShows(gamepad), mouseClicks, rightPressed, log);
+        // Kiln's own outline for the button focus: the menu has its own.
+        using var noOutline = ui.PushColor(UiColorSlot.NavCursor, Clear);
         (_overMap, _overMapBefore) = (_overMapBefore, _overMap);
         _overMap.Clear();
 
@@ -121,9 +130,11 @@ internal sealed partial class PlannerMode
         }
         FillScreenEdge(ui, w, h, GameLook.Page);
 
+        var covered = _partMenu is not null || _typing is not null; // something lies over the whole page
         if (onMap)
         {
-            _g.Inert = _viewMenuOpen;
+            _g.Inert = covered || _viewMenuOpen;
+            _g.Group = (int)PadPanel.Bar; // the buttons lying over the map
             DrawMapArea(ui, s, mapX, mapY, mapW, mapH, u, gamepad, padPlace);
             SyncEditing(s);
             _g.Outline(mapX, PanelTop, mapW, _bottom - PanelTop, PadOnMap ? GameLook.Gold : GameLook.Edge, PadOnMap ? 2 : 1);
@@ -133,18 +144,24 @@ internal sealed partial class PlannerMode
                 DrawLeftPanel(s, creative);
                 DrawRightPanel(s, creative);
             }
-            _g.Inert = false;
+            _g.Inert = covered;
             if (_viewMenuOpen) DrawViewMenu(s, viewMenuX, PanelTop + 48);
         }
         else
         {
+            _g.Inert = covered;
             _viewMenuOpen = false;
             DrawDetailsPage(s, creative);
         }
 
         DrawHeader(s, creative);
         DrawHints(s, gamepad);
+        _g.Inert = false;
+        if (_partMenu is not null && !onMap) DrawPartMenu(s, creative);
+        DrawLetters();
         DrawWheel(s);
+        _g.DrawFocusTip(_w, _h - 50);
+        _g.EndFocus();
     }
 
     /// <summary>Takes a newly drawn map picture. Old ones go a few frames later, when the screen no longer shows them.</summary>
@@ -178,15 +195,11 @@ internal sealed partial class PlannerMode
         var padRB = ui.KeyPressed(UiKey.GamepadRB, claim: true);
         var padStart = ui.KeyPressed(UiKey.GamepadStart, claim: true);
         ui.KeyPressed(UiKey.GamepadBack, claim: true);
-        if (gamepad && (_padPanel == PadPanel.Middle || _viewSince != 0))
-        {
-            // The left stick counts as the D-pad here: neither may move the button focus meanwhile.
-            ui.KeyPressed(UiKey.GamepadDpadLeft, claim: true);
-            ui.KeyPressed(UiKey.GamepadDpadRight, claim: true);
-            ui.KeyPressed(UiKey.GamepadDpadUp, claim: true);
-            ui.KeyPressed(UiKey.GamepadDpadDown, claim: true);
-        }
-        if (gamepad) FollowFocus();
+        // The left stick counts as the D-pad here.
+        ui.KeyPressed(UiKey.GamepadDpadLeft, claim: true);
+        ui.KeyPressed(UiKey.GamepadDpadRight, claim: true);
+        ui.KeyPressed(UiKey.GamepadDpadUp, claim: true);
+        ui.KeyPressed(UiKey.GamepadDpadDown, claim: true);
 
         var buildKey = _buildKeyPressed;
         _buildKeyPressed = false;
@@ -205,6 +218,13 @@ internal sealed partial class PlannerMode
         var typing = UiWidgets.Input.TextActive;
         if (typing) Interlocked.Exchange(ref _panKeys, 0);
         if (!canClose || typing) return true;
+        if (HandleLetters(padB || esc, padX, padY, padStart))
+        {
+            MoveWithPad(gamepad);
+            _pad = default;
+            _dpad = default;
+            return true;
+        }
         if (HandleView(s, padB))
         {
             // Nothing else hears the controller while View is held.
@@ -214,8 +234,22 @@ internal sealed partial class PlannerMode
         }
         if (_padDragging) padB = padX = padY = padLB = padRB = padStart = back = false;
 
-        if (esc && CloseList()) return true;
-        if (padB && _tab == PlannerTab.Map && _padPanel != PadPanel.Middle && !_viewMenuOpen && _stylesOpen == StylesOpen.None)
+        if ((esc || padB) && CloseList()) return true;
+        if (_partMenu is not null)
+        {
+            // Only the menu hears the controller while it is open.
+            if (delete)
+            {
+                _partMenu = null;
+                DeletePart(s, DraftOf(s, _tool));
+            }
+            MoveWithPad(gamepad);
+            MoveWithArrows(ui, s, buildKey);
+            _pad = default;
+            _dpad = default;
+            return true;
+        }
+        if (padB && _padPanel != PadPanel.Middle && _tab == PlannerTab.Map)
         {
             UsePanel(s, PadPanel.Middle);
             return true;
@@ -232,12 +266,20 @@ internal sealed partial class PlannerMode
         if (gamepad && _padPanel == PadPanel.Middle && !padLB && !padRB && (_padPressed & PadButtons.A) != 0)
         {
             padPlace = onMap && !_viewMenuOpen;
-            if (!onMap) UsePanel(s, ChosenHasMaterial(s) ? PadPanel.Materials : PadPanel.Right);
+            if (!onMap) OpenPartMenuAtPart();
         }
+        if (gamepad && onMap && _padPanel == PadPanel.Middle && (_padPressed & PadButtons.RightStick) != 0) Set3DView(s, !s.View3D);
+        MoveWithPad(gamepad);
+        MoveWithArrows(ui, s, buildKey);
         _savePressed = padStart && !onMap;
         if ((padStart && onMap) || (buildKey && !_arrowFocus && onMap && !IsDraggingHandle)) TriggerBuildRoad();
         _favoritePressed = ui.KeyPressed(UiKey.F, claim: true) | (padY && PadMarksFavorite());
         if (padY && !onMap && _padPanel == PadPanel.Middle) FitCrossSection();
+        if (padY && IsOnPartRow && int.TryParse(_g.At["D.part.".Length..], out var row) && HasPart(DraftOf(s, _tool), row))
+        {
+            if (!IsChosen(row)) ChoosePart(row, add: false);
+            OpenPartMenuAtPart(_g.At);
+        }
         if ((padY && onMap && !PadMarksFavorite()) || ui.KeyPressed(UiKey.G, claim: true)) Flip(s.GridEnabled, v => s.GridEnabled = v);
         if (padX && !onMap)
         {
@@ -318,6 +360,13 @@ internal sealed partial class PlannerMode
     /// <summary>Closes a list that is open over the page.</summary>
     private bool CloseList()
     {
+        // The menu lies over a list that may be open too.
+        if (_partMenu is { } menu)
+        {
+            _partMenu = null;
+            if (menu.Opener.Length > 0) _g.WantFocus(menu.Opener);
+            return true;
+        }
         var open = _viewMenuOpen || _stylesOpen != StylesOpen.None;
         _viewMenuOpen = false;
         _stylesOpen = StylesOpen.None;
@@ -347,6 +396,7 @@ internal sealed partial class PlannerMode
         CancelCutawayDrag();
         _stylesOpen = StylesOpen.None;
         _viewMenuOpen = false;
+        _partMenu = null;
     }
 
     private void Flip(bool on, Action<bool> set)
@@ -394,6 +444,7 @@ internal sealed partial class PlannerMode
     private void DrawHeader(PlannerClientConfig s, bool creative)
     {
         var g = _g;
+        g.Group = (int)PadPanel.Bar;
         g.Rect(0, 0, _w, 64, GameLook.Bar);
         g.Line(0, 63, _w, GameLook.Edge);
         g.Piece(ArtSheet.Logo, 26, 10, 44, 44);
@@ -407,7 +458,7 @@ internal sealed partial class PlannerMode
         if (openDetails) OpenTab(DetailsTabOf(_tool));
 
         var close = g.IconButton("H.close", _w - 66, 12, 40, 40, Icon.Close);
-        g.Tooltip(MenuKey is { Length: > 0 } key ? $"Close (Esc or {key})" : "Close (Esc)");
+        g.Tooltip("Close", MenuKey is { Length: > 0 } key ? $"Esc or {key}" : "Esc");
         if (close) g.Ui.CloseScreen();
 
         var right = _w - 84;
@@ -476,6 +527,7 @@ internal sealed partial class PlannerMode
     private void DrawLeftPanel(PlannerClientConfig s, bool creative)
     {
         var g = _g;
+        g.Group = (int)PadPanel.Left;
         g.Frame(12, PanelTop, 404, _bottom - PanelTop, IsLit(PadPanel.Left, 12, PanelTop, 404, _bottom - PanelTop));
 
         DrawToolTabs();
@@ -823,6 +875,7 @@ internal sealed partial class PlannerMode
     private float DrawViewBar(PlannerClientConfig s, float mapX, float mapW, bool view3D)
     {
         var g = _g;
+        g.Group = (int)PadPanel.Bar;
         const float y = PanelTop + 8, h = 38;
         g.Rect(mapX, PanelTop, mapW, 54, GameLook.Bar);
         g.Line(mapX, PanelTop + 53, mapW, GameLook.Edge);
@@ -830,10 +883,10 @@ internal sealed partial class PlannerMode
         var right = mapX + mapW - 8;
         right -= h;
         if (g.IconButton("B.big", right, y, h, h, Icon.Bigmap)) _panelsHidden = !_panelsHidden;
-        g.Tooltip(_panelsHidden ? "Show the side panels (H)" : "Hide the side panels for a bigger map (H)");
+        g.Tooltip(_panelsHidden ? "Show the side panels" : "Hide the side panels for a bigger map", "H");
         right -= h + 8;
         if (g.IconButton("B.refresh", right, y, h, h, Icon.Refresh, enabled: !_scanning)) RequestFreshMap();
-        g.Tooltip("Look at the base again (R)");
+        g.Tooltip("Look at the base again", "R");
         var fit = view3D ? "Reset" : "Fit";
         var fw = g.Measure(fit, 17) + 45;
         right -= fw + 8;
@@ -848,7 +901,7 @@ internal sealed partial class PlannerMode
         string[] views = ["2D Map", "3D View"];
         ArtPiece[] viewIcons = [Icon.Map2d, Icon.View3d];
         var picked = g.Segment("B.view", x, y, h, views, view3D ? 1 : 0, viewIcons, BirdsEyeCamera.Available ? -1 : 1);
-        g.Tooltip(BirdsEyeCamera.Available ? "Switch with M" : "The 3D view isn't available in this version of the game.");
+        g.Tooltip(BirdsEyeCamera.Available ? g.Pad ? "On the map, press the right stick to switch" : "Switch with M" : "The 3D view isn't available in this version of the game.");
         if (picked >= 0) Set3DView(s, picked == 1);
         x += g.SegmentWidth(views, viewIcons) + 8;
 
@@ -858,7 +911,7 @@ internal sealed partial class PlannerMode
         x += 172 + 8;
 
         if (g.Toggle("B.grid", x, y, 78, h, Icon.Grid, "Grid", s.GridEnabled)) Flip(s.GridEnabled, v => s.GridEnabled = v);
-        g.Tooltip("Points snap to the grid (G)");
+        g.Tooltip("Points snap to the grid", "G");
         x += 78;
         var size = g.Stepper("B.size", x, y, 122, h, $"{s.GridSizeMetres:0.#} m", s.GridSizeMetres > GridSizes[0] + 0.05f, s.GridSizeMetres < GridSizes[^1] - 0.05f);
         if (size != 0) StepGridSize(s, size);
@@ -872,12 +925,14 @@ internal sealed partial class PlannerMode
             RequestBaseMapRerender();
         }
         g.Tooltip(view3D ? "Only on the 2D map" : "Lines of equal height");
+        if (g.Pad && _padPanel == PadPanel.Bar) g.Outline(mapX, PanelTop, mapW, 54, GameLook.Gold, 2);
         return menuX;
     }
 
     private void DrawViewMenu(PlannerClientConfig s, float x, float y)
     {
         var g = _g;
+        g.Group = (int)PadPanel.ViewList;
         const float w = 232, rowH = 44;
         CoverMap(0, 0, _w, _h);
         g.Note(x, y, w, rowH * 4 + 8);
@@ -914,6 +969,7 @@ internal sealed partial class PlannerMode
     {
         var g = _g;
         var x = _w - 452;
+        g.Group = (int)PadPanel.Right;
         g.Frame(x, PanelTop, 440, _bottom - PanelTop, IsLit(PadPanel.Right, x, PanelTop, 440, _bottom - PanelTop));
 
         x = RightX;
@@ -1705,7 +1761,7 @@ internal sealed partial class PlannerMode
         if (_tab != PlannerTab.Map)
             return
             [
-                Mouse(_icons.MouseLeft, "Drag a part or its edge", 0), Mouse(_icons.MouseRight, "Move the picture", 3), Mouse(_icons.MouseWheel, "Zoom", 4), Key("Shift", "Select more", 2), Key("F", "Favorite", 5),
+                Mouse(_icons.MouseLeft, "Drag a part or its edge", 0), Mouse(_icons.MouseRight, "Material and more, drag to move", 1), Mouse(_icons.MouseWheel, "Zoom", 4), Key("Shift", "Select more", 2), Key("F", "Favorite", 5),
                 Key("Del", "Delete part", 2), Key("Z", "Undo", 1), Key("E", "Back to the map", 0), CloseHint(),
             ];
         var in3D = Is3DViewActive(s);

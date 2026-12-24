@@ -28,7 +28,10 @@ internal sealed partial class PlannerMode
     private float _cutZoom = 1f;
     private Vector2 _cutPan;    // in units
     private bool _cutPanning;
+    private bool _cutPanMoved;  // a right-click without a drag opens the part's menu
     private Vector2 _cutPanLast;
+    private int _pressedPart = PartNone; // for a double click
+    private long _pressedPartAt;
     private (float Scale, float X, float Y) _cutView; // units per cell, and where cell 0,0 is; still during a drag
 
     private CutDragMode _cutDragMode;
@@ -122,7 +125,7 @@ internal sealed partial class PlannerMode
         var groundAt = plot is null ? 0f : 1f;
 
         // The pointer, in units. The picture in the corner keeps it to itself.
-        var ptr = ui.Pointer is { } at ? new Vector2(at.X / g.K, at.Y / g.K) : (Vector2?)null;
+        var ptr = !g.Inert && !g.Pad && ui.Pointer is { } at ? new Vector2(at.X / g.K, at.Y / g.K) : (Vector2?)null;
         var over = ptr is { } o && o.X >= x && o.X <= x + w && o.Y >= y && o.Y <= y + h && !(InsetSize(d) is var (iw, ih) && iw > 0 && o.X > x + w - iw && o.Y < y + ih);
         bool left = ui.ButtonHeld(UiMouseButton.Left), right = ui.ButtonHeld(UiMouseButton.Right), middle = ui.ButtonHeld(UiMouseButton.Middle);
         var pressed = left && !_leftButtonWasDown;
@@ -130,15 +133,21 @@ internal sealed partial class PlannerMode
         (_leftButtonWasDown, _rightButtonWasDown, _middleButtonWasDown) = (left, right, middle);
 
         var wheel = Interlocked.Exchange(ref _wheelNotches, 0);
+        var menuAsked = false;
         if (_cutDragMode == CutDragMode.None)
         {
             if (panPressed && over)
             {
                 _cutPanning = true;
+                _cutPanMoved = middle;
                 _cutPanLast = ptr!.Value;
             }
-            if (!right && !middle) _cutPanning = false;
-            if (_cutPanning && ptr is { } now)
+            if (!right && !middle)
+            {
+                menuAsked = _cutPanning && !_cutPanMoved && over;
+                _cutPanning = false;
+            }
+            if (_cutPanning && ptr is { } now && (_cutPanMoved |= Vector2.Distance(now, _cutPanLast) > 5))
             {
                 _cutPan += now - _cutPanLast;
                 _cutPan = Vector2.Clamp(_cutPan, new(-w, -h), new(w, h));
@@ -182,6 +191,14 @@ internal sealed partial class PlannerMode
         if (_cutDragMode == CutDragMode.None && !_cutPanning && over && ptr is { } p)
         {
             (hover, hoverMode, hoverMirrored) = PartAt(d, p, ToX, ToY);
+            if (menuAsked) OpenPartMenu(hover, hoverMirrored, p, ToCell(p).X);
+            if (pressed && hover != PartNone)
+            {
+                // A double click goes to its material in the list.
+                var clock = Environment.TickCount64;
+                if (_pressedPart == hover && clock - _pressedPartAt < 400 && MaterialOfPart(d, hover) is { } made) ShowInList(s, made);
+                (_pressedPart, _pressedPartAt) = (hover, clock);
+            }
             var several = _alsoParts.Count > 0 && hover >= 0 && IsChosen(hover);
             if (several) hoverMode = CutDragMode.Move;
             var shift = ui.HeldMods.HasFlag(KeyMods.Shift);
