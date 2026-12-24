@@ -8,7 +8,7 @@ internal sealed partial class PlannerMode
     private enum Picker : byte { None, Style, Variant, BridgeStyle, BridgeVariant }
 
     /// <param name="Section">The heading above it, for the first one of each kind.</param>
-    private readonly record struct PickerRow(StyleChoice Choice, string Section, int InSection);
+    private readonly record struct PickerRow(StyleChoice Choice, string Section, int InSection, bool Favorite);
 
     private const float PickerHeight = 60; // of a field with its caption
 
@@ -26,6 +26,7 @@ internal sealed partial class PlannerMode
         _picker = which;
         _pickerOpened = true;
         _trashAsked = "";
+        _rowNaming = null;
     }
 
     // ---- the fields ----
@@ -60,10 +61,10 @@ internal sealed partial class PlannerMode
     private List<PickerRow> PickerRows(PlannerClientConfig s, StyleChoice? from)
     {
         List<PickerRow> rows = [];
-        void Add(string section, IEnumerable<StyleChoice> choices)
+        void Add(string section, IEnumerable<StyleChoice> choices, bool favorite = false)
         {
             var first = rows.Count;
-            foreach (var c in choices) rows.Add(new(c, rows.Count == first ? section : "", 0));
+            foreach (var c in choices) rows.Add(new(c, rows.Count == first ? section : "", 0, favorite));
             if (rows.Count > first) rows[first] = rows[first] with { InSection = rows.Count - first };
         }
 
@@ -71,13 +72,16 @@ internal sealed partial class PlannerMode
         if (PicksStyle)
         {
             var styles = StylesFor(s, tool);
-            Add("Favorites", styles.Where(o => o.Favorite));
+            Add("Favorites", styles.Where(o => o.Favorite), favorite: true);
             Add("Your styles", styles.Where(o => o is { Favorite: false, Saved: true }));
             Add("Built in", styles.Where(o => o is { Favorite: false, Saved: false }));
         }
         else if (from is not null)
         {
             var variants = VariantsOf(s, tool, from.Style).Select(v => ChoiceOf(s, tool, from.Style, v)).ToList();
+            var marked = variants.Where(o => IsFavoriteVariant(s, tool, o.Style, o.Variant)).ToList();
+            variants.RemoveAll(marked.Contains);
+            Add("Favorites", marked, favorite: true);
             var own = from.Style as PlayerStyle;
             if (own is not null) Add("As you saved it", variants.Where(o => o.Variant == own.Variants[0]));
             Add(own?.Parent is { } parent ? $"From {parent.Name}" : "Made for this style", variants.Where(o => o.Variant is { Own: null, IsBiome: false }));
@@ -106,7 +110,7 @@ internal sealed partial class PlannerMode
         }
         var inHand = RowInHand(rows, from, styles);
 
-        const float w = 408, sectionH = 31;
+        const float w = 452, sectionH = 31;
         var sections = rows.Count(r => r.Section.Length > 0);
         // The variants of a style move a little closer together where that saves scrolling.
         var room = _bottom - _pickerField.Y - _pickerField.H - 4 - sections * sectionH - 8;
@@ -131,22 +135,28 @@ internal sealed partial class PlannerMode
         var at = g.BeginScroll("S.list", x + 4, y + 4, w - 8, h - 8);
         float rx = x + 6, rw = all > h ? w - 24 : w - 12;
         int chosen = -1, mark = -1, delete = -1;
+        var named = false;
         for (var i = 0; i < rows.Count; i++)
         {
-            var (choice, section, count) = rows[i];
+            var (choice, section, count, favorite) = rows[i];
             if (section.Length > 0)
             {
                 g.Heading(section, rx + 6, at + sectionH / 2 + 2, rw - 12, $"{count}");
                 at += sectionH;
             }
             if (_pickerOpened && i == inHand) g.ScrollTo(at, rowH);
-            var own = styles ? choice.Saved : choice.Variant.Own is not null && !(choice.Saved && choice.Variant == choice.Style.Variants[0]);
-            var asked = own && _trashAsked == choice.FullName;
-            var hitW = !own ? rw : asked ? rw - 166 : rw - 42;
-            var star = styles && StarHit($"S.{i}.star", rx + 8, at + 6);
-            var hit = g.Hit($"S.{i}", rx, at, hitW, rowH - 1);
+            // The bin is only for what can go by itself: not for how a style was saved, which has a name all the same.
+            var own = styles ? choice.Saved : choice.Variant.Own is not null;
+            var goes = own && (styles || !choice.Saved || choice.Variant != choice.Style.Variants[0]);
+            var asked = goes && _trashAsked == choice.FullName;
+            var naming = _rowNaming is { } row && row.IsOf(choice) ? row : null;
+            var toolsW = (own ? 38 : 0) + (goes ? 38 : 0);
+            var hitW = asked ? rw - 166 : rw - toolsW;
+            var starY = at + (styles ? 6 : (rowH - 27) / 2);
+            var star = naming is null && StarHit($"S.{i}.star", rx + (styles ? 8 : 6), starY);
+            var hit = naming is null ? g.Hit($"S.{i}", rx, at, hitW, rowH - 1) : default;
             if (hit.Clicked) chosen = i;
-            if (star || (styles && _favoritePressed && (hit.Hovered || hit.Focused))) mark = i;
+            if (star || (_favoritePressed && (hit.Hovered || hit.Focused))) mark = i;
             if (!styles && (hit.Hovered || hit.Focused)) _madeOfCard = (new(tool, choice.Road, choice.Plot), choice, x + w + 8, at);
             if (g.InView(at, rowH))
             {
@@ -163,20 +173,27 @@ internal sealed partial class PlannerMode
                 {
                     DrawCutaway(rx + 8, at + 6, 84, 44, choice.Road, choice.Plot, person: false);
                     g.Outline(rx + 8, at + 6, 84, 44, GameLook.Divider);
-                    DrawStar(rx + 8, at + 6, choice.Favorite, hit.Hovered || hit.Focused);
-                    if (on && !asked) g.Icon(Icon.Check, right - 9, at + 19, 18, GameLook.Trim);
-                    g.Text(choice.Name, rx + 104, at + 18, 18, GameLook.Ink, bold: true, maxW: right - 26 - rx - 104);
-                    g.Text(AcrossText(choice.Road, choice.Plot), rx + 104, at + 39, 15.5f, GameLook.Sub, maxW: right - rx - 104);
+                    DrawStar(rx + 8, starY, favorite, hit.Hovered || hit.Focused);
+                    if (on && !asked && naming is null) g.Icon(Icon.Check, right - 9, at + 19, 18, GameLook.Trim);
+                    if (naming is null) g.Text(choice.Name, rx + 104, at + 18, 18, GameLook.Ink, bold: true, maxW: right - 26 - rx - 104);
+                    if (naming is null) g.Text(AcrossText(choice.Road, choice.Plot), rx + 104, at + 39, 15.5f, GameLook.Sub, maxW: right - rx - 104);
                 }
-                else
+                else if (naming is null)
                 {
                     var icons = asked ? right : right - DrawBlocks(new(tool, choice.Road, choice.Plot), right, at + rowH / 2 - 1);
-                    if (on) g.Icon(Icon.Check, rx + 20, at + rowH / 2 - 1, 17, GameLook.Trim);
+                    if (on && !favorite && !hit.Hovered && !hit.Focused) g.Icon(Icon.Check, rx + 19, at + rowH / 2 - 1, 17, GameLook.Trim);
+                    DrawStar(rx + 6, starY, favorite, hit.Hovered || hit.Focused);
                     g.Text(choice.Variant.Name, rx + 36, at + rowH / 2 - 1, 18, GameLook.Ink, bold: true, maxW: icons - rx - 44);
                 }
                 if (hit.Focused) g.Outline(rx, at, rw, rowH - 1, GameLook.Gold, 2);
             }
-            if (asked)
+            if (naming is not null)
+            {
+                var nx = rx + (styles ? 100 : 30);
+                named = DrawRowNaming(naming, nx, at + (rowH - 35) / 2, rx + rw - 6 - nx);
+                if (named && g.ShowFocus) g.WantFocus($"S.{i}.name", $"S.{i}");
+            }
+            else if (asked)
             {
                 var by = at + (rowH - 37) / 2;
                 if (g.Button($"S.{i}.yes", rx + rw - 162, by, 82, 36, "Delete", GameLook.Look.Danger, size: 16)) delete = i;
@@ -184,7 +201,15 @@ internal sealed partial class PlannerMode
             }
             else if (own)
             {
-                var bin = g.Hit($"S.{i}.bin", rx + rw - 40, at, 40, rowH - 1);
+                var pencil = g.Hit($"S.{i}.name", rx + rw - toolsW, at, 38, rowH - 1);
+                g.Tooltip($"Rename {(styles ? choice.Name : choice.Variant.Name)}");
+                g.Icon(Icon.Edit, rx + rw - toolsW + 19, at + rowH / 2 - 1, 18, pencil.Hovered ? GameLook.Ink : GameLook.Muted);
+                if (pencil.Focused) g.Outline(rx + rw - toolsW + 1, at + 4, 36, rowH - 9, GameLook.Gold, 2);
+                if (pencil.Clicked) StartNaming(choice, styles);
+            }
+            if (goes && !asked && naming is null)
+            {
+                var bin = g.Hit($"S.{i}.bin", rx + rw - 38, at, 38, rowH - 1);
                 g.Tooltip($"Delete {(styles ? choice.Name : choice.Variant.Name)}");
                 g.Icon(Icon.Trash, rx + rw - 20, at + rowH / 2 - 1, 20, bin.Hovered ? GameLook.Bad : GameLook.Muted);
                 if (bin.Focused) g.Outline(rx + rw - 38, at + 4, 36, rowH - 9, GameLook.Gold, 2);
@@ -196,7 +221,13 @@ internal sealed partial class PlannerMode
         g.Ui.EndChild();
         _pickerOpened = false;
 
-        if (mark >= 0) ToggleFavorite(s, tool, rows[mark].Choice.Name);
+        if (_typing is not null) return; // the letters lie over it
+        if (named) TakeRowName(s, tool);
+        if (mark >= 0)
+        {
+            if (styles) ToggleFavorite(s, tool, rows[mark].Choice.Name);
+            else ToggleFavoriteVariant(s, tool, rows[mark].Choice);
+        }
         if (delete >= 0)
         {
             var gone = rows[delete].Choice;
@@ -212,6 +243,7 @@ internal sealed partial class PlannerMode
         }
         else if (_pressed && !PointerIn(x, y, w, h))
         {
+            TakeRowName(s, tool);
             _picker = Picker.None;
         }
     }

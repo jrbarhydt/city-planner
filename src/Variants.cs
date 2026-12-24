@@ -40,6 +40,13 @@ internal sealed partial class PlannerMode
     private List<StyleVariant> VariantsOf(PlannerClientConfig s, PlannerTool tool, PlanStyle style) =>
         [.. style.Variants.Take(style.OwnCount), .. SavedVariantsOf(s, tool, style), .. style.Variants.Skip(style.OwnCount)];
 
+    /// <summary>The same in the order of the list and the arrows: favorites first.</summary>
+    private List<StyleVariant> VariantsInOrder(PlannerClientConfig s, PlannerTool tool, PlanStyle style)
+    {
+        var all = VariantsOf(s, tool, style);
+        return s.FavoriteVariants.Count == 0 ? all : [.. all.OrderBy(v => IsFavoriteVariant(s, tool, style, v) ? 0 : 1)];
+    }
+
     /// <summary>What a name stands for, or what "Street, Cobble, Dirt Curb" was made from.</summary>
     private (PlanStyle Style, StyleVariant Variant, int Length)? Named(PlannerClientConfig s, PlannerTool tool, string name) =>
         PlanStyle.Named(OwnStyles(s, tool).Concat(BuiltInStyles(tool)), name, style => SavedVariantsOf(s, tool, style));
@@ -219,7 +226,7 @@ internal sealed partial class PlannerMode
     private void StepVariant(PlannerClientConfig s, PlannerTool tool, int step)
     {
         if (StyleBehind(s, tool, ActiveName(s, tool)) is not { } from) return;
-        var all = VariantsOf(s, tool, from.Style);
+        var all = VariantsInOrder(s, tool, from.Style);
         UseVariant(s, tool, ChoiceOf(s, tool, from.Style, all[(all.IndexOf(from.Variant) + step + all.Count) % all.Count]));
     }
 

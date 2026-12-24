@@ -39,7 +39,8 @@ Plan and build roads across your Enshrouded bases from a top-down topographic ma
   - `Ctrl` + `C` / `Ctrl` + `V`: copy the selected parts and paste them where the mouse is, also into another style
   - Double-click a part or a material above the list: show that material in the list
   - `Shift` + Click: select several parts, to move, duplicate, reset, delete or give a material to all of them at once
-  - Click the star on a style or material, or press `F` with the mouse on it: make it a favorite (also in the Style list)
+  - Click the star on a style, variant or material, or press `F` with the mouse on it: make it a favorite (also in the Style and Variant lists)
+  - Click the pencil next to one of your own in the Style or Variant list: give it another name
   - `Del`: delete the selected parts · `Z` / `Backspace`: undo · `E`: back to the map
 - **3D view (keyboard & mouse):**
   - `M`: switch between 2D map and 3D view
@@ -53,7 +54,7 @@ Plan and build roads across your Enshrouded bases from a top-down topographic ma
   - Map: Left stick / D-pad: move the cursor · Right stick: pan, press it for the 3D view or the 2D map · `LT` / `RT`: zoom · `Y`: toggle grid
   - Map: `A`: place a point, or edit what is under the cursor; hold it to move a point, a gate or a plot · `B`: finish road / stop editing · `X`: undo, or remove the gate under the cursor
   - 3D view: Left stick / D-pad: pan · Right stick: turn and tilt · `A` works at the center of the view
-  - Panels: D-pad or left stick: choose, left and right change a value · `A`: press · `Y`: make a style or material a favorite, or open a part's menu · Right stick: scroll
+  - Panels: D-pad or left stick: choose, left and right change a value · `A`: press · `Y`: make a style, variant or material a favorite, or open a part's menu · Right stick: scroll
   - Names and the search: `A` opens letters on the screen
   - Cross-section: Left stick: choose a part · D-pad: move it · `A`: its menu, with materials and more · Right stick: move the picture · `LT` / `RT`: zoom · `Y`: fit · `X`: undo
 

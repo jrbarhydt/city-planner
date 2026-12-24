@@ -161,6 +161,12 @@ public sealed class PlannerClientConfig
     [Comment("Favorite styles, for example \"Roads: City Avenue\".")]
     public List<string> FavoriteStyles { get; set; } = [];
 
+    [Comment("Favorite variants of styles, for example \"Roads: Street, Lantern\".")]
+    public List<string> FavoriteVariants { get; set; } = [];
+
+    [Comment("Styles and variants that were renamed: the tool, the old name and the new one. What was built before keeps its style that way.")]
+    public List<string> RenamedStyles { get; set; } = [];
+
     [Comment("The variant last used of each style, for example \"Roads: Street, Lantern\".")]
     public List<string> StyleVariants { get; set; } = [];
 }

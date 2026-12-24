@@ -508,6 +508,7 @@ internal sealed partial class PlannerMode(
         if (!snapshot.Last) return;
         var items = _networkParts;
         _networkParts = [];
+        FollowRenames(config.Value, items);
         UseNewStyleNames(config.Value, items);
         _networkItems = items;
     }

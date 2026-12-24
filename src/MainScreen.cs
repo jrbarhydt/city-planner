@@ -229,6 +229,11 @@ internal sealed partial class PlannerMode
             _naming = null; // the part keeps its name
             return true;
         }
+        if (esc && _picker != Picker.None && _rowNaming is { Typing: true })
+        {
+            _rowNaming = null; // and so does the style
+            return true;
+        }
         if (!canClose || typing) return true;
         if (close)
         {
@@ -400,6 +405,7 @@ internal sealed partial class PlannerMode
         var open = _viewMenuOpen || _picker != Picker.None;
         _viewMenuOpen = false;
         _picker = Picker.None;
+        _rowNaming = null;
         return open;
     }
 

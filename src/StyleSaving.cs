@@ -213,6 +213,11 @@ internal sealed partial class PlannerMode
             origin = own.Origin;
         }
 
+        // Saved over: the name that the player gave to how it is saved stays.
+        if (from is { Style: PlayerStyle { Origin.Start: { Length: > 0 } start } same } && same.Name.Equals(name, StringComparison.OrdinalIgnoreCase) &&
+            origin.Start.Length == 0 && same.Parent?.Variants.Any(v => v.Name == start) != true)
+            origin = origin with { Start = start };
+
         // Each part keeps the material it has now, also where it only follows another part.
         var blocks = inHand.Length > 0 ? PartBlocks.From(d.Road, d.Plot) : BlocksToKeep(d, from);
         var kept = d.Plot is { } plot
@@ -303,6 +308,7 @@ internal sealed partial class PlannerMode
     private void DeleteSavedStyle(PlannerClientConfig s, PlannerTool tool, string name)
     {
         s.StyleVariants.RemoveAll(o => IsVariantOf(s, tool, name, o));
+        s.FavoriteVariants.RemoveAll(o => IsVariantOf(s, tool, name, o));
         SavedStyles(s, tool).RemoveAll(raw => IsKeptAs(raw, name));
         s.CustomVariants.RemoveAll(raw => IsVariantKept(raw, tool, name));
         s.StyleOrigins.RemoveAll(raw => StyleOrigin.IsFor(raw, tool, name));
@@ -315,6 +321,7 @@ internal sealed partial class PlannerMode
     {
         s.CustomVariants.RemoveAll(raw => IsVariantKept(raw, tool, style, name));
         s.StyleVariants.RemoveAll(o => IsKeyOf(o, tool, $"{style}, {name}"));
+        s.FavoriteVariants.RemoveAll(o => IsKeyOf(o, tool, $"{style}, {name}"));
         SaveConfigLater();
         log.Info($"deleted {ToolNoun(tool).ToLowerInvariant()} variant '{style}, {name}'");
     }

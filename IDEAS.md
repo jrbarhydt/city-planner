@@ -13,10 +13,12 @@
 - Styles and variants: a style is the shape, a variant its set of materials, with a few of its own and one for each biome. Each has its own list, from narrow to wide, and saving tells a new variant from a new style.
 - Names for parts: the pencil next to a part's name in its right-click menu.
 - A saved style keeps the variants of the style it was made from, without the one that was changed.
+- Other names for saved styles and variants (the pencil in their lists), also for what is built with them already, and favorite variants.
 - Height for roads, canals and bridges in the main menu, as plots have it, with ramps at the ends of a road.
 - Live 3D bird's-eye view (`Kiln.Camera`) with planning, Info Views and the snap grid drawn over the real base.
 
 ## Open Ideas
+- **Closing a crossing:** When one of two crossing roads is deleted, the other keeps the opening in its curbs and sidewalks until it is changed and built again. Offer to close it, or close it at once.
 - **Height for a single point:** Raise or lower one point of a road, so that a road can climb where the player wants it to.
 - **3D preview under roofs:** The map only knows the highest surface, so the 3D preview of a road under a roof is drawn on top of the roof and in red, even though it builds correctly on the ground. Send the ground height to the preview too.
 - **More in the right-click menu of a part:** swap a material in the whole style at once, copy the look of one part to another, and lock a part so it can't be moved by accident.

@@ -12,7 +12,7 @@ internal sealed partial class PlannerMode
     private sealed class PlacingStyle(PlannerClientConfig s)
     {
         private readonly List<string> _boxes = [.. s.CurrentBoxes], _canalBoxes = [.. s.CurrentCanalBoxes], _bridgeBoxes = [.. s.CurrentBridgeBoxes];
-        private readonly string _road = s.ActivePreset, _canal = s.ActiveCanalPreset, _bridge = s.ActiveBridgePreset, _plot = s.ActivePlotPreset;
+        private string _road = s.ActivePreset, _canal = s.ActiveCanalPreset, _bridge = s.ActiveBridgePreset, _plot = s.ActivePlotPreset;
         private readonly string _plotProfile = s.CurrentPlotProfile;
         private readonly bool _hug = s.HugTerrain, _seal = s.SealCanalEnds, _levelEnds = s.RoadLevelEnds;
         private readonly int _roadHeight = s.RoadHeightCells, _canalHeight = s.CanalHeightCells;
@@ -37,6 +37,14 @@ internal sealed partial class PlannerMode
             s.SelectedMaterial = _material;
             s.RoadWidthMetres = _width;
             _bridgeSpec.SaveToConfig(s);
+        }
+
+        public void Rename(Func<PlannerTool, string, string> now)
+        {
+            _road = now(PlannerTool.Roads, _road);
+            _canal = now(PlannerTool.Canals, _canal);
+            _bridge = now(PlannerTool.Bridges, _bridge);
+            _plot = now(PlannerTool.Plots, _plot);
         }
 
         private static void Fill(List<string> list, List<string> from)

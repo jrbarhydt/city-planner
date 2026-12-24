@@ -2,7 +2,7 @@ using Kiln;
 
 namespace CityPlanner;
 
-/// <summary>Favorite materials and styles, and the materials used last.</summary>
+/// <summary>Favorite materials, styles and variants, and the materials used last.</summary>
 internal sealed partial class PlannerMode
 {
     private const int MaxRecent = 12;
@@ -23,6 +23,19 @@ internal sealed partial class PlannerMode
 
     private static bool IsFavorite(PlannerClientConfig s, PlannerTool tool, string style) =>
         s.FavoriteStyles.Exists(o => IsKeyOf(o, tool, style));
+
+    private void ToggleFavoriteVariant(PlannerClientConfig s, PlannerTool tool, StyleChoice choice)
+    {
+        var name = VariantKey(choice.Style, choice.Variant);
+        if (s.FavoriteVariants.RemoveAll(o => IsKeyOf(o, tool, name)) == 0) s.FavoriteVariants.Add($"{tool}: {name}");
+        SaveConfigLater();
+    }
+
+    private static bool IsFavoriteVariant(PlannerClientConfig s, PlannerTool tool, PlanStyle style, StyleVariant variant) =>
+        s.FavoriteVariants.Count > 0 && VariantKey(style, variant) is var name && s.FavoriteVariants.Exists(o => IsKeyOf(o, tool, name));
+
+    /// <summary>With the name of the variant every time. A saved style in the variant it starts with is only called like the style.</summary>
+    private static string VariantKey(PlanStyle style, StyleVariant variant) => $"{style.Name}, {variant.Name}";
 
     private static bool IsKeyOf(string kept, PlannerTool tool, string style) =>
         kept.Equals($"{tool}: {style}", StringComparison.OrdinalIgnoreCase);

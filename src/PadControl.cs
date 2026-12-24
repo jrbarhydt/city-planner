@@ -526,5 +526,5 @@ internal sealed partial class PlannerMode
     private bool IsOnPartRow => _padPanel == PadPanel.Right && _tab != PlannerTab.Map && _g.At.StartsWith("D.part.", StringComparison.Ordinal);
 
     /// <summary>On a list of styles or materials Y marks a favorite.</summary>
-    private bool PadMarksFavorite() => _picker != Picker.None ? PicksStyle : _tab != PlannerTab.Map && _padPanel == PadPanel.Materials;
+    private bool PadMarksFavorite() => _picker != Picker.None || (_tab != PlannerTab.Map && _padPanel == PadPanel.Materials);
 }
