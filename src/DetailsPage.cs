@@ -3,7 +3,7 @@ using Kiln;
 
 namespace CityPlanner;
 
-/// <summary>The Details page: the styles on the left, the cross-section and its materials in the middle, the parts and all
+/// <summary>The Details page: the style and saving it on the left, the cross-section and its materials in the middle, the parts and all
 /// options on the right. Sizes are in <see cref="GameLook"/>'s units.</summary>
 internal sealed partial class PlannerMode
 {
@@ -14,7 +14,6 @@ internal sealed partial class PlannerMode
     private PlannerTool _partTool; // the tool that the selected part belongs to
     private int _partNames;
     private float _partsHeight;   // of what the right side holds, in the last frame
-    private string _trashAsked = ""; // the saved style whose bin was clicked once
     private readonly List<RoadMaterial> _shownMaterials = [];
     private (byte Material, long At, Vector2 Where) _quickUsed; // clicked last in the row above the list
     private bool _quickTwice;     // and now once more
@@ -34,16 +33,16 @@ internal sealed partial class PlannerMode
         var rightX = _w - 24 - RightW - 36;
         var midW = rightX - 12 - midX;
         var materialsH = Math.Clamp((_bottom - PanelTop) * 0.33f, 306, 380);
-        if (!DrawStylesPanel(s, d)) return;
+        if (!DrawStylePanel(s, d)) return;
         DrawCrossSectionPanel(s, d, midX, PanelTop, midW, _bottom - PanelTop - materialsH - 12);
         DrawMaterialsPanel(s, d, midX, _bottom - materialsH, midW, materialsH, creative);
         DrawPartsPanel(s, d, rightX, PanelTop, RightW + 48, _bottom - PanelTop);
     }
 
-    // ---- left: styles ----
+    // ---- left: the style, what it is made of, and saving it ----
 
     /// <summary>False when another tool was chosen: its page starts in the next frame.</summary>
-    private bool DrawStylesPanel(PlannerClientConfig s, Draft d)
+    private bool DrawStylePanel(PlannerClientConfig s, Draft d)
     {
         var g = _g;
         g.Group = (int)PadPanel.Left;
@@ -54,169 +53,129 @@ internal sealed partial class PlannerMode
             _tab = DetailsTabOf(_tool);
             return false;
         }
-        var y = DrawSaveCard(s, d, 186) + 22;
-        var end = _bottom - 22;
-        if (_stylesOpen == StylesOpen.AutoBridge)
-        {
-            DrawStyleList(s, y, end);
-            return true;
-        }
-
-        var styles = StylesFor(s, _tool);
-        var active = ActiveName(s, _tool);
-        var from = IndexOfStyle(styles, StyleBehind(s, _tool, active));
-        // Favorites, the player's own, and the ones that come with the mod.
-        int favorites = styles.Count(o => o.Favorite), own = styles.Count(o => o is { Favorite: false, Saved: true }), builtIn = styles.Count - favorites - own;
-        var ownNote = !styles.Exists(o => o.Saved);
-
-        const float rowH = 57;
-        var height = styles.Count * rowH + (favorites > 0 ? 36 : 0) + (own > 0 ? 36 : ownNote ? 82 : 0) + (builtIn > 0 ? 36 : 0);
-        y -= 14;
-        var rowW = height > end - y ? LeftW - 14 : LeftW;
-        var at = g.BeginScroll("L.styles", LeftX - 4, y, LeftW + 8, end - y);
-        var top = at;
-        StyleChoice? chosen = null;
-        var delete = "";
-        var mark = "";
-        void Section(string title, int count)
-        {
-            at += at > top ? 20 : 16;
-            g.Heading(title, LeftX, at, rowW, $"{count}");
-            at += 16;
-        }
-        for (var i = 0; i < styles.Count; i++)
-        {
-            if (i == 0 && favorites > 0) Section("Favorites", favorites);
-            if (i == favorites && own > 0) Section("Your styles", own);
-            if (i == favorites && ownNote)
-            {
-                Section("Your styles", 0);
-                g.Wrapped("Change something and press Save to keep it here.", LeftX, at + 3, rowW - 12, 16, GameLook.Sub);
-                at += 46;
-            }
-            if (i == favorites + own) Section("Built in", builtIn);
-            var style = styles[i];
-            var asked = style.Saved && style.Name == _trashAsked;
-            var hitW = !style.Saved ? rowW : asked ? rowW - 166 : rowW - 44;
-            var star = StarHit($"L.styles.{i}.star", LeftX + 9, at + 6);
-            var hit = g.Hit($"L.styles.{i}", LeftX, at, hitW, rowH - 1);
-            if (hit.Clicked) chosen = style;
-            if (star || (_favoritePressed && (hit.Hovered || hit.Focused))) mark = style.Name;
-            if (g.InView(at, rowH))
-            {
-                var on = i == from;
-                if (hit.Hovered) g.Rect(LeftX, at, rowW, rowH - 1, GameLook.Hover);
-                if (on)
-                {
-                    g.Rect(LeftX, at, rowW, rowH - 1, GameLook.SelBar.WithAlpha(46));
-                    g.Rect(LeftX, at, 4, rowH - 1, GameLook.SelBar);
-                }
-                g.Line(LeftX, at + rowH - 1, rowW, GameLook.RowLine);
-                DrawCutaway(LeftX + 9, at + 6, 84, 44, style.Road, style.Plot, person: false);
-                g.Outline(LeftX + 9, at + 6, 84, 44, GameLook.Divider);
-                DrawStar(LeftX + 9, at + 6, style.Favorite, hit.Hovered || hit.Focused);
-                g.Text(style.Name, LeftX + 104, at + 18, 18, GameLook.Ink, bold: true, maxW: hitW - 112);
-                if (!asked) g.Text(AcrossText(style.Road, style.Plot), LeftX + 104, at + 39, 15.5f, GameLook.Sub, maxW: hitW - 112);
-                if (hit.Focused) g.Outline(LeftX, at, rowW, rowH - 1, GameLook.Gold, 2);
-            }
-            if (asked)
-            {
-                if (g.Button($"L.styles.{i}.yes", LeftX + rowW - 162, at + 10, 82, 36, "Delete", GameLook.Look.Danger, size: 16)) delete = style.Name;
-                if (g.Button($"L.styles.{i}.no", LeftX + rowW - 76, at + 10, 72, 36, "Keep", size: 16)) _trashAsked = "";
-            }
-            else if (style.Saved)
-            {
-                var bin = g.Hit($"L.styles.{i}.bin", LeftX + rowW - 42, at, 42, rowH - 1);
-                g.Tooltip($"Delete {style.Name}");
-                g.Icon(Icon.Trash, LeftX + rowW - 21, at + rowH / 2 - 1, 20, bin.Hovered ? GameLook.Bad : GameLook.Muted);
-                if (bin.Focused) g.Outline(LeftX + rowW - 40, at + 6, 38, 44, GameLook.Gold, 2);
-                if (bin.Clicked) _trashAsked = style.Name;
-            }
-            at += rowH;
-        }
-        g.EndScroll(Math.Max(at, top + height));
-        if (mark.Length > 0) ToggleFavorite(s, _tool, mark);
-
-        if (delete.Length > 0)
-        {
-            DeleteSavedStyle(s, _tool, delete);
-            _trashAsked = "";
-        }
-        if (chosen is null) return true;
-        _trashAsked = "";
-        _nameTyped = false;
-        chosen.Choose(s);
+        var y = DrawStyleCard(s, 186) + 24;
+        DrawMadeOf(d, y, DrawSaveBox(s, _bottom - 22) - 12);
         return true;
     }
 
-    /// <summary>The style in hand, its name, and keeping it. Returns where the card ends.</summary>
-    private float DrawSaveCard(PlannerClientConfig s, Draft d, float y)
+    /// <summary>The blocks of the style. One that is clicked selects the parts that have it.</summary>
+    private void DrawMadeOf(Draft d, float y, float end)
     {
         var g = _g;
-        const float inX = LeftX + 12, inW = LeftW - 24;
+        const float rowH = 47;
+        var made = MadeOf(d);
+        g.Heading("Made of", LeftX, y, LeftW, made.Count == 1 ? "1 block" : $"{made.Count} blocks");
+        y += 14;
+        var at = g.BeginScroll("L.made", LeftX - 4, y, LeftW + 8, end - y);
+        var w = made.Count * rowH > end - y ? LeftW - 14 : LeftW;
+        for (var i = 0; i < made.Count; i++)
+        {
+            var (material, parts) = made[i];
+            var hit = g.Hit($"L.made.{i}", LeftX, at, w, rowH - 1);
+            if (hit.Clicked) SelectParts(parts);
+            if (g.InView(at, rowH))
+            {
+                if (hit.Hovered || hit.Focused) g.Rect(LeftX, at, w, rowH - 1, GameLook.Hover);
+                if (parts.TrueForAll(IsChosen) && parts.Count == _alsoParts.Count + 1)
+                {
+                    g.Rect(LeftX, at, w, rowH - 1, GameLook.SelBar.WithAlpha(46));
+                    g.Rect(LeftX, at, 4, rowH - 1, GameLook.SelBar);
+                }
+                g.Line(LeftX, at + rowH - 1, w, GameLook.RowLine);
+                g.ItemIcon(FindMaterialItemId(material), LeftX + 28, at + rowH / 2 - 1, 36);
+                g.Text(ResolveMaterialName(material), LeftX + 56, at + 14, 17.5f, GameLook.Ink, bold: true, maxW: w - 62);
+                g.Text(PartNames(d, parts), LeftX + 56, at + 33, 15.5f, GameLook.Sub, maxW: w - 62);
+                if (hit.Focused) g.Outline(LeftX, at, w, rowH - 1, GameLook.Gold, 2);
+            }
+            at += rowH;
+        }
+        g.EndScroll(at);
+    }
+
+    /// <summary>Saves what is changed: as a variant when it is only the materials, as a style when the shape is another.
+    /// Returns where the box starts.</summary>
+    private float DrawSaveBox(PlannerClientConfig s, float bottom)
+    {
+        var g = _g;
+        const float inX = LeftX + 13, inW = LeftW - 26;
+        var d = DraftOf(s, _tool); // the style card may just have changed it
         var active = ActiveName(s, _tool);
         var from = StyleBehind(s, _tool, active);
-        var what = from is null ? "New" : Difference(d, from);
-        var changed = what is not null;
-        var noun = ToolNoun(_tool).ToLowerInvariant();
+        string? shape = from is null ? "New" : ShapeDifference(d, from), materials = from is null ? null : MaterialDifference(d, from);
+        var save = _savePressed;
+        _savePressed = false;
 
         // A name the player wrote stays until another style or item is in hand.
-        var writtenFor = $"{_tool} {from?.Name} {_edited?.GetHashCode()}";
-        if (writtenFor != _nameFieldFor) _nameTyped = false;
-        _nameFieldFor = writtenFor;
-        var given = from is null ? (active.Length > 0 && !active.StartsWith("Custom ", StringComparison.Ordinal) ? active : $"My {ToolNoun(_tool)}")
-            : !changed || from.Saved ? from.FullName
-            : NewName(s, _tool, from.Name, what!);
-        if (!_nameTyped) _nameField = given;
-        var name = _nameField.Replace("::", ":").Trim();
-        var isBuiltIn = IsBuiltInName(_tool, name);
-        var renamed = from is not null && !name.Equals(from.FullName, StringComparison.OrdinalIgnoreCase);
-        var canSave = name.Length > 0 && !isBuiltIn && (changed || renamed);
-
-        var end = y + 358;
-        var editing = _edited is not null;
-        g.Box(LeftX, y, LeftW, end - y, GameLook.Dark, editing ? GameLook.Gold : GameLook.Edge);
-        if (_edited is { } item)
-        {
-            g.Rect(LeftX, y, LeftW, 37, GameLook.Gold);
-            g.Icon(Icon.Edit, LeftX + 24, y + 18, 21, GameLook.FocusInk);
-            g.Text($"Editing {ItemName(item)}", LeftX + 43, y + 18, 19, GameLook.FocusInk, bold: true);
-            g.Text(ReplacingId(item) != 0 ? "Built" : IsJustDrawn ? "Just drawn" : "Planned", LeftX + LeftW - 13, y + 18, 16, GameLook.FocusInk, align: 1);
-        }
-        else
-        {
-            g.Heading(changed ? "Changed" : "Now placing", inX, y + 18, inW, changed ? $"For new {noun}s" : from!.Saved ? "Your style" : "Built in");
-        }
-
-        var at = y + 45;
-        DrawCutaway(inX, at, inW, 132, d.Road, d.Plot, lift: HeightFor(s, _tool));
-        g.Outline(inX, at, inW, 132, GameLook.Divider);
-        at += 132;
-        DrawVariantRow(s, _tool, inX - 6, at, inW + 12);
-        at += GameLook.RowHeight + 5;
-        if (g.TextField("L.name", inX, at, inW, 40, ref _nameField, "Name", 19, lit: canSave, MaxStyleName, end: Icon.Edit)) _nameTyped = true;
-        at += 54;
-        var note = isBuiltIn && changed ? "A built-in style has that name"
-            : changed && from is null ? "Not saved"
-            : changed && from!.Saved ? renamed ? "Saves as a new style" : "Changed since you saved it"
-            : changed ? $"Not saved. Based on {from!.FullName}"
-            : renamed && canSave ? "Saves under the new name"
-            : from!.Saved ? "Saved in Your Styles" : "No changes";
-        g.Icon(changed || canSave ? Icon.Info : Icon.Check, inX + 10, at, 18, changed || canSave ? GameLook.Gold : GameLook.Sub);
-        g.Text(note, inX + 26, at, 16.5f, changed || canSave ? GameLook.Gold : GameLook.Sub, maxW: inW - 28);
-        at += 21;
-        if (g.Button("L.save", inX, at, 188, 44, "Save", canSave ? GameLook.Look.Main : GameLook.Look.Plain, Icon.Save, pad: UiPadButton.Menu, enabled: canSave) || (_savePressed && canSave))
-            SaveStyle(s, d, name);
-        _savePressed = false;
-        g.Tooltip(canSave ? $"Keeps {name} in Your Styles. You can also build with it without saving." : "Lights up when you change something.");
-        if (g.Button("L.unchange", inX + 196, at, inW - 196, 44, "Undo Changes", enabled: changed && (from is not null || _styleBefore.Count > 0), size: 16))
+        var writtenFor = $"{_tool} {from?.FullName} {_edited?.GetHashCode()}";
+        if (writtenFor != _nameFieldFor)
         {
             _nameTyped = false;
-            if (from is not null) from.Choose(s);
+            _saveAsStyle = null;
+        }
+        _nameFieldFor = writtenFor;
+
+        if (shape is null && materials is null)
+        {
+            _nameTyped = false;
+            _saveAsStyle = null;
+            const string how = "Change a material to save a variant of your own, or a part's size to save a style of your own.";
+            var textH = g.WrappedHeight(how, inW, 16);
+            var small = bottom - textH - 48;
+            g.Box(LeftX, small, LeftW, bottom - small, GameLook.Dark, GameLook.Edge);
+            g.Heading("Save", inX, small + 19, inW, "No changes");
+            g.Wrapped(how, inX, small + 36, inW, 16, GameLook.Sub);
+            return small;
+        }
+
+        var y = bottom - 246;
+        g.Box(LeftX, y, LeftW, bottom - y, GameLook.Dark, GameLook.Gold);
+        g.Heading("Save", inX, y + 19, inW, "Not saved", GameLook.Gold);
+
+        var asStyle = shape is not null || _saveAsStyle == true;
+        g.Text("As a", inX, y + 54, 18, GameLook.Ink);
+        string[] kinds = ["Variant", "Style"];
+        var kind = g.Segment("L.saveas", inX + inW - g.SegmentWidth(kinds), y + 36, 36, kinds, asStyle ? 1 : 0, disabled: shape is not null ? 0 : -1);
+        if (kind >= 0)
+        {
+            _saveAsStyle = asStyle = kind == 1;
+            _nameTyped = false;
+        }
+
+        var isOwn = asStyle ? from is { Saved: true } : from!.Variant.Own is not null && !(from.Saved && from.Variant == from.Style.Variants[0]);
+        if (!_nameTyped)
+            _nameField = from is null ? (active.Length > 0 && !active.StartsWith("Custom ", StringComparison.Ordinal) ? active : $"My {ToolNoun(_tool)}")
+                : asStyle ? isOwn ? from.Name : NewName(s, _tool, from.Name, shape ?? materials!)
+                : isOwn ? from.Variant.Name : NewName(s, _tool, from.Name, materials!)[(from.Name.Length + 2)..];
+        var name = _nameField.Replace("::", ":").Trim();
+        var taken = WhoHas(s, _tool, asStyle ? name : $"{from!.Name}, {name}");
+        var replaces = taken is { } t && (asStyle ? t is { Style: PlayerStyle, Variant: null }
+            : ReferenceEquals(t.Style, from!.Style) && t.Variant is { Own: not null } v && !(from.Saved && v == from.Style.Variants[0]));
+        var isFree = taken is null || replaces;
+        var noun = ToolNoun(_tool).ToLowerInvariant();
+        var note = !isFree ? asStyle ? $"There is a {noun} style called {name} already." : $"{from!.Name} has a variant called {name} already."
+            : replaces ? asStyle ? $"Replaces your style {name}." : $"Replaces your variant {name}."
+            : !asStyle ? $"Only materials are changed, so it is a variant of {from!.Name}."
+            : from is null ? "Saves as a style of your own."
+            : shape is not null ? "Its shape is changed, so it is a new style."
+            : "The same shape, as a style of its own.";
+        g.Wrapped(note, inX, y + 80, inW, 16, isFree ? GameLook.Sub : GameLook.Bad);
+
+        var canSave = name.Length > 0 && isFree;
+        // Room for the style's name in front of a variant's.
+        var most = asStyle ? MaxNameTyped : Math.Clamp(MaxFullName - 22 - from!.Name.Length, 12, MaxNameTyped);
+        if (g.TextField("L.name", inX, y + 130, inW, 42, ref _nameField, "Name", 19, lit: canSave, most, end: Icon.Edit)) _nameTyped = true;
+        if (g.Button("L.save", inX, y + 187, 178, 44, "Save", canSave ? GameLook.Look.Main : GameLook.Look.Plain, Icon.Save, pad: UiPadButton.Menu, enabled: canSave) || (save && canSave))
+        {
+            if (asStyle) SaveStyle(s, d, name);
+            else SaveVariant(s, d, from!.Style, name);
+        }
+        if (g.Button("L.unchange", inX + 186, y + 187, inW - 186, 44, "Undo Changes", enabled: from is not null || _styleBefore.Count > 0, size: 16))
+        {
+            if (from is not null) UseStyle(s, _tool, from);
             else UndoStyleChange(s, all: true);
         }
         g.Tooltip(from is not null ? $"Back to {from.FullName} as it was" : "Back to how it was");
-        return end;
+        return y;
     }
 
     // ---- middle: the cross-section ----
@@ -1059,39 +1018,7 @@ internal sealed partial class PlannerMode
         OnPlanEdited(immediatePreview: true);
     }
 
-    // ---- using a style ----
-
-    private void UseBuiltIn(PlannerClientConfig s, PlannerTool tool, BuiltInStyle style, StyleVariant variant)
-    {
-        var made = BuiltInChoice(s, tool, style, variant);
-        CancelCutawayDrag();
-        RememberVariant(s, tool, style, variant);
-        if (made.Plot is { } plot)
-        {
-            ApplyPlotProfileChange(s, plot.Clone(), immediatePreview: true, presetName: made.FullName);
-            return;
-        }
-        var road = made.Road!.Clone();
-        ApplyProfileChange(s, new RoadProfile(road.FallbackMaterial, road.Boxes, road.LevelElevation, sealEnds: !road.LevelElevation || s.SealCanalEnds, road.Bridge),
-            immediatePreview: true, presetName: made.FullName, kind: KindOf(tool));
-    }
-
-    private void ApplyCustomPreset(PlannerClientConfig s, RoadPreset cp, DetailsKind kind = DetailsKind.Road)
-    {
-        var isCanal = kind == DetailsKind.Canal;
-        var fallback = cp.Boxes.FirstOrDefault(b => !b.IsFluidOrAir && b.MaterialId != 0)?.MaterialId ?? (byte)Math.Clamp(s.SelectedMaterial, 0, 255);
-        CancelCutawayDrag();
-        ApplyProfileChange(s, new RoadProfile(fallback, cp.Boxes.Select(b => b with { }).ToList(), levelElevation: isCanal, sealEnds: !isCanal || s.SealCanalEnds,
-            bridge: kind == DetailsKind.Bridge ? cp.Bridge ?? BridgeSpec.FromConfig(s) : null), immediatePreview: true, presetName: cp.Name, kind: kind);
-        EnsureSelectedMaterialAllowed();
-    }
-
-    private void ApplyCustomPlotPreset(PlannerClientConfig s, PlotPreset cp)
-    {
-        CancelCutawayDrag();
-        ApplyPlotProfileChange(s, cp.Profile.Clone(), immediatePreview: true, presetName: cp.Name);
-        EnsureSelectedMaterialAllowed();
-    }
+    // ---- changing a style ----
 
     /// <param name="presetName">Null: the style keeps its name. Empty: it is named after what changed.</param>
     private void ApplyProfileChange(PlannerClientConfig s, RoadProfile profile, bool immediatePreview, string? presetName = "", DetailsKind kind = DetailsKind.Road)

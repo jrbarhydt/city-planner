@@ -10,7 +10,7 @@
 - Bridges tool with Bridge Details cutaway + 2D side-profile preview, walkable arch slopes, grounded spaced piers, and Auto-Bridge 3-way road splitting (`Road -> Bridge -> Road`) over canals, water, and optional ravines.
 - Multi-style unified blueprints, cross-style intersections, and persistent Network editing (click built or planned edges to adjust width live, drag nodes, restyle & rebuild, or remove/Delete with terrain restoration and water clearing).
 - Built-in styles gone over: wider bridges, and 29 more roads, canals, bridges and plots, some with walls of roof tiles without a cap.
-- Styles and variants: a style is the shape, a variant its set of materials, with one for each biome.
+- Styles and variants: a style is the shape, a variant its set of materials, with two or three of its own and one for each biome. Each has its own list, and saving tells a new variant from a new style.
 - Height for roads, canals and bridges in the main menu, as plots have it, with ramps at the ends of a road.
 - Live 3D bird's-eye view (`Kiln.Camera`) with planning, Info Views and the snap grid drawn over the real base.
 

@@ -1,0 +1,217 @@
+namespace CityPlanner;
+
+/// <summary>The styles and their variants by name: which ones there are, what a name stands for, and using one.</summary>
+internal sealed partial class PlannerMode
+{
+    private static IReadOnlyList<PlanStyle> BuiltInStyles(PlannerTool tool) => tool switch
+    {
+        PlannerTool.Canals => RoadPreset.CanalBuiltInSpecs,
+        PlannerTool.Bridges => RoadPreset.BridgeBuiltInSpecs,
+        PlannerTool.Plots => PlotPreset.BuiltInSpecs,
+        _ => RoadPreset.BuiltInSpecs,
+    };
+
+    private readonly Dictionary<string, (SavedVariant Kept, StyleVariant Variant)?> _savedVariants = []; // by how they are kept
+
+    /// <summary>The variants that the player saved for a style.</summary>
+    private IReadOnlyList<StyleVariant> SavedVariantsOf(PlannerClientConfig s, PlannerTool tool, PlanStyle style)
+    {
+        List<StyleVariant>? found = null;
+        foreach (var raw in s.CustomVariants)
+        {
+            if (!_savedVariants.TryGetValue(raw, out var known))
+            {
+                known = SavedVariant.Parse(raw) is { } kept ? (kept, new StyleVariant(kept.Name) { Own = kept.Blocks }) : null;
+                _savedVariants[raw] = known;
+            }
+            if (known is { } v && v.Kept.IsFor(tool, style.Name)) (found ??= []).Add(v.Variant);
+        }
+        return found is null ? [] : found;
+    }
+
+    /// <summary>All variants of a style: its own, the ones that the player saved, and the biomes.</summary>
+    private List<StyleVariant> VariantsOf(PlannerClientConfig s, PlannerTool tool, PlanStyle style) =>
+        [.. style.Variants.Take(style.OwnCount), .. SavedVariantsOf(s, tool, style), .. style.Variants.Skip(style.OwnCount)];
+
+    /// <summary>What a name stands for, or what "Street, Cobble, Dirt Curb" was made from.</summary>
+    private (PlanStyle Style, StyleVariant Variant, int Length)? Named(PlannerClientConfig s, PlannerTool tool, string name) =>
+        PlanStyle.Named(OwnStyles(s, tool).Concat(BuiltInStyles(tool)), name, style => SavedVariantsOf(s, tool, style));
+
+    /// <summary>The style in the variant that a name stands for, or that it was made from.</summary>
+    private StyleChoice? StyleBehind(PlannerClientConfig s, PlannerTool tool, string name) =>
+        Named(s, tool, name) is { } found ? ChoiceOf(s, tool, found.Style, found.Variant) : null;
+
+    /// <summary>The style or variant that has exactly this name.</summary>
+    private (PlanStyle Style, StyleVariant? Variant)? WhoHas(PlannerClientConfig s, PlannerTool tool, string name)
+    {
+        foreach (var style in OwnStyles(s, tool).Concat(BuiltInStyles(tool)))
+        {
+            if (style.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) return (style, null);
+            foreach (var variant in VariantsOf(s, tool, style))
+                if (style.NameWith(variant).Equals(name, StringComparison.OrdinalIgnoreCase)) return (style, variant);
+        }
+        return null;
+    }
+
+    /// <summary>The variant that a style starts with. A biome stays from style to style, so that a town fits together;
+    /// otherwise it is the style's own one that was used last. A style of the player's starts as it was saved.</summary>
+    private StyleVariant FirstVariant(PlannerClientConfig s, PlannerTool tool, PlanStyle style, (PlanStyle Style, StyleVariant Variant, int Length)? inHand)
+    {
+        if (inHand is { } now)
+        {
+            if (ReferenceEquals(now.Style, style)) return now.Variant;
+            if (now.Variant.IsBiome && style is not PlayerStyle && Array.Find(style.Variants, v => v.IsBiome && v.Name == now.Variant.Name) is { } biome) return biome;
+        }
+        var start = $"{tool}: {style.Name}, ";
+        foreach (var kept in s.StyleVariants)
+            if (kept.StartsWith(start, StringComparison.OrdinalIgnoreCase) &&
+                VariantsOf(s, tool, style).Find(v => v.Name.AsSpan().Equals(kept.AsSpan(start.Length), StringComparison.OrdinalIgnoreCase)) is { } last)
+                return last;
+        return style.Variants[0];
+    }
+
+    private static void RememberVariant(PlannerClientConfig s, PlannerTool tool, PlanStyle style, StyleVariant variant)
+    {
+        if (variant.IsBiome) return;
+        var start = $"{tool}: {style.Name}, ";
+        s.StyleVariants.RemoveAll(o => o.StartsWith(start, StringComparison.OrdinalIgnoreCase));
+        if (variant != style.Variants[0]) s.StyleVariants.Add(start + variant.Name);
+    }
+
+    // ---- names from before there were variants ----
+
+    /// <summary>Whether a name is one that the player gave, or begins with one that is at least this long.</summary>
+    private static bool IsOwnName(PlannerClientConfig s, PlannerTool tool, string name, int least)
+    {
+        foreach (var raw in SavedStyles(s, tool))
+            if (SavedName(raw) is var own && own.Length >= least && PlanStyle.Starts(name, own)) return true;
+        foreach (var raw in s.CustomVariants)
+            if (SavedVariant.Parse(raw) is { } v && v.Tool == tool && $"{v.Style}, {v.Name}" is var full && full.Length >= least && PlanStyle.Starts(name, full)) return true;
+        return false;
+    }
+
+    /// <summary>"Cobble Street" is "Street, Cobble" now. A style or variant of the player's own with that name keeps it.</summary>
+    private static string NameNow(PlannerClientConfig s, PlannerTool tool, string name) =>
+        PlanStyle.Named(BuiltInStyles(tool), name) is not { } found || IsOwnName(s, tool, name, found.Length) ? name
+            : found.Style.NameWith(found.Variant) + name[found.Length..];
+
+    private static void UseNewStyleNames(PlannerClientConfig s)
+    {
+        foreach (var tool in Enum.GetValues<PlannerTool>())
+        {
+            SetActiveName(s, tool, NameNow(s, tool, ActiveName(s, tool)));
+            var start = $"{tool}: ";
+            for (var i = 0; i < s.FavoriteStyles.Count; i++)
+            {
+                if (!s.FavoriteStyles[i].StartsWith(start, StringComparison.OrdinalIgnoreCase)) continue;
+                var name = s.FavoriteStyles[i][start.Length..];
+                if (!IsSavedStyle(s, tool, name) && PlanStyle.Named(BuiltInStyles(tool), name) is { } found) s.FavoriteStyles[i] = start + found.Style.Name;
+            }
+        }
+        // Several that were styles of their own can be variants of one now.
+        List<string> favorites = [.. s.FavoriteStyles.Distinct(StringComparer.OrdinalIgnoreCase)];
+        s.FavoriteStyles.Clear();
+        s.FavoriteStyles.AddRange(favorites);
+    }
+
+    private static void UseNewStyleNames(PlannerClientConfig s, List<BuiltNetworkItem> built)
+    {
+        foreach (var item in built)
+        {
+            if (item.Chain is { } c) c.StyleName = NameNow(s, ToolOf(c.Profile), c.StyleName);
+            if (item.Plot is { } p) p.StyleName = NameNow(s, PlannerTool.Plots, p.StyleName);
+        }
+    }
+
+    // ---- using one ----
+
+    /// <summary>Takes a style in hand as it comes, or as it was saved.</summary>
+    private void UseStyle(PlannerClientConfig s, PlannerTool tool, StyleChoice choice)
+    {
+        CancelCutawayDrag();
+        RememberVariant(s, tool, choice.Style, choice.Variant);
+        if (choice.Plot is { } plot)
+        {
+            ApplyPlotProfileChange(s, plot.Clone(), immediatePreview: true, presetName: choice.FullName);
+        }
+        else
+        {
+            var road = choice.Road!.Clone();
+            ApplyProfileChange(s, new RoadProfile(road.FallbackMaterial, road.Boxes, road.LevelElevation, sealEnds: !road.LevelElevation || s.SealCanalEnds, road.Bridge),
+                immediatePreview: true, presetName: choice.FullName, kind: KindOf(tool));
+        }
+        if (choice.Variant.Own is not null) EnsureSelectedMaterialAllowed();
+    }
+
+    /// <summary>Gives the style in hand the materials of another variant. Its parts keep their places and sizes.</summary>
+    private void UseVariant(PlannerClientConfig s, PlannerTool tool, StyleChoice to)
+    {
+        var d = DraftOf(s, tool);
+        var made = new Draft(tool, to.Road, to.Plot);
+        var same = d.Parts.Count == made.Parts.Count;
+        for (var i = 0; same && i < d.Parts.Count; i++) same = d.Parts[i].Kind == made.Parts[i].Kind;
+
+        List<CrossSectionBox> parts = [.. d.Parts];
+        for (var i = 0; i < parts.Count; i++)
+        {
+            var part = parts[i];
+            if (part.IsFluidOrAir) continue;
+            var at = same ? i : made.Parts.FindIndex(b => b.Name == part.Name);
+            if (at < 0) at = made.Parts.FindIndex(b => b.Kind == part.Kind); // one that was added
+            if (at >= 0) parts[i] = part with { MaterialId = made.Parts[at].MaterialId };
+        }
+
+        Draft next;
+        if (d.Plot is { } plot)
+        {
+            var other = to.Plot!;
+            var now = new PlotProfile(other.FallbackMaterial, other.PadMaterial, other.PadFoundationMaterial, plot.PadThicknessCells, plot.FillPadToGround,
+                plot.CarvePadAbove, plot.ElevationOffsetCells, plot.GateWidthCells, parts, plot.Steps, other.StepMaterial, plot.Posts, plot.StepsInside);
+            next = new(tool, null, now);
+        }
+        else
+        {
+            var road = d.Road!;
+            next = new(tool, new RoadProfile(to.Road!.FallbackMaterial, parts, road.LevelElevation, road.SealEnds,
+                road.Bridge is { } bridge ? bridge with { PierMaterialId = to.Road.Bridge?.PierMaterialId ?? 0 } : null), null);
+        }
+        CancelCutawayDrag();
+        RememberVariant(s, tool, to.Style, to.Variant);
+        // What the name says about its shape stays in it.
+        var had = ActiveName(s, tool);
+        var plain = Named(s, tool, had) is { } held && held.Length == had.Length;
+        SetActiveName(s, tool, to.FullName);
+        ApplyDraft(s, next, name: plain ? null : "");
+        if (to.Variant.Own is not null) EnsureSelectedMaterialAllowed();
+    }
+
+    private void StepStyle(PlannerClientConfig s, PlannerTool tool, int step)
+    {
+        var styles = StylesFor(s, tool);
+        var from = IndexOfStyle(styles, StyleBehind(s, tool, ActiveName(s, tool)));
+        if (styles.Count > 0) UseStyle(s, tool, styles[from < 0 ? (step > 0 ? 0 : styles.Count - 1) : (from + step + styles.Count) % styles.Count]);
+    }
+
+    private void StepVariant(PlannerClientConfig s, PlannerTool tool, int step)
+    {
+        if (StyleBehind(s, tool, ActiveName(s, tool)) is not { } from) return;
+        var all = VariantsOf(s, tool, from.Style);
+        UseVariant(s, tool, ChoiceOf(s, tool, from.Style, all[(all.IndexOf(from.Variant) + step + all.Count) % all.Count]));
+    }
+
+    private (StyleChoice? For, int Count) _missing;
+
+    /// <summary>How many of a variant's blocks the player can't make yet.</summary>
+    private int MissingBlocks(PlannerClientConfig s, PlannerTool tool, StyleChoice? from)
+    {
+        if (from is null) return 0;
+        if (ReferenceEquals(_missing.For, from)) return _missing.Count;
+        var (road, plot) = Resolved(tool, from.Style, from.Variant, _ => true, (byte)Math.Clamp(s.SelectedMaterial, 0, 255));
+        Draft wanted = new(tool, road, plot), has = new(tool, from.Road, from.Plot);
+        HashSet<byte> missing = [];
+        foreach (var part in PartsOf(wanted))
+            if (MaterialOfPart(wanted, part) is { } material && MaterialOfPart(has, part) != material && !IsMaterialAllowed(material)) missing.Add(material);
+        _missing = (from, missing.Count);
+        return missing.Count;
+    }
+}

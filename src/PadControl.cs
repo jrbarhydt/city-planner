@@ -31,7 +31,7 @@ internal sealed partial class PlannerMode
     private bool _stickTilted;
     private bool _savePressed;
 
-    private (bool View, StylesOpen Styles) _listsBefore;
+    private (bool View, Picker Picker) _listsBefore;
     private string _listOpener = "";
 
     private void ReadPad(bool gamepad, bool opening)
@@ -96,12 +96,12 @@ internal sealed partial class PlannerMode
     }
 
     /// <summary>Something is open that keeps the focus to itself.</summary>
-    private bool IsListOver => _typing is not null || _partMenu is not null || _viewMenuOpen;
+    private bool IsListOver => _typing is not null || _partMenu is not null || _viewMenuOpen || _picker != Picker.None;
 
     /// <summary>Whether the button focus may go to a control now: a controller stays in its panel until LB or RB.</summary>
     private bool FocusMayBeOn(GameLook.Spot control)
     {
-        var over = _typing is not null ? PadPanel.Letters : _partMenu is not null ? PadPanel.PartMenu : _viewMenuOpen ? PadPanel.ViewList : (PadPanel?)null;
+        var over = _typing is not null ? PadPanel.Letters : _partMenu is not null ? PadPanel.PartMenu : _viewMenuOpen || _picker != Picker.None ? PadPanel.ViewList : (PadPanel?)null;
         if (over is null && !_menuPad) return control.Group <= (int)PadPanel.Bar;
         return control.Group == (int)(over ?? _padPanel);
     }
@@ -115,7 +115,7 @@ internal sealed partial class PlannerMode
         if (!gamepad || !FocusShows(true)) return;
         _g.SettleFocus(FocusMayBeOn);
         if (_step != default) _g.MoveFocus(_step.X, -_step.Y, FocusMayBeOn);
-        if (!IsListOver && _stylesOpen == StylesOpen.None && _g.At.Length > 0) _padSpots[(int)_padPanel] = _g.At;
+        if (!IsListOver && _g.At.Length > 0) _padSpots[(int)_padPanel] = _g.At;
         if ((_padPressed & PadButtons.A) != 0) _g.Press();
         if (Math.Abs(_pad.RightStick.Y) > 0.12f)
             _g.ScrollFocused(-_pad.RightStick.Y * 1300 * (float)Math.Clamp(_g.Ui.DeltaSeconds, 0.001, 0.1), FocusMayBeOn);
@@ -142,6 +142,7 @@ internal sealed partial class PlannerMode
 
     private void StepPanel(PlannerClientConfig s, int step)
     {
+        _picker = Picker.None;
         var order = _tab == PlannerTab.Map ? MapPanels : DetailsPanels;
         var at = Array.IndexOf(order, _padPanel) + step + order.Length;
         if (order[at % order.Length] == PadPanel.Materials && !ChosenHasMaterial(s)) at += step;
@@ -168,7 +169,7 @@ internal sealed partial class PlannerMode
                 _g.WantFocus(last, $"L.tool.{(int)_tool}");
                 break;
             case PadPanel.Left:
-                _g.WantFocus(last, $"L.styles.{IndexOfStyle(StylesFor(s, _tool), StyleBehind(s, _tool, ActiveName(s, _tool)))}", $"L.tool.{(int)_tool}");
+                _g.WantFocus(last, "L.style", $"L.tool.{(int)_tool}");
                 break;
             case PadPanel.Materials:
                 // The material that the part has now.
@@ -194,7 +195,7 @@ internal sealed partial class PlannerMode
     /// <summary>Puts the button focus into a list that has just opened, and back to where it was when it closes.</summary>
     private void FollowLists(PlannerClientConfig s)
     {
-        var now = (_viewMenuOpen, _stylesOpen);
+        var now = (_viewMenuOpen, _picker);
         if (now == _listsBefore) return;
         _listsBefore = now;
         if (!FocusShows(_menuPad)) return;
@@ -203,11 +204,11 @@ internal sealed partial class PlannerMode
             _listOpener = _g.At;
             _g.WantFocus($"V.{Math.Clamp(s.MapInfoView, 0, 3)}");
         }
-        else if (_stylesOpen != StylesOpen.None)
+        else if (_picker != Picker.None)
         {
             _listOpener = _g.At;
-            var tool = _stylesOpen == StylesOpen.AutoBridge ? PlannerTool.Bridges : _tool;
-            _g.WantFocus($"L.list.{IndexOfStyle(StylesFor(s, tool), StyleBehind(s, tool, ActiveName(s, tool)))}", "L.list.0");
+            var from = StyleBehind(s, PickerTool, ActiveName(s, PickerTool));
+            _g.WantFocus($"S.{RowInHand(PickerRows(s, from), from, PicksStyle)}", "S.0");
         }
         else
         {
@@ -513,7 +514,7 @@ internal sealed partial class PlannerMode
             if (PadMarksFavorite()) list.Add(Pad(UiPadButton.FaceTop, "Favorite", 3));
             if (IsOnPartRow) list.Add(Pad(UiPadButton.FaceTop, "Material and more", 3));
             if (!onMap) list.Add(Pad(UiPadButton.FaceLeft, "Undo", 6));
-            list.Add(Pad(UiPadButton.FaceRight, _viewMenuOpen || _stylesOpen != StylesOpen.None ? "Close the list" : "Back to the map", 0));
+            list.Add(Pad(UiPadButton.FaceRight, IsListOver ? "Close the list" : "Back to the map", 0));
         }
         list.Add(Pad(UiPadButton.ShoulderLeft, "Other panels", 0, UiPadButton.ShoulderRight));
         list.Add(Pad(UiPadButton.View, onMap ? "Details, hold for tools" : "Map, hold for tools", 1));
@@ -524,5 +525,5 @@ internal sealed partial class PlannerMode
     private bool IsOnPartRow => _padPanel == PadPanel.Right && _tab != PlannerTab.Map && _g.At.StartsWith("D.part.", StringComparison.Ordinal);
 
     /// <summary>On a list of styles or materials Y marks a favorite.</summary>
-    private bool PadMarksFavorite() => _tab == PlannerTab.Map ? _padPanel == PadPanel.Left && _stylesOpen != StylesOpen.None : _padPanel is PadPanel.Left or PadPanel.Materials;
+    private bool PadMarksFavorite() => _picker != Picker.None ? PicksStyle : _tab != PlannerTab.Map && _padPanel == PadPanel.Materials;
 }

@@ -7,8 +7,6 @@ namespace CityPlanner;
 /// options on the right, and the key hints. The map itself is in PlannerMenu.cs. Sizes are in <see cref="GameLook"/>'s units.</summary>
 internal sealed partial class PlannerMode
 {
-    private enum StylesOpen : byte { None, Tool, AutoBridge }
-
     private readonly record struct Hint(UiImage? Mouse, string[] Keys, UiPadButton? Pad, string Label, int Rank, UiPadButton? Also = null);
 
     private const float PanelTop = 76;
@@ -21,7 +19,6 @@ internal sealed partial class PlannerMode
     private bool _panelsHidden;
     private bool _mapOptionsTab;
     private bool _viewMenuOpen;
-    private StylesOpen _stylesOpen;
     private bool _pressed;              // the left button went down in this frame
     private bool _pressedBefore;
     private bool _rightBefore;
@@ -130,7 +127,7 @@ internal sealed partial class PlannerMode
         }
         FillScreenEdge(ui, w, h, GameLook.Page);
 
-        var covered = _partMenu is not null || _typing is not null; // something lies over the whole page
+        var covered = _partMenu is not null || _typing is not null || _picker != Picker.None; // something lies over the whole page
         if (onMap)
         {
             _g.Inert = covered || _viewMenuOpen;
@@ -158,27 +155,32 @@ internal sealed partial class PlannerMode
         DrawHints(s, gamepad);
         _g.Inert = false;
         if (_partMenu is not null && !onMap) DrawPartMenu(s, creative);
-        DrawVariantInfo(s);
+        DrawPickerList(s);
+        DrawMadeOfCard(s);
         DrawLetters();
         DrawWheel(s);
         _g.DrawFocusTip(_w, _h - 50);
         _g.EndFocus();
     }
 
+    private const ulong RetiredShownFrames = 16; // how long an old map picture lies under the new one
+
     /// <summary>Takes a newly drawn map picture. Old ones go a few frames later, when the screen no longer shows them.</summary>
     private void UploadMapImage(UiDraw ui)
     {
-        while (_retiredImages.Count > 0 && _retiredImages.Peek().FreeAtFrame <= ui.FrameNumber)
+        while (_retiredImages.Count > 0 && _retiredImages.Peek().Since + RetiredShownFrames + 6 <= ui.FrameNumber)
             _retiredImages.Dequeue().Image.Dispose();
         if (IsDraggingHandle) return;
         if (Interlocked.Exchange(ref _pendingPng, null) is not { } png) return;
         if (Ui.LoadImage(png) is not { } next)
         {
             log.Warn("topo render: Ui.LoadImage returned null");
+            _plainPixels = null;
             return;
         }
-        if (_mapImage is { } old) _retiredImages.Enqueue((old, ui.FrameNumber + 6));
+        if (_mapImage is { } old) _retiredImages.Enqueue((old, _mapImageOf, ui.FrameNumber));
         _mapImage = next;
+        _mapImageOf = _map is { } map ? (map.Snapshot.OriginCellX, map.Snapshot.OriginCellZ, map.Width, map.Depth) : default;
     }
 
     /// <summary>False when the menu closed.</summary>
@@ -380,9 +382,9 @@ internal sealed partial class PlannerMode
             if (menu.Opener.Length > 0) _g.WantFocus(menu.Opener);
             return true;
         }
-        var open = _viewMenuOpen || _stylesOpen != StylesOpen.None;
+        var open = _viewMenuOpen || _picker != Picker.None;
         _viewMenuOpen = false;
-        _stylesOpen = StylesOpen.None;
+        _picker = Picker.None;
         return open;
     }
 
@@ -407,7 +409,7 @@ internal sealed partial class PlannerMode
         Interlocked.Exchange(ref _panKeys, 0);
         CancelNodeDrag();
         CancelCutawayDrag();
-        _stylesOpen = StylesOpen.None;
+        _picker = Picker.None;
         _viewMenuOpen = false;
         _partMenu = null;
     }
@@ -549,48 +551,41 @@ internal sealed partial class PlannerMode
         var editedName = _edited is { } edited ? ItemName(edited) : "";
         var last = _bottom - 67; // the button at the foot
 
-        if (_stylesOpen != StylesOpen.None)
+        var from = y - 14;
+        var room = last - 8 - from - (IsEditing ? 126 : 0);
+        var shown = Math.Min(room, _optionsHeight > 0 ? _optionsHeight : room);
+        var top = g.BeginScroll("L.options", LeftX - 4, from, LeftW + 8, shown);
+        y = DrawOptions(s, LeftX, _optionsHeight > room ? LeftW - 14 : LeftW, top + 14, IsEditing ? $"{editedName} options" : $"{ToolNoun(_tool)} options");
+        _optionsHeight = y + 4 - top;
+        g.EndScroll(y);
+        y = Math.Min(y, from + shown);
+        if (!IsEditing)
         {
-            DrawStyleList(s, y, (IsEditing ? last : _bottom - 24) - 12);
+            if (g.Button("L.details", LeftX, last, LeftW, 44, $"{ToolNoun(_tool)} Details", icon: Icon.Details, key: "E"))
+                OpenTab(DetailsTabOf(_tool));
         }
         else
         {
-            var from = y - 14;
-            var room = last - 8 - from - (IsEditing ? 126 : 0);
-            var shown = Math.Min(room, _optionsHeight > 0 ? _optionsHeight : room);
-            var top = g.BeginScroll("L.options", LeftX - 4, from, LeftW + 8, shown);
-            y = DrawOptions(s, LeftX, _optionsHeight > room ? LeftW - 14 : LeftW, top + 14, IsEditing ? $"{editedName} options" : $"{ToolNoun(_tool)} options");
-            _optionsHeight = y + 4 - top;
-            g.EndScroll(y);
-            y = Math.Min(y, from + shown);
-            if (!IsEditing)
-            {
-                if (g.Button("L.details", LeftX, last, LeftW, 44, $"{ToolNoun(_tool)} Details", icon: Icon.Details, key: "E"))
-                    OpenTab(DetailsTabOf(_tool));
-            }
-            else
-            {
-                y += 14;
-                if (g.Button("L.details", LeftX, y, LeftW, 44, $"{editedName} Details", icon: Icon.Details, key: "E"))
-                    OpenTab(DetailsTabOf(_tool));
-                y += 56;
-                var built = ReplacingId(_edited) != 0;
-                if (g.Button("L.delete", LeftX, y, LeftW, 44, built ? "Remove from world" : $"Delete {editedName}", GameLook.Look.Danger,
-                        Icon.Trash, "Del", enabled: !_building))
-                    DeleteSelectedPlanItem();
-                y += 56;
+            y += 14;
+            if (g.Button("L.details", LeftX, y, LeftW, 44, $"{editedName} Details", icon: Icon.Details, key: "E"))
+                OpenTab(DetailsTabOf(_tool));
+            y += 56;
+            var built = ReplacingId(_edited) != 0;
+            if (g.Button("L.delete", LeftX, y, LeftW, 44, built ? "Remove from world" : $"Delete {editedName}", GameLook.Look.Danger,
+                    Icon.Trash, "Del", enabled: !_building))
+                DeleteSelectedPlanItem();
+            y += 56;
 
-                var help = built
-                    ? "Drag its points on the map to move it. The world changes when you press Rebuild."
-                    : IsJustDrawn
-                        ? $"What you change here also goes for the next {ToolNoun(_tool).ToLowerInvariant()}. Click the map to start it."
-                        : _tool == PlannerTool.Plots
-                            ? "Drag it on the map to move it, or its corners to reshape it. A new style shows straight away."
-                            : "Drag its points on the map to reshape it. A new style or width shows straight away.";
-                help = Tell(help);
-                var hh = g.WrappedHeight(help, LeftW, 17);
-                if (last - 14 - hh > y) g.Wrapped(help, LeftX, last - 14 - hh, LeftW, 17, GameLook.Sub);
-            }
+            var help = built
+                ? "Drag its points on the map to move it. The world changes when you press Rebuild."
+                : IsJustDrawn
+                    ? $"What you change here also goes for the next {ToolNoun(_tool).ToLowerInvariant()}. Click the map to start it."
+                    : _tool == PlannerTool.Plots
+                        ? "Drag it on the map to move it, or its corners to reshape it. A new style shows straight away."
+                        : "Drag its points on the map to reshape it. A new style or width shows straight away.";
+            help = Tell(help);
+            var hh = g.WrappedHeight(help, LeftW, 17);
+            if (last - 14 - hh > y) g.Wrapped(help, LeftX, last - 14 - hh, LeftW, 17, GameLook.Sub);
         }
 
         if (!IsEditing) return;
@@ -613,23 +608,19 @@ internal sealed partial class PlannerMode
 
     private bool IsOnlyUntouched(object? item) => _loadedUntouchedEntryId != 0 && ReplacingId(item) == _loadedUntouchedEntryId;
 
-    /// <summary>What is being placed or edited: its picture, its name and the way to other styles. Returns where it ends.</summary>
+    /// <summary>What is being placed or edited: its picture, its style and its variant. Also on the Details page. Returns where
+    /// it ends.</summary>
     private float DrawStyleCard(PlannerClientConfig s, float y)
     {
         var g = _g;
-        var styles = StylesFor(s, _tool);
-        var name = StyleLabel(s, _tool);
-        var behind = StyleBehind(s, _tool, name);
-        var from = IndexOfStyle(styles, behind);
-        var unchanged = behind?.IsIn(name) == true;
-        // The variant has a row of its own.
-        if (behind?.BuiltIn is not null && name.StartsWith(behind.FullName, StringComparison.OrdinalIgnoreCase)) name = behind.Name + name[behind.FullName.Length..];
-        var road = _tool == PlannerTool.Plots ? null : ActiveProfile(s);
-        var plot = _tool == PlannerTool.Plots ? PlotProfile.FromConfig(s) : null;
+        const float inX = LeftX + 13, inW = LeftW - 26, picH = 108;
+        var d = DraftOf(s, _tool);
+        var from = StyleBehind(s, _tool, ActiveName(s, _tool));
+        bool newShape = from is null || ShapeDifference(d, from) is not null, newMaterials = from is not null && MaterialDifference(d, from) is not null;
 
         var editing = _edited is not null;
         var pic = editing ? y + 50 : y + 37;
-        var end = pic + 239;
+        var end = pic + picH + 10 + PickerHeight * 2 + 9;
         g.Box(LeftX, y, LeftW, end - y, GameLook.Dark, editing ? GameLook.Gold : GameLook.Edge);
         if (_edited is { } item)
         {
@@ -640,29 +631,16 @@ internal sealed partial class PlannerMode
         }
         else
         {
-            g.Heading("Now placing", LeftX + 13, y + 19, LeftW - 26, unchanged ? $"{from + 1} of {styles.Count}" : "Not saved");
+            g.Heading("Now placing", inX, y + 19, inW, newShape || newMaterials ? "Not saved" : from!.Saved || from.Variant.Own is not null ? "Saved by you" : "Built in");
         }
-
-        const float inX = LeftX + 13, inW = LeftW - 26, picH = 132;
-        DrawCutaway(inX + 30, pic, inW - 60, picH, road, plot, lift: HeightFor(s, _tool));
-        var step = 0;
-        if (g.IconButton("L.style.back", inX, pic, 30, picH, Icon.Left, size: 18)) step = -1;
-        g.Tooltip("The style before");
-        if (g.IconButton("L.style.next", inX + inW - 30, pic, 30, picH, Icon.Right, size: 18)) step = 1;
-        g.Tooltip("The next style");
+        DrawCutaway(inX, pic, inW, picH, d.Road, d.Plot, lift: HeightFor(s, _tool));
         g.Outline(inX, pic, inW, picH, GameLook.Divider);
-        if (step != 0 && styles.Count > 0)
-            styles[from < 0 ? (step > 0 ? 0 : styles.Count - 1) : (from + step + styles.Count) % styles.Count].Choose(s);
 
-        const float buttonW = 72;
-        g.Text(name, inX, pic + 151, 20, GameLook.Ink, bold: true, maxW: inW - buttonW - 10);
-        var across = AcrossText(road, plot);
-        if (_edited is PlannedChain chain)
-            across = $"{road!.TotalWidthMetres:0.#} m across, {LengthMetres(chain.Chain):0} m long";
-        g.Text(across, inX, pic + 175, 16, GameLook.Sub, maxW: inW - buttonW - 10);
-        if (g.Button("L.styles", inX + inW - buttonW, pic + 143, buttonW, 38, _stylesOpen == StylesOpen.Tool ? "Close" : "Styles", size: 17))
-            _stylesOpen = _stylesOpen == StylesOpen.Tool ? StylesOpen.None : StylesOpen.Tool;
-        DrawVariantRow(s, _tool, inX - 6, pic + 191, inW + 12);
+        var size = _edited is PlannedChain chain ? $"{d.Road!.TotalWidthMetres:0.#} m across, {LengthMetres(chain.Chain):0} m long" : AcrossText(d.Road, d.Plot);
+        DrawPicker(s, Picker.Style, from, inX, pic + picH + 10, inW, newShape ? "Changed" : size, gold: newShape);
+        var missing = MissingBlocks(s, _tool, from);
+        DrawPicker(s, Picker.Variant, from, inX, pic + picH + 10 + PickerHeight, inW,
+            newMaterials ? "Changed" : missing > 0 ? $"{missing} not learned yet" : "", gold: true);
         return end;
     }
 
@@ -687,59 +665,6 @@ internal sealed partial class PlannerMode
             }
         }
         return total * 0.5f;
-    }
-
-    private void DrawStyleList(PlannerClientConfig s, float y, float end)
-    {
-        var g = _g;
-        var forBridges = _stylesOpen == StylesOpen.AutoBridge;
-        var tool = forBridges ? PlannerTool.Bridges : _tool;
-        var styles = StylesFor(s, tool);
-        var active = IndexOfStyle(styles, StyleBehind(s, tool, ActiveName(s, tool)));
-        g.Heading(forBridges ? "Bridges on this road" : $"{ToolNoun(tool)} styles", LeftX, y, LeftW, forBridges ? "Choose one" : $"{styles.Count}");
-        y += 16;
-        if (forBridges)
-        {
-            DrawVariantRow(s, tool, LeftX, y - 4, LeftW, "L.bridgevariant");
-            y += GameLook.RowHeight;
-        }
-
-        const float rowH = 62;
-        var top = g.BeginScroll("L.list", LeftX - 4, y, LeftW + 8, end - y);
-        var rowW = styles.Count * rowH > end - y ? LeftW - 14 : LeftW;
-        StyleChoice? chosen = null;
-        var mark = "";
-        for (var i = 0; i < styles.Count; i++)
-        {
-            var ry = top + i * rowH;
-            var style = styles[i];
-            var star = StarHit($"L.list.{i}.star", LeftX + 9, ry + 7);
-            var hit = g.Hit($"L.list.{i}", LeftX, ry, rowW, rowH - 1);
-            if (hit.Clicked) chosen = style;
-            if (star || (_favoritePressed && (hit.Hovered || hit.Focused))) mark = style.Name;
-            if (!g.InView(ry, rowH)) continue;
-            var on = i == active;
-            if (hit.Hovered || hit.Focused) g.Rect(LeftX, ry, rowW, rowH - 1, GameLook.Hover);
-            if (on)
-            {
-                g.Rect(LeftX, ry, rowW, rowH - 1, GameLook.SelBar.WithAlpha(46));
-                g.Rect(LeftX, ry, 4, rowH - 1, GameLook.SelBar);
-            }
-            g.Line(LeftX, ry + rowH - 1, rowW, GameLook.RowLine);
-            DrawCutaway(LeftX + 9, ry + 7, 92, 48, style.Road, style.Plot, person: false);
-            g.Outline(LeftX + 9, ry + 7, 92, 48, GameLook.Divider);
-            DrawStar(LeftX + 9, ry + 7, style.Favorite, hit.Hovered || hit.Focused);
-            g.Text(style.Name, LeftX + 112, ry + 20, 18, GameLook.Ink, bold: true, maxW: rowW - 140);
-            g.Text(style.Saved ? "Saved by you. " + AcrossText(style.Road, style.Plot) : AcrossText(style.Road, style.Plot),
-                LeftX + 112, ry + 42, 15.5f, GameLook.Sub, maxW: rowW - 118);
-            if (on) g.Icon(Icon.Check, LeftX + rowW - 16, ry + 20, 18, GameLook.Trim);
-            if (hit.Focused) g.Outline(LeftX, ry, rowW, rowH - 1, GameLook.Gold, 2);
-        }
-        g.EndScroll(top + styles.Count * rowH);
-        if (mark.Length > 0) ToggleFavorite(s, tool, mark);
-        if (chosen is null) return;
-        chosen.Choose(s);
-        _stylesOpen = StylesOpen.None;
     }
 
     /// <summary>The options of the tool in hand or the item being edited. Also on the Details page. Returns where
@@ -901,9 +826,12 @@ internal sealed partial class PlannerMode
             Flip(s.AutoBridgeEnabled, v => s.AutoBridgeEnabled = v);
         if (!s.AutoBridgeEnabled) return y;
 
+        var bridge = StyleBehind(s, PlannerTool.Bridges, ActiveName(s, PlannerTool.Bridges));
         g.Row("L.bridge", x, y, w, Icon.Bridge, "Style");
-        if (g.Dropdown("L.bridge", right - 236, y + 5, 236, 36, StyleLabel(s, PlannerTool.Bridges), open: false))
-            _stylesOpen = StylesOpen.AutoBridge;
+        DrawPickerField(s, Picker.BridgeStyle, "L.bridge", bridge, x + 112, y + 4, right - x - 112, 37);
+        y += GameLook.RowHeight;
+        g.Row("L.bridgevariant", x, y, w, Icon.Variant, "Variant");
+        DrawPickerField(s, Picker.BridgeVariant, "L.bridgevariant", bridge, x + 112, y + 4, right - x - 112, 37);
         y += GameLook.RowHeight;
         if (Switched("L.match", Icon.Autowidth, "As wide as road", s.AutoBridgeMatchWidth, "Makes the bridge as wide as the road that crosses it."))
             Flip(s.AutoBridgeMatchWidth, v => s.AutoBridgeMatchWidth = v);

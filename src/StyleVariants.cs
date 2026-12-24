@@ -2,7 +2,7 @@ using static CityPlanner.Use;
 
 namespace CityPlanner;
 
-/// <summary>What a part of a built-in style is. A variant says which block each of these is made of.</summary>
+/// <summary>What a part of a style is for. A variant says which block each of these is made of.</summary>
 internal enum Use : byte
 {
     Road, Deck, Trim, Walk, Wall, Base, Quay, Roof, Wood, Beam, Rail, Soil, Grass, Flowers, Field, Hedge, Strip, Metal,
@@ -16,14 +16,17 @@ internal sealed record LayoutPart(string Name, RoadBoxKind Kind, int MinX, int M
 }
 
 /// <summary>A set of materials for a style: "Cobble", or a biome. Every style has the biomes.</summary>
-/// <param name="was">What a style with these materials was called when it was one of its own.</param>
+/// <param name="was">What a style with these materials was called before. Several are divided by |.</param>
 internal sealed class StyleVariant(string name, string was = "")
 {
     private readonly Dictionary<Use, string> _blocks = [];
 
     public string Name => name;
     public string Was => was;
-    public bool IsBiome => Array.Exists(Biomes, b => b.Name == name);
+
+    /// <summary>The blocks of a variant that the player saved, or of a saved style as it was saved. Null: it comes with the mod.</summary>
+    public PartBlocks? Own { get; init; }
+    public bool IsBiome => Own is null && Array.Exists(Biomes, b => b.Name == name);
 
     /// <summary>The English name of the block. Of several, divided by |, it is the first one the player may use.</summary>
     public string this[Use use] { set => _blocks[use] = value; }
@@ -39,7 +42,7 @@ internal sealed class StyleVariant(string name, string was = "")
     /// <summary>The same variant with some other blocks, for a style that they look better on.</summary>
     public StyleVariant With(StyleVariant other)
     {
-        var both = new StyleVariant(name, was);
+        var both = new StyleVariant(name, other.Was.Length > 0 ? other.Was : was);
         foreach (var (use, block) in _blocks) both[use] = block;
         foreach (var (use, block) in other._blocks) both[use] = block;
         return both;
@@ -54,7 +57,7 @@ internal sealed class StyleVariant(string name, string was = "")
             [Wall] = "Regular Stone Block", [Base] = "Rough Stone Block", [Quay] = "Regular Stone Block", [Roof] = "Stone Shingle Roof Block",
             [Wood] = "Refined Wood Block", [Beam] = "Rough Wood Block",
             [Soil] = "Springlands Dirt", [Grass] = "Fertile Springlands Dirt", [Flowers] = "Flower Soil", [Field] = "Farm Soil", [Hedge] = "Foliage",
-            [Strip] = "Red Carpet Block", [Metal] = "Copper Block",
+            [Strip] = "Fertile Springlands Dirt", [Metal] = "Copper Block",
         },
         new("Revelwood")
         {
@@ -68,7 +71,7 @@ internal sealed class StyleVariant(string name, string was = "")
         {
             [Road] = "Limestone Road Block", [Deck] = "Mixed Sandstone Block", [Trim] = "Limestone Block",
             [Walk] = "Rough Sandstone Block|Mixed Sandstone Block", [Wall] = "Limestone Block", [Base] = "Mixed Sandstone Block",
-            [Quay] = "Limestone Block", [Roof] = "Straw Roof Block",
+            [Quay] = "Limestone Block", [Roof] = "Shell Limestone Shingles|Roof Tiles Block",
             [Wood] = "Plaited Block|Refined Wood Block", [Beam] = "Rough Wood Block",
             [Soil] = "Nomad Highlands Dirt", [Grass] = "Fertile Nomad Highlands Dirt", [Flowers] = "Flower Soil", [Field] = "Farm Soil", [Hedge] = "Foliage",
             [Strip] = "Plaited Block", [Metal] = "Bronze Block",
@@ -79,14 +82,14 @@ internal sealed class StyleVariant(string name, string was = "")
             [Walk] = "Refined Sandstone Block", [Wall] = "Desert City Wall|Refined Sandstone Block", [Base] = "Rough Sandstone Block",
             [Roof] = "Desert Shingle Roof Block", [Wood] = "Palm Wood Block", [Beam] = "Rough Wood Block",
             [Soil] = "Sand", [Grass] = "Fertile Kindlewastes Sand", [Flowers] = "Flower Soil", [Field] = "Farm Soil", [Hedge] = "Foliage",
-            [Strip] = "Desert Shingle Roof Block", [Metal] = "Bronze Block",
+            [Strip] = "Red Marble Block|Fired Bricks Block", [Metal] = "Bronze Block",
         },
         new("Blackmire")
         {
-            [Road] = "Dirt Road Block", [Deck] = "Temple Stones|Weathered Stone Block", [Trim] = "Mycelium Overgrown Block|Roughly Cut Stone Block",
-            [Walk] = "Weathered Stone Block", [Wall] = "Mycelium Overgrown Block|Weathered Stone Block", [Base] = "Temple Stones|Rough Flintstone Block",
+            [Road] = "Dirt Road Block", [Deck] = "Temple Stones|Rough Stone Block", [Trim] = "Rough Flintstone Block",
+            [Walk] = "Weathered Stone Block", [Wall] = "Mycelium Overgrown Block|Roughly Cut Stone Block", [Base] = "Temple Stones|Rough Stone Block",
             [Roof] = "Granite Shingle Roof Block|Tarred Shingle Roof Block", [Wood] = "Shroud Wood Block", [Beam] = "Tarred Wood Block",
-            [Soil] = "Blackmire Dirt", [Grass] = "Fertile Blackmire Dirt", [Flowers] = "Fertile Blackmire Dirt", [Field] = "Farm Soil", [Hedge] = "Moss",
+            [Soil] = "Blackmire Dirt", [Grass] = "Fertile Blackmire Dirt", [Flowers] = "Flower Soil", [Field] = "Farm Soil", [Hedge] = "Foliage",
             [Strip] = "Green Luminescent Block", [Metal] = "Copper Block",
         },
         new("Albaneve Summits")
@@ -95,7 +98,7 @@ internal sealed class StyleVariant(string name, string was = "")
             [Walk] = "Granite Block", [Wall] = "Granite Block", [Base] = "Granite Block", [Quay] = "Polished Granite Block|Granite Block",
             [Roof] = "Granite Ornamented Roof Block|Granite Shingle Roof Block",
             [Wood] = "Conifer Wood Block", [Beam] = "Tarred Wood Block",
-            [Soil] = "Albaneve Summits Dirt", [Grass] = "Snow", [Flowers] = "Moss", [Field] = "Farm Soil", [Hedge] = "Ice",
+            [Soil] = "Albaneve Summits Dirt", [Grass] = "Moss", [Flowers] = "Flower Soil", [Field] = "Farm Soil", [Hedge] = "Foliage",
             [Strip] = "Blue Luminescent Block", [Metal] = "Iron Block",
         },
         new("Veilwater Basin")
@@ -104,65 +107,74 @@ internal sealed class StyleVariant(string name, string was = "")
             [Wall] = "Castle Block|Shell Limestone Block", [Base] = "Shell Limestone Block", [Roof] = "Castle Roof Block|Shell Limestone Shingles",
             [Wood] = "Bamboo Wood Block", [Beam] = "Palm Wood Block",
             [Soil] = "Veilwater Basin Sand", [Grass] = "Fertile Veilwater Basin Dirt", [Flowers] = "Flower Soil", [Field] = "Farm Soil", [Hedge] = "Foliage",
-            [Strip] = "Gold Coins|Red Carpet Block", [Metal] = "Bronze Block",
+            [Strip] = "Red Carpet Block", [Metal] = "Bronze Block",
         },
         new("Cinder's Cradle")
         {
             [Road] = "Ancient Road Block", [Deck] = "Ancient Dungeon Block", [Trim] = "Obsidian Block|Ancient Dungeon Block",
             [Walk] = "Weathered Ancient Stone Block|Ancient Dungeon Block", [Wall] = "Ancient Dungeon Block", [Base] = "Ancient Dungeon Block",
-            [Roof] = "Tarred Straw Block|Tarred Shingle Roof Block", [Wood] = "Tarred Wood Block", [Beam] = "Metal Block",
-            [Soil] = "Cinder's Cradle Dirt", [Grass] = "Fertile Altered Dirt", [Flowers] = "Fertile Altered Dirt", [Field] = "Basalt Farm Soil|Farm Soil", [Hedge] = "Basalt",
+            [Roof] = "Tarred Shingle Roof Block", [Wood] = "Tarred Wood Block", [Beam] = "Metal Block",
+            [Soil] = "Cinder's Cradle Dirt", [Grass] = "Fertile Cinder's Cradle Dirt|Fertile Altered Dirt", [Flowers] = "Flower Soil", [Field] = "Basalt Farm Soil|Farm Soil", [Hedge] = "Foliage",
             [Strip] = "Yellow Luminescent Block", [Metal] = "Copper Block",
         },
     ];
 }
 
-/// <summary>A style that comes with the mod: a shape, and the variants it can have. Players' settings and built roads refer to
-/// them by name, "Street, Cobble", so a name that changes stays known as what it was.</summary>
+/// <summary>A style: a shape, and the variants it can have. It comes with the mod, or the player saved it. Settings and built
+/// roads refer to them by name, "Street, Cobble", so a name that changes stays known as what it was.</summary>
 /// <param name="own">Its own variants. The first one is what it looks like at first.</param>
 /// <param name="fit">Other blocks for some of its biomes.</param>
-internal abstract class BuiltInStyle(string name, StyleVariant[] own, StyleVariant[]? fit, string was)
+internal abstract class PlanStyle(string name, StyleVariant[] own, StyleVariant[]? fit, string was)
 {
     private (string Name, StyleVariant Variant)[]? _names;
 
     public string Name => name;
 
+    /// <summary>How many of the variants are its own. The biomes come after them.</summary>
+    public int OwnCount => own.Length;
+
     public StyleVariant[] Variants { get; } =
         [.. own, .. StyleVariant.Biomes.Select(b => fit is not null && Array.Find(fit, f => f.Name == b.Name) is { } other ? b.With(other) : b)];
 
-    public string NameWith(StyleVariant variant) => $"{name}, {variant.Name}";
-
-    public StyleVariant? Find(string variant) => Array.Find(Variants, v => v.Name.Equals(variant, StringComparison.OrdinalIgnoreCase));
+    public virtual string NameWith(StyleVariant variant) => $"{name}, {variant.Name}";
 
     private (string Name, StyleVariant Variant)[] Names => _names ??=
     [
         .. Variants.Select(v => (NameWith(v), v)),
-        .. Variants.Where(v => v.Was.Length > 0).Select(v => (v.Was, v)),
+        .. Variants.Where(v => v.Was.Length > 0).SelectMany(v => v.Was.Split('|').Select(was => (was, v))),
         (name, Variants[0]),
         .. was.Length > 0 ? [(was, Variants[0])] : Array.Empty<(string, StyleVariant)>(),
     ];
 
     /// <summary>What a name stands for, or what "Street, Cobble, Dirt Curb" was made from. The length is how much of it that is.</summary>
-    public static (BuiltInStyle Style, StyleVariant Variant, int Length)? Named(IReadOnlyList<BuiltInStyle> styles, string name)
+    /// <param name="saved">The variants that the player saved for a style.</param>
+    public static (PlanStyle Style, StyleVariant Variant, int Length)? Named(IEnumerable<PlanStyle> styles, string name,
+        Func<PlanStyle, IReadOnlyList<StyleVariant>>? saved = null)
     {
-        (BuiltInStyle Style, StyleVariant Variant, int Length)? found = null;
+        (PlanStyle Style, StyleVariant Variant, int Length)? found = null;
+        void Look(PlanStyle style, string known, StyleVariant variant)
+        {
+            if (known.Length > (found?.Length ?? 0) && Starts(name, known)) found = (style, variant, known.Length);
+        }
         foreach (var style in styles)
-            foreach (var (known, variant) in style.Names)
-                if (known.Length > (found?.Length ?? 0) && name.StartsWith(known, StringComparison.OrdinalIgnoreCase) &&
-                    (name.Length == known.Length || name[known.Length] == ','))
-                    found = (style, variant, known.Length);
+        {
+            foreach (var variant in saved?.Invoke(style) ?? []) Look(style, style.NameWith(variant), variant);
+            foreach (var (known, variant) in style.Names) Look(style, known, variant);
+        }
         return found;
     }
 
-    /// <summary>The name that a style or a change of one has now: "Cobble Street, Dirt Curb" is "Street, Cobble, Dirt Curb".</summary>
-    public static string NameNow(IReadOnlyList<BuiltInStyle> styles, string name) =>
-        Named(styles, name) is { } found ? found.Style.NameWith(found.Variant) + name[found.Length..] : name;
+    /// <summary>Whether a name is this one, or one that was made from it.</summary>
+    public static bool Starts(string name, string known) =>
+        name.StartsWith(known, StringComparison.OrdinalIgnoreCase) && (name.Length == known.Length || name[known.Length] == ',');
 }
 
 internal sealed class RoadStyle(string name, LayoutPart[] parts, StyleVariant[] own, StyleVariant[]? fit = null, BridgeSpec? bridge = null, string was = "")
-    : BuiltInStyle(name, own, fit, was)
+    : PlanStyle(name, own, fit, was)
 {
     public BridgeSpec? Bridge => bridge;
+
+    public LayoutPart[] Parts => parts;
 
     public List<CrossSectionBox> Build(Func<Use, byte> block) => [.. parts.Select(p => p.Box(block))];
 }
@@ -170,8 +182,14 @@ internal sealed class RoadStyle(string name, LayoutPart[] parts, StyleVariant[] 
 /// <param name="gate">How wide the gate is, in cells of 0.5 m.</param>
 /// <param name="lift">How far the plot is above or below the ground, in cells.</param>
 internal sealed class PlotStyle(string name, Use pad, Use foundation, int gate, LayoutPart[] parts, StyleVariant[] own, StyleVariant[]? fit = null,
-    int lift = 0, int padThickness = 1, bool posts = false, string was = "") : BuiltInStyle(name, own, fit, was)
+    int lift = 0, int padThickness = 1, bool posts = false, string was = "") : PlanStyle(name, own, fit, was)
 {
+    public LayoutPart[] Parts => parts;
+
+    public Use Pad => pad;
+
+    public Use Foundation => foundation;
+
     public PlotProfile Build(Func<Use, byte> block)
     {
         List<CrossSectionBox> boxes = [.. parts.Select(p => p.Box(block))];

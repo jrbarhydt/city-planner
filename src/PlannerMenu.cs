@@ -112,7 +112,7 @@ internal sealed partial class PlannerMode
             _escPressed = false;
             _deleteKeyPressed = false;
             _panelsHidden = false;
-            _stylesOpen = StylesOpen.None;
+            _picker = Picker.None;
             _viewMenuOpen = false;
             _partMenu = null;
             _typing = null;
@@ -235,6 +235,13 @@ internal sealed partial class PlannerMode
             clickAction = HandleMapInput(ui, s, map, f, ch);
             f = FrameMap(map, cx, cy, cw, ch);
 
+            // The game shows a new picture only after a few frames: until then the one before it is still there.
+            foreach (var (old, of, since) in _retiredImages)
+            {
+                if (of != _mapImageOf || since + RetiredShownFrames <= ui.FrameNumber) continue;
+                Place(ui, f.X, f.Y);
+                ui.ImagePart(old, f.W, f.H, f.U0, f.V0, f.U1, f.V1);
+            }
             Place(ui, f.X, f.Y);
             ui.ImagePart(img!, f.W, f.H, f.U0, f.V0, f.U1, f.V1);
             if (s.GridEnabled)

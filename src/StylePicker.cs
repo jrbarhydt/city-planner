@@ -1,0 +1,277 @@
+using Kiln;
+
+namespace CityPlanner;
+
+/// <summary>Choosing a style and its variant: two fields that look and work the same, and the list that each of them opens.</summary>
+internal sealed partial class PlannerMode
+{
+    private enum Picker : byte { None, Style, Variant, BridgeStyle, BridgeVariant }
+
+    /// <param name="Section">The heading above it, for the first one of each kind.</param>
+    private readonly record struct PickerRow(StyleChoice Choice, string Section, int InSection);
+
+    private const float PickerHeight = 60; // of a field with its caption
+
+    private Picker _picker;                                    // whose list is open
+    private (float X, float Y, float W, float H) _pickerField; // of that one
+    private bool _pickerOpened;                                // just now: the list starts at the one in hand
+    private string _trashAsked = "";                           // whose bin was clicked once
+
+    private PlannerTool PickerTool => _picker is Picker.BridgeStyle or Picker.BridgeVariant ? PlannerTool.Bridges : _tool;
+
+    private bool PicksStyle => _picker is Picker.Style or Picker.BridgeStyle;
+
+    private void OpenPicker(Picker which)
+    {
+        _picker = which;
+        _pickerOpened = true;
+        _trashAsked = "";
+    }
+
+    // ---- the fields ----
+
+    /// <summary>A field with its name over it, and something about it at the right.</summary>
+    private void DrawPicker(PlannerClientConfig s, Picker which, StyleChoice? from, float x, float y, float w, string note, bool gold)
+    {
+        var g = _g;
+        var style = which == Picker.Style;
+        var label = g.Text(style ? "STYLE" : "VARIANT", x, y + 9, 15.5f, GameLook.Caption, bold: true);
+        g.Text(note, x + w, y + 9, 15.5f, gold ? GameLook.Gold : GameLook.Sub, align: 1, maxW: w - label - 14);
+        DrawPickerField(s, which, style ? "L.style" : "L.variant", from, x, y + 19, w, 37);
+    }
+
+    private void DrawPickerField(PlannerClientConfig s, Picker which, string id, StyleChoice? from, float x, float y, float w, float h)
+    {
+        var g = _g;
+        var style = which is Picker.Style or Picker.BridgeStyle;
+        var tool = which is Picker.BridgeStyle or Picker.BridgeVariant ? PlannerTool.Bridges : _tool;
+        var value = from is null ? style ? StyleLabel(s, tool) : "Your own" : style ? from.Name : from.Variant.Name;
+        if (_picker == which) _pickerField = (x, y, w, h);
+        var did = g.Picker(id, x, y, w, h, value, open: _picker == which, enabled: style || from is not null);
+        if (did == 2) OpenPicker(which);
+        else if (did != 0 && style) StepStyle(s, tool, did);
+        else if (did != 0) StepVariant(s, tool, did);
+        // What it is made of shows beside the panel while the pointer or the focus is on it.
+        if (!style && from is not null && (g.HasFocus(id) || (!g.Inert && !g.Pad && PointerIn(x, y, w, h)))) _madeOfCard = (DraftOf(s, tool), from, 424, y);
+    }
+
+    // ---- the list ----
+
+    private List<PickerRow> PickerRows(PlannerClientConfig s, StyleChoice? from)
+    {
+        List<PickerRow> rows = [];
+        void Add(string section, IEnumerable<StyleChoice> choices)
+        {
+            var first = rows.Count;
+            foreach (var c in choices) rows.Add(new(c, rows.Count == first ? section : "", 0));
+            if (rows.Count > first) rows[first] = rows[first] with { InSection = rows.Count - first };
+        }
+
+        var tool = PickerTool;
+        if (PicksStyle)
+        {
+            var styles = StylesFor(s, tool);
+            Add("Favorites", styles.Where(o => o.Favorite));
+            Add("Your styles", styles.Where(o => o is { Favorite: false, Saved: true }));
+            Add("Built in", styles.Where(o => o is { Favorite: false, Saved: false }));
+        }
+        else if (from is not null)
+        {
+            var variants = VariantsOf(s, tool, from.Style).Select(v => ChoiceOf(s, tool, from.Style, v)).ToList();
+            Add("Made for this style", variants.Where(o => o.Variant is { Own: null, IsBiome: false }));
+            Add("Your variants", variants.Where(o => o.Variant.Own is not null));
+            Add("Biomes", variants.Where(o => o.Variant.IsBiome));
+        }
+        return rows;
+    }
+
+    private static int RowInHand(List<PickerRow> rows, StyleChoice? from, bool styles) => from is null ? -1
+        : rows.FindIndex(r => ReferenceEquals(r.Choice.Style, from.Style) && (styles || ReferenceEquals(r.Choice.Variant, from.Variant)));
+
+    /// <summary>The list of the field that is open, over everything else.</summary>
+    private void DrawPickerList(PlannerClientConfig s)
+    {
+        if (_picker == Picker.None) return;
+        var g = _g;
+        var tool = PickerTool;
+        var styles = PicksStyle;
+        var from = StyleBehind(s, tool, ActiveName(s, tool));
+        var rows = PickerRows(s, from);
+        if (rows.Count == 0)
+        {
+            _picker = Picker.None;
+            return;
+        }
+        var inHand = RowInHand(rows, from, styles);
+
+        const float w = 408, sectionH = 31;
+        var rowH = styles ? 57f : 44f; // the variants of a style fit without scrolling
+        var sections = rows.Count(r => r.Section.Length > 0);
+        var all = rows.Count * rowH + sections * sectionH + 8;
+
+        // Under the field, or beside the panel where there is too little room for that.
+        var (fx, fy, fw, fh) = _pickerField;
+        float x = fx, y = fy + fh + 4, h = Math.Min(all, _bottom - y);
+        if (h < Math.Min(all, 400))
+        {
+            x = 424;
+            h = Math.Min(all, _bottom - PanelTop - 16);
+            y = Math.Clamp(fy + fh / 2 - h / 2, PanelTop + 8, _bottom - 8 - h);
+        }
+        CoverMap(0, 0, _w, _h);
+        g.Group = (int)PadPanel.ViewList;
+        // A part of its own, or the cross-section would lie over it.
+        g.Place(g.Px(x), g.Px(y));
+        g.Ui.BeginChild("S", g.Px(w), g.Px(h), UiChildFlags.None, UiWindowFlags.NoScrollbar | UiWindowFlags.NoScrollWithMouse);
+        g.Box(x, y, w, h, GameLook.Tip, GameLook.TipEdge);
+        var at = g.BeginScroll("S.list", x + 4, y + 4, w - 8, h - 8);
+        float rx = x + 6, rw = all > h ? w - 24 : w - 12;
+        int chosen = -1, mark = -1, delete = -1;
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var (choice, section, count) = rows[i];
+            if (section.Length > 0)
+            {
+                g.Heading(section, rx + 6, at + sectionH / 2 + 2, rw - 12, $"{count}");
+                at += sectionH;
+            }
+            if (_pickerOpened && i == inHand) g.ScrollTo(at, rowH);
+            var own = styles ? choice.Saved : choice.Variant.Own is not null && !(choice.Saved && choice.Variant == choice.Style.Variants[0]);
+            var asked = own && _trashAsked == choice.FullName;
+            var hitW = !own ? rw : asked ? rw - 166 : rw - 42;
+            var star = styles && StarHit($"S.{i}.star", rx + 8, at + 6);
+            var hit = g.Hit($"S.{i}", rx, at, hitW, rowH - 1);
+            if (hit.Clicked) chosen = i;
+            if (star || (styles && _favoritePressed && (hit.Hovered || hit.Focused))) mark = i;
+            if (!styles && (hit.Hovered || hit.Focused)) _madeOfCard = (new(tool, choice.Road, choice.Plot), choice, x + w + 8, at);
+            if (g.InView(at, rowH))
+            {
+                var on = i == inHand;
+                if (hit.Hovered || hit.Focused) g.Rect(rx, at, rw, rowH - 1, GameLook.Hover);
+                if (on)
+                {
+                    g.Rect(rx, at, rw, rowH - 1, GameLook.SelBar.WithAlpha(46));
+                    g.Rect(rx, at, 4, rowH - 1, GameLook.SelBar);
+                }
+                g.Line(rx, at + rowH - 1, rw, GameLook.RowLine);
+                var right = rx + hitW - (own ? 4 : 12);
+                if (styles)
+                {
+                    DrawCutaway(rx + 8, at + 6, 84, 44, choice.Road, choice.Plot, person: false);
+                    g.Outline(rx + 8, at + 6, 84, 44, GameLook.Divider);
+                    DrawStar(rx + 8, at + 6, choice.Favorite, hit.Hovered || hit.Focused);
+                    if (on && !asked) g.Icon(Icon.Check, right - 9, at + 19, 18, GameLook.Trim);
+                    g.Text(choice.Name, rx + 104, at + 18, 18, GameLook.Ink, bold: true, maxW: right - 26 - rx - 104);
+                    g.Text(AcrossText(choice.Road, choice.Plot), rx + 104, at + 39, 15.5f, GameLook.Sub, maxW: right - rx - 104);
+                }
+                else
+                {
+                    var icons = asked ? right : right - DrawBlocks(new(tool, choice.Road, choice.Plot), right, at + rowH / 2 - 1);
+                    if (on) g.Icon(Icon.Check, rx + 20, at + rowH / 2 - 1, 17, GameLook.Trim);
+                    g.Text(choice.Variant.Name, rx + 36, at + rowH / 2 - 1, 18, GameLook.Ink, bold: true, maxW: icons - rx - 44);
+                }
+                if (hit.Focused) g.Outline(rx, at, rw, rowH - 1, GameLook.Gold, 2);
+            }
+            if (asked)
+            {
+                var by = at + (rowH - 37) / 2;
+                if (g.Button($"S.{i}.yes", rx + rw - 162, by, 82, 36, "Delete", GameLook.Look.Danger, size: 16)) delete = i;
+                if (g.Button($"S.{i}.no", rx + rw - 76, by, 72, 36, "Keep", size: 16)) _trashAsked = "";
+            }
+            else if (own)
+            {
+                var bin = g.Hit($"S.{i}.bin", rx + rw - 40, at, 40, rowH - 1);
+                g.Tooltip($"Delete {(styles ? choice.Name : choice.Variant.Name)}");
+                g.Icon(Icon.Trash, rx + rw - 20, at + rowH / 2 - 1, 20, bin.Hovered ? GameLook.Bad : GameLook.Muted);
+                if (bin.Focused) g.Outline(rx + rw - 38, at + 4, 36, rowH - 9, GameLook.Gold, 2);
+                if (bin.Clicked) _trashAsked = choice.FullName;
+            }
+            at += rowH;
+        }
+        g.EndScroll(at);
+        g.Ui.EndChild();
+        _pickerOpened = false;
+
+        if (mark >= 0) ToggleFavorite(s, tool, rows[mark].Choice.Name);
+        if (delete >= 0)
+        {
+            var gone = rows[delete].Choice;
+            if (styles) DeleteSavedStyle(s, tool, gone.Name);
+            else DeleteSavedVariant(s, tool, gone.Name, gone.Variant.Name);
+            _trashAsked = "";
+        }
+        else if (chosen >= 0)
+        {
+            _picker = Picker.None;
+            if (styles) UseStyle(s, tool, rows[chosen].Choice);
+            else UseVariant(s, tool, rows[chosen].Choice);
+        }
+        else if (_pressed && !PointerIn(x, y, w, h))
+        {
+            _picker = Picker.None;
+        }
+    }
+
+    /// <summary>The blocks of a style side by side, up to <paramref name="right"/>. Returns how wide they are.</summary>
+    private float DrawBlocks(Draft d, float right, float cy)
+    {
+        const float each = 33;
+        var blocks = MaterialsInStyle(d);
+        var shown = Math.Min(blocks.Count, 6);
+        for (var i = 0; i < shown; i++) _g.ItemIcon(FindMaterialItemId(blocks[i]), right - (shown - i - 0.5f) * each, cy, 30);
+        return shown * each;
+    }
+
+    // ---- what it is made of ----
+
+    private (Draft Of, StyleChoice From, float X, float Y)? _madeOfCard; // to show in this frame, and beside what
+
+    /// <summary>The blocks of a style, and which parts have each one.</summary>
+    private static List<(byte Material, List<int> Parts)> MadeOf(Draft d)
+    {
+        List<(byte Material, List<int> Parts)> made = [];
+        foreach (var part in PartsOf(d))
+        {
+            if (MaterialOfPart(d, part) is not { } material || (part == PartSteps && StepCount(d.Plot!) == 0)) continue;
+            var had = made.FindIndex(o => o.Material == material);
+            if (had < 0) made.Add((material, [part]));
+            else made[had].Parts.Add(part);
+        }
+        return made;
+    }
+
+    private static string PartNames(Draft d, List<int> parts) => string.Join(", ", parts.Select(p => PartName(d, p)).Distinct());
+
+    private void DrawMadeOfCard(PlannerClientConfig s)
+    {
+        if (_madeOfCard is not { } card) return;
+        _madeOfCard = null;
+        var g = _g;
+        var made = MadeOf(card.Of);
+        var note = MissingBlocks(s, card.Of.Tool, card.From) switch
+        {
+            0 => "",
+            1 => "One block isn't learned yet, so another is used for now.",
+            var n => $"{n} blocks aren't learned yet, so others are used for now.",
+        };
+        const float w = 330, rowH = 47;
+        var noteH = note.Length > 0 ? g.WrappedHeight(note, w - 28, 16) + 14 : 0;
+        var h = 42 + made.Count * rowH + 6 + noteH;
+        var x = card.X;
+        var y = Math.Clamp(card.Y - 8, PanelTop + 8, Math.Max(PanelTop + 8, _bottom - h - 8));
+        g.Place(g.Px(x), g.Px(y));
+        g.Ui.BeginChild("V", g.Px(w), g.Px(h), UiChildFlags.None, UiWindowFlags.NoScrollbar | UiWindowFlags.NoScrollWithMouse);
+        g.Note(x, y, w, h);
+        g.Heading("Made of", x + 14, y + 22, w - 28);
+        var row = y + 42;
+        foreach (var (material, parts) in made)
+        {
+            g.ItemIcon(FindMaterialItemId(material), x + 34, row + rowH / 2 - 2, 38);
+            g.Text(ResolveMaterialName(material), x + 62, row + 13, 17.5f, GameLook.Ink, bold: true, maxW: w - 76);
+            g.Text(PartNames(card.Of, parts), x + 62, row + 33, 15.5f, GameLook.Sub, maxW: w - 76);
+            row += rowH;
+        }
+        if (note.Length > 0) g.Wrapped(note, x + 14, row + 4, w - 28, 16, GameLook.Gold);
+        g.Ui.EndChild();
+    }
+}

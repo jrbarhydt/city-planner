@@ -152,10 +152,13 @@ public sealed class PlannerClientConfig
     [Comment("Materials used last on the Details page (voxel material ids), the newest first.")]
     public List<int> RecentMaterials { get; set; } = [];
 
+    [Comment("Saved variants of styles: the tool, the style, the variant's name and the material of each part.")]
+    public List<string> CustomVariants { get; set; } = [];
+
     [Comment("Favorite styles, for example \"Roads: City Avenue\".")]
     public List<string> FavoriteStyles { get; set; } = [];
 
-    [Comment("The variant last used of each built-in style, for example \"Roads: Street, Lantern\".")]
+    [Comment("The variant last used of each style, for example \"Roads: Street, Lantern\".")]
     public List<string> StyleVariants { get; set; } = [];
 }
 

@@ -57,7 +57,7 @@ internal static class StyleBlocks
     }
 
     /// <summary>In English whatever language the game is in, since that's how the styles name their blocks.</summary>
-    private static string? NameOf(uint itemId)
+    public static string? NameOf(uint itemId)
     {
         if (Names.TryGetValue(itemId, out var known)) return known;
         var name = Items.DisplayNameIn(new ItemId(itemId), "en-us") ?? Items.DisplayName(new ItemId(itemId));

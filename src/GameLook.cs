@@ -445,6 +445,30 @@ internal sealed partial class GameLook : IDisposable
     public void Switch(float right, float cy, bool on, bool enabled = true) =>
         Piece(on ? ArtSheet.SwitchOn : ArtSheet.SwitchOff, right - 56, cy - 13, 56, 26, enabled ? Color.White : new Color(255, 255, 255, 110));
 
+    /// <summary>One out of a list. The field opens the list, and the arrows at its ends go to the one before and the one after.
+    /// Returns -1 or 1 for the arrows, 2 for the field.</summary>
+    public int Picker(string id, float x, float y, float w, float h, string value, bool open, bool enabled = true)
+    {
+        var alone = _row != id; // not in an option's row
+        if (alone && !Inert) AddSpot(id, x, y, w, h, enabled, adjusts: true);
+        _row = id;
+        var result = TakeNudge(id);
+        if (TakePress(id)) result = 2;
+        const float arrow = 36;
+        if (IconButton($"{id}.less", x, y, arrow, h, CityPlanner.Icon.Left, enabled: enabled, size: 16)) result = -1;
+        if (IconButton($"{id}.more", x + w - arrow, y, arrow, h, CityPlanner.Icon.Right, enabled: enabled, size: 16)) result = 1;
+        float fx = x + arrow, fw = w - arrow * 2;
+        var hit = Hit($"{id}.list", fx, y, fw, h, enabled);
+        Rect(fx, y, fw, h, open ? On : hit.Hovered ? Hover : Field);
+        Line(fx, y, fw, open ? SelBar : FieldEdge);
+        Line(fx, y + h - 1, fw, open ? SelBar : FieldEdge);
+        Text(value, fx + 12, y + h / 2 - 1, 18.5f, enabled ? Ink : Muted, bold: true, maxW: fw - 44);
+        if (enabled) Icon(CityPlanner.Icon.Down, fx + fw - 17, y + h / 2, 16, Caption);
+        if (hit.Clicked) result = 2;
+        if (alone && HasFocus(id)) FocusRing(x, y, w, h);
+        return enabled ? result : 0;
+    }
+
     /// <summary>A field that opens a list.</summary>
     public bool Dropdown(string id, float x, float y, float w, float h, string label, bool open, ArtPiece? icon = null)
     {

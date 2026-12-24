@@ -9,10 +9,10 @@ Plan and build roads across your Enshrouded bases from a top-down topographic ma
 - **3D view:** Switch the map to a live bird's-eye camera over your base (`M`, or `3D View` above the map). Plan, drag and build in it just like on the 2D map.
 - **Map navigation & grid:** Zoom (`100%` fit-to-base up to `1200%`), pan with `WASD` or right/middle-drag, and snap to `0.5 m`, `1 m`, `2 m`, `4 m`, or `8 m` grids (`0.5 m` = 1 voxel block).
 - **Interactive road planning:** Place connected road chains (and intersecting branches), click-and-hold any waypoint node to drag it live, adjust width (`1–8 m`), and choose **Graded Slope** (smooth ramps with embankments and 3 m headroom cuts) or **Hug Terrain**.
-- **Styles and variants:** A style is the shape: 11 roads, 8 canals, 9 bridges and 15 plots, from a garden path to a royal way, with hedges, flower beds, glowing curbs and walls of roof tiles. A variant is what it's made of: every style has its own, like Cobble or Brick, and one for each of the eight biomes. In Survival they use the blocks you have learned.
+- **Styles and variants:** A style is the shape: 11 roads, 8 canals, 9 bridges and 15 plots, from a garden path to a royal way, with hedges, flower beds, glowing curbs and walls of roof tiles. A variant is what it's made of: every style has two or three of its own, like Cobble or Brick, and one for each of the eight biomes. Pick each from its own list, or go through them with the arrows. In Survival they use the blocks you have learned.
 - **Height:** Raise or lower a road, canal, bridge or plot in the main menu. Raised and sunken roads lead down or up to the ground at their ends by themselves, or stay level to go on from there, and roads that cross meet at the same height.
 - **Plots:** Level, raised or lowered building plots with walls, several gates, posts, a moat, and stairs or a ramp inside or outside.
-- **Details page:** Change the parts, sizes and materials of a road, canal, bridge or plot in a cross-section, and save it as a style of your own. The materials you used last and your favorites are one click away, also by right-clicking a part.
+- **Details page:** Change the parts, sizes and materials of a road, canal, bridge or plot in a cross-section, and save it. When only materials are changed it becomes a variant of that style, otherwise a style of your own, which comes in all biomes too. The materials you used last and your favorites are one click away, also by right-clicking a part.
 - **Materials & crafting:** Supports both terrain road blocks and building blocks, with a search box and Survival recipe filtering (only learned recipes in Survival; all blocks in Creative). Automatically checks Bag → Base Magic Chests → other bases' Magic Chests (`OtherBases`), and can **Craft & Build** missing road blocks on the spot from raw ingredients.
 - **Safe building & Undo:** Existing player buildings are highlighted and preserved automatically. Every road build is one atomic session undo entry with full material refunds (`GiveBackToChests`).
 - **Controller support:** Everything works with a controller: step through the panels, choose tools on a wheel, draw and move roads with the stick, with the buttons shown at the bottom.
@@ -39,7 +39,7 @@ Plan and build roads across your Enshrouded bases from a top-down topographic ma
   - `Ctrl` + `C` / `Ctrl` + `V`: copy the selected parts and paste them where the mouse is, also into another style
   - Double-click a part or a material above the list: show that material in the list
   - `Shift` + Click: select several parts, to move, duplicate, reset, delete or give a material to all of them at once
-  - Click the star on a style or material, or press `F` with the mouse on it: make it a favorite (also in the map's Styles list)
+  - Click the star on a style or material, or press `F` with the mouse on it: make it a favorite (also in the Style list)
   - `Del`: delete the selected parts · `Z` / `Backspace`: undo · `E`: back to the map
 - **3D view (keyboard & mouse):**
   - `M`: switch between 2D map and 3D view

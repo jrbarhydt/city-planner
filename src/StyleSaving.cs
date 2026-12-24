@@ -2,8 +2,8 @@ using Kiln;
 
 namespace CityPlanner;
 
-/// <summary>What a changed style is called, saving it, taking changes back, and keeping the built-in styles' materials up to
-/// date with what the player may use.</summary>
+/// <summary>What a changed style is called, saving it as a style or a variant, taking changes back, and keeping the styles'
+/// materials up to date with what the player may use.</summary>
 internal sealed partial class PlannerMode
 {
     /// <summary>The style in the settings that a tool works on: a road, canal or bridge, or a plot.</summary>
@@ -16,11 +16,13 @@ internal sealed partial class PlannerMode
             : Road!.EffectiveMaterial(part);
     }
 
-    private const int MaxStyleName = 72;
+    private const int MaxNameTyped = 40;
+    private const int MaxFullName = 92; // with the variant and what is changed; up to 96 are sent
 
     private string _nameField = "";
     private bool _nameTyped;            // the player wrote the name, so changes don't replace it
     private string _nameFieldFor = "";  // the style and item the name was written for
+    private bool? _saveAsStyle;         // what the player chose to save it as; null: what fits the change
 
     private Draft DraftOf(PlannerClientConfig s, PlannerTool tool) => tool switch
     {
@@ -40,6 +42,7 @@ internal sealed partial class PlannerMode
 
     private static void SetActiveName(PlannerClientConfig s, PlannerTool tool, string name)
     {
+        if (name.Length > MaxFullName) name = name[..MaxFullName];
         switch (tool)
         {
             case PlannerTool.Canals: s.ActiveCanalPreset = name; break;
@@ -57,11 +60,13 @@ internal sealed partial class PlannerMode
         _ => s.CustomPresets,
     };
 
+    /// <summary>The name of a saved style, which is kept in front of its parts.</summary>
+    private static string SavedName(string raw) => raw.IndexOf("::", StringComparison.Ordinal) is var end and > 0 ? raw[..end].Trim() : "";
+
     private static bool IsSavedStyle(PlannerClientConfig s, PlannerTool tool, string name) =>
         SavedStyles(s, tool).Exists(raw => IsKeptAs(raw, name));
 
-    private static bool IsKeptAs(string raw, string name) =>
-        raw.IndexOf("::", StringComparison.Ordinal) is var end and > 0 && raw.AsSpan(0, end).Trim().Equals(name, StringComparison.OrdinalIgnoreCase);
+    private static bool IsKeptAs(string raw, string name) => SavedName(raw).Equals(name, StringComparison.OrdinalIgnoreCase);
 
     private void ApplyDraft(PlannerClientConfig s, Draft d, bool immediate = true, string? name = "")
     {
@@ -71,38 +76,28 @@ internal sealed partial class PlannerMode
 
     // ---- names ----
 
-    /// <summary>The style that a name stands for, or that "Street, Cobble, Dirt Curb" was made from.</summary>
-    private StyleChoice? StyleBehind(PlannerClientConfig s, PlannerTool tool, string name)
-    {
-        StyleChoice? from = null;
-        foreach (var style in StylesFor(s, tool))
-        {
-            if (!style.Saved) continue;
-            if (style.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) return style;
-            if (name.StartsWith(style.Name + ",", StringComparison.OrdinalIgnoreCase) && style.Name.Length > (from?.Name.Length ?? 0)) from = style;
-        }
-        return BuiltInStyle.Named(BuiltInStyles(tool), name) is { } found && found.Length > (from?.Name.Length ?? 0)
-            ? BuiltInChoice(s, tool, found.Style, found.Variant) : from;
-    }
-
-    /// <summary>The name for a style that was just changed. A style of the player's own keeps its name.</summary>
+    /// <summary>The name for a style that was just changed: what it was made from, and what is different.</summary>
     private string NameAfterChange(PlannerClientConfig s, Draft d)
     {
         if (StyleBehind(s, d.Tool, ActiveName(s, d.Tool)) is not { } from) return "";
-        return from.Saved || Difference(d, from) is not { } what ? from.FullName : NewName(s, d.Tool, from.FullName, what);
+        return Difference(d, from) is { } what ? NewName(s, d.Tool, from.FullName, what) : from.FullName;
     }
 
-    private static string NewName(PlannerClientConfig s, PlannerTool tool, string from, string what)
+    /// <summary>"Street, Dirt Curb", with a number when there is one like that already.</summary>
+    private string NewName(PlannerClientConfig s, PlannerTool tool, string from, string what)
     {
         var name = $"{from}, {what}";
-        if (name.Length > MaxStyleName - 4) name = name[..(MaxStyleName - 4)].TrimEnd();
+        if (name.Length > MaxFullName - 4) name = name[..(MaxFullName - 4)].TrimEnd();
         var first = name;
-        for (var n = 2; n < 100 && (IsSavedStyle(s, tool, name) || IsBuiltInName(tool, name)); n++) name = $"{first} {n}";
+        for (var n = 2; n < 100 && WhoHas(s, tool, name) is not null; n++) name = $"{first} {n}";
         return name;
     }
 
     /// <summary>In a few words, the first thing that sets a style apart from the one it was made from. Null: nothing does.</summary>
-    private string? Difference(Draft d, StyleChoice from)
+    private string? Difference(Draft d, StyleChoice from) => ShapeDifference(d, from) ?? MaterialDifference(d, from);
+
+    /// <summary>The first difference in its parts, their sizes and the options. With one, it isn't a variant of that style any more.</summary>
+    private static string? ShapeDifference(Draft d, StyleChoice from)
     {
         static string Size(int cells) => $"{cells * 0.5f:0.#} m";
         var was = new Draft(d.Tool, from.Road, from.Plot);
@@ -118,15 +113,6 @@ internal sealed partial class PlannerMode
                 if (!d.Parts.Exists(o => o.Name == b.Name)) return $"no {b.Name}";
             return "with Fewer Parts";
         }
-        if (d.Plot is { } plot && was.Plot is { } old)
-        {
-            if (plot.EffectivePadMaterial != old.EffectivePadMaterial) return $"{ShortName(plot.EffectivePadMaterial)} Pad";
-            if (plot.EffectiveFoundationMaterial != old.EffectiveFoundationMaterial) return $"{ShortName(plot.EffectiveFoundationMaterial)} Foundation";
-        }
-        for (var i = 0; i < d.Parts.Count; i++)
-            if ((d.Plot is not null || !d.Parts[i].IsFluidOrAir) && d.MaterialOf(d.Parts[i]) != was.MaterialOf(was.Parts[i]))
-                return $"{ShortName(d.MaterialOf(d.Parts[i]))} {d.Parts[i].Name}";
-
         if (d.Plot is { } now && was.Plot is { } before)
         {
             if (now.ElevationOffsetCells != before.ElevationOffsetCells)
@@ -137,23 +123,46 @@ internal sealed partial class PlannerMode
             if (now.Posts != before.Posts) return now.Posts ? "with Posts" : "no Posts";
             if (now.Steps != before.Steps) return now.Steps switch { GateSteps.None => "no Stairs", GateSteps.Ramp => "with Ramp", _ => "with Stairs" };
             if (now.StepsInside != before.StepsInside) return now.StepsInside ? "Stairs Inside" : "Stairs Outside";
-            if (now.EffectiveStepMaterial != before.EffectiveStepMaterial) return $"{ShortName(now.EffectiveStepMaterial)} Stairs";
-            if (now.PadThicknessCells != before.PadThicknessCells) return "Thicker Pad";
+            if (now.PadThicknessCells != before.PadThicknessCells) return $"{Size(now.PadThicknessCells)} Pad";
             if (now.FillPadToGround != before.FillPadToGround || now.CarvePadAbove != before.CarvePadAbove) return "Changed";
         }
         else if (d.Road is { } road && was.Road is { } oldRoad)
         {
             if (MathF.Abs(road.TotalWidthMetres - oldRoad.TotalWidthMetres) > 0.01f) return $"{road.TotalWidthMetres:0.#} m";
-            if (road.Bridge is { } b && oldRoad.Bridge is { } o && b != o)
+            if (road.Bridge is { } b && oldRoad.Bridge is { } o)
             {
                 if (b.ArchRiseCells != o.ArchRiseCells) return b.ArchRiseCells == 0 ? "Flat" : $"{Size(b.ArchRiseCells)} Arch";
                 if (b.DeckClearanceCells != o.DeckClearanceCells) return $"{Size(b.DeckClearanceCells)} High";
                 if (b.PierSpacingCells != o.PierSpacingCells) return b.PierSpacingCells == 0 ? "no Piers" : $"Piers {Size(b.PierSpacingCells)}";
-                return b.VaultedUnderside != o.VaultedUnderside ? (b.VaultedUnderside ? "Vaulted" : "no Vault") : "New Piers";
+                if (b.VaultedUnderside != o.VaultedUnderside) return b.VaultedUnderside ? "Vaulted" : "no Vault";
+                if (b.PierWidthCells != o.PierWidthCells) return $"{Size(b.PierWidthCells)} Piers";
             }
         }
         for (var i = 0; i < d.Parts.Count; i++)
             if (d.Parts[i] with { MaterialId = 0 } != was.Parts[i] with { MaterialId = 0 }) return $"New {d.Parts[i].Name}";
+        return null;
+    }
+
+    /// <summary>The first part that is made of something else. If that is all, it is another variant of the style.</summary>
+    private string? MaterialDifference(Draft d, StyleChoice from)
+    {
+        var was = new Draft(d.Tool, from.Road, from.Plot);
+        if (d.Plot is { } plot && was.Plot is { } old)
+        {
+            if (plot.EffectivePadMaterial != old.EffectivePadMaterial) return $"{ShortName(plot.EffectivePadMaterial)} Pad";
+            if (plot.EffectiveFoundationMaterial != old.EffectiveFoundationMaterial) return $"{ShortName(plot.EffectiveFoundationMaterial)} Foundation";
+        }
+        for (var i = 0; i < d.Parts.Count; i++)
+        {
+            var part = d.Parts[i];
+            var at = i < was.Parts.Count && was.Parts[i].Name == part.Name ? i : was.Parts.FindIndex(o => o.Name == part.Name);
+            if (at < 0 || (d.Plot is null && part.IsFluidOrAir) || was.Parts[at].IsFluidOrAir != part.IsFluidOrAir) continue;
+            if (d.MaterialOf(part) != was.MaterialOf(was.Parts[at])) return $"{ShortName(d.MaterialOf(part))} {part.Name}";
+        }
+        if (d.Plot is { } now && was.Plot is { } before && now.Steps == before.Steps && StepCount(now) > 0 && now.EffectiveStepMaterial != before.EffectiveStepMaterial)
+            return $"{ShortName(now.EffectiveStepMaterial)} {(now.Steps == GateSteps.Ramp ? "Ramp" : "Stairs")}";
+        if (d.Road is { Bridge.PierSpacingCells: > 0 } road && was.Road is { IsBridge: true } oldRoad && road.EffectivePierMaterial() != oldRoad.EffectivePierMaterial())
+            return $"{ShortName(road.EffectivePierMaterial())} Piers";
         return null;
     }
 
@@ -170,46 +179,77 @@ internal sealed partial class PlannerMode
     /// <summary>Keeps the style under this name, over the one of the player's that has it already.</summary>
     private void SaveStyle(PlannerClientConfig s, Draft d, string name)
     {
-        // Each part keeps the material it has now, also where it only follows another part.
-        string kept;
-        if (d.Plot is { } p)
+        var from = StyleBehind(s, d.Tool, ActiveName(s, d.Tool));
+        var inHand = "";
+        if (from is { Style: PlayerStyle own } && from.Variant != own.Variants[0] && own.Name.Equals(name, StringComparison.OrdinalIgnoreCase) &&
+            MaterialDifference(d, from) is null)
         {
-            var whole = p.Clone();
-            whole.PadMaterial = p.EffectivePadMaterial;
-            whole.PadFoundationMaterial = p.EffectiveFoundationMaterial;
-            for (var i = 0; i < whole.PerimeterBoxes.Count; i++)
-                if (!whole.PerimeterBoxes[i].IsFluidOrAir)
-                    whole.PerimeterBoxes[i] = whole.PerimeterBoxes[i] with { MaterialId = p.EffectivePerimeterMaterial(p.PerimeterBoxes[i]) };
-            kept = new PlotPreset(name, whole, BuiltIn: false).Format();
-        }
-        else
-        {
-            var road = d.Road!;
-            var parts = road.Boxes.Select(b => b with { MaterialId = b.IsFluidOrAir ? (byte)0 : road.EffectiveMaterial(b) }).ToList();
-            kept = new RoadPreset(name, parts, BuiltIn: false, Bridge: road.Bridge).Format();
+            // It is in another variant now: the style keeps the materials it was saved with.
+            var saved = own.Variants[0].Own!;
+            d = d with { Road = d.Road is null ? null : saved.On(d.Road, _ => true), Plot = d.Plot is null ? null : saved.On(d.Plot, _ => true) };
+            inHand = from.FullName;
         }
 
-        var list = SavedStyles(s, d.Tool);
-        var at = list.FindIndex(raw => IsKeptAs(raw, name));
+        // Each part keeps the material it has now, also where it only follows another part.
+        var blocks = PartBlocks.From(d.Road, d.Plot);
+        var kept = d.Plot is { } plot
+            ? new PlotPreset(name, blocks.On(plot, _ => true), BuiltIn: false).Format()
+            : new RoadPreset(name, blocks.On(d.Road!, _ => true).Boxes, BuiltIn: false, Bridge: d.Road!.Bridge).Format();
+        Keep(SavedStyles(s, d.Tool), kept, raw => IsKeptAs(raw, name));
+        HasSaved(s, d.Tool, inHand.Length > 0 ? inHand : name);
+    }
+
+    /// <summary>Keeps the materials as a variant of this style, over the one of the player's that has the name already.</summary>
+    private void SaveVariant(PlannerClientConfig s, Draft d, PlanStyle style, string name)
+    {
+        var kept = new SavedVariant(d.Tool, style.Name, name, PartBlocks.From(d.Road, d.Plot)).Format();
+        Keep(s.CustomVariants, kept, raw => IsVariantKept(raw, d.Tool, style.Name, name));
+        s.StyleVariants.RemoveAll(o => o.StartsWith($"{d.Tool}: {style.Name}, ", StringComparison.OrdinalIgnoreCase));
+        s.StyleVariants.Add($"{d.Tool}: {style.Name}, {name}");
+        HasSaved(s, d.Tool, $"{style.Name}, {name}");
+    }
+
+    private static void Keep(List<string> list, string kept, Predicate<string> isOld)
+    {
+        var at = list.FindIndex(isOld);
         if (at >= 0) list[at] = kept;
         else list.Add(kept);
-        SetActiveName(s, d.Tool, name);
+    }
+
+    private static bool IsVariantKept(string raw, PlannerTool tool, string style, string? name = null) =>
+        SavedVariant.Parse(raw) is { } v && v.IsFor(tool, style) && (name is null || v.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+
+    private void HasSaved(PlannerClientConfig s, PlannerTool tool, string name)
+    {
+        SetActiveName(s, tool, name);
         switch (_edited)
         {
             case PlannedChain c: c.StyleName = name; break;
             case PlannedPlot plot: plot.StyleName = name; break;
         }
         _nameTyped = false;
+        _saveAsStyle = null;
         SaveConfigLater();
-        log.Info($"saved {ToolNoun(d.Tool).ToLowerInvariant()} style '{name}'");
+        log.Info($"saved {ToolNoun(tool).ToLowerInvariant()} style '{name}'");
     }
 
+    /// <summary>With its variants.</summary>
     private void DeleteSavedStyle(PlannerClientConfig s, PlannerTool tool, string name)
     {
         SavedStyles(s, tool).RemoveAll(raw => IsKeptAs(raw, name));
+        s.CustomVariants.RemoveAll(raw => IsVariantKept(raw, tool, name));
+        s.StyleVariants.RemoveAll(o => o.StartsWith($"{tool}: {name}, ", StringComparison.OrdinalIgnoreCase));
         s.FavoriteStyles.RemoveAll(o => IsKeyOf(o, tool, name));
         SaveConfigLater();
         log.Info($"deleted {ToolNoun(tool).ToLowerInvariant()} style '{name}'");
+    }
+
+    private void DeleteSavedVariant(PlannerClientConfig s, PlannerTool tool, string style, string name)
+    {
+        s.CustomVariants.RemoveAll(raw => IsVariantKept(raw, tool, style, name));
+        s.StyleVariants.RemoveAll(o => IsKeyOf(o, tool, $"{style}, {name}"));
+        SaveConfigLater();
+        log.Info($"deleted {ToolNoun(tool).ToLowerInvariant()} variant '{style}, {name}'");
     }
 
     // ---- taking changes back ----
@@ -321,7 +361,7 @@ internal sealed partial class PlannerMode
     /// style. Not known: only styles that are just as they came are looked at.</param>
     private Draft? WithAllowedMaterials(PlannerClientConfig s, Draft d, string name, Func<byte, bool>? before)
     {
-        if (IsSavedStyle(s, d.Tool, name) || BuiltInStyle.Named(BuiltInStyles(d.Tool), name) is not { } from) return null;
+        if (Named(s, d.Tool, name) is not { } from) return null;
         var asItCame = name.Length == from.Length;
         if (!asItCame && before is null) return null;
 
@@ -362,7 +402,10 @@ internal sealed partial class PlannerMode
             return changed ? new(d.Tool, null, next) : null;
         }
         var road = d.Road!;
+        var bridge = road.Bridge;
+        if (bridge is not null && now.Road!.Bridge is { PierMaterialId: not 0 } wantedPiers)
+            bridge = bridge with { PierMaterialId = Pick(bridge.PierMaterialId, old?.Road!.Bridge?.PierMaterialId ?? 0, wantedPiers.PierMaterialId) };
         var first = parts.Find(b => !b.IsFluidOrAir && b.MaterialId != 0)?.MaterialId ?? road.FallbackMaterial;
-        return changed ? new(d.Tool, new RoadProfile(first, parts, road.LevelElevation, road.SealEnds, road.Bridge), null) : null;
+        return changed ? new(d.Tool, new RoadProfile(first, parts, road.LevelElevation, road.SealEnds, bridge), null) : null;
     }
 }

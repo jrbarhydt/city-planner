@@ -13,6 +13,12 @@ internal sealed partial record RoadPreset
         ],
         [
             new("Dirt") { [Road] = "Dirt Road Block" },
+            new("Field Stone") { [Road] = "Field Stones|Rocky Stone Road Block" },
+            new("Gravel") { [Road] = "Rubble|Springlands Rubble" },
+        ], fit:
+        [
+            new("Kindlewastes") { [Road] = "Kindlewastes Rubble|Sand" },
+            new("Blackmire") { [Road] = "Blackmire Rubble|Blackmire Dirt" },
         ]),
         new("Street", Street(5, 4, 1),
         [
@@ -24,16 +30,14 @@ internal sealed partial record RoadPreset
             {
                 [Road] = "Fired Bricks Block", [Trim] = "Granite Block", [Walk] = "Refined Stone Block", [Base] = "Rough Stone Block",
             },
-            new("Sandstone", was: "Sandstone Street")
-            {
-                [Road] = "Limestone Road Block", [Trim] = "Desert City Wall|Mixed Sandstone Block",
-                [Walk] = "Regular Sandstone Block|Refined Sandstone Block|Limestone Block", [Base] = "Rough Sandstone Block",
-            },
             new("Lantern", was: "Lantern Street")
             {
                 [Road] = "Granite Rubble Road Block", [Trim] = "Yellow Luminescent Block|White Luminescent Block",
                 [Walk] = "Polished Granite Block|Granite Block", [Base] = "Granite Block",
             },
+        ], fit:
+        [
+            new("Nomad Highlands", was: "Sandstone Street|Street, Sandstone") { [Trim] = "Desert City Wall|Limestone Block" },
         ]),
         new("City Avenue", Street(6, 5, 2),
         [
@@ -45,6 +49,11 @@ internal sealed partial record RoadPreset
             {
                 [Road] = "Granite Rubble Road Block", [Trim] = "Polished Granite Block", [Walk] = "Granite Block|Roughly Cut Stone Block",
                 [Base] = "Roughly Cut Stone Block|Granite Block",
+            },
+            new("Marble")
+            {
+                [Road] = "Smooth Stone Road Block", [Trim] = "Red Marble Block|Fired Bricks Block", [Walk] = "Highly Polished Stone Block|Fancy Stone Block",
+                [Base] = "Rough Stone Block",
             },
         ]),
         new("Green Avenue",
@@ -60,6 +69,11 @@ internal sealed partial record RoadPreset
             {
                 [Road] = "Smooth Stone Road Block", [Trim] = "Fancy Stone Block", [Hedge] = "Foliage", [Walk] = "Weathered Stone Block", [Base] = "Rough Stone Block",
             },
+            new("Brick")
+            {
+                [Road] = "Rocky Stone Road Block", [Trim] = "Granite Block|Roughly Cut Stone Block", [Hedge] = "Foliage", [Walk] = "Fired Bricks Block",
+                [Base] = "Rough Stone Block",
+            },
         ]),
         new("Grand Boulevard", Street(8, 5, 2,
             new LayoutPart("Planter Median", RoadBoxKind.Median, -1, 1, 0, 2, Flowers, Mirror: false, FillToGround: false, CarveAbove: true)),
@@ -69,6 +83,11 @@ internal sealed partial record RoadPreset
                 [Road] = "Smooth Stone Road Block|Limestone Road Block", [Trim] = "Fancy Stone Block", [Walk] = "Refined Stone Block", [Base] = "Rough Stone Block",
                 [Flowers] = "Flower Soil",
             },
+            new("Midnight")
+            {
+                [Road] = "Granite Rubble Road Block", [Trim] = "White Luminescent Block|Polished Granite Block",
+                [Walk] = "Midnight Tomb Block|Polished Granite Block", [Base] = "Granite Block|Roughly Cut Stone Block", [Flowers] = "Flower Soil",
+            },
         ]),
         new("Royal Way", Street(8, 5, 2,
             new LayoutPart("Middle Strip", RoadBoxKind.Median, -2, 2, 0, 1, Strip, Mirror: false, FillToGround: false, CarveAbove: true)),
@@ -77,6 +96,16 @@ internal sealed partial record RoadPreset
             {
                 [Road] = "Highly Polished Stone Block|Fancy Stone Block", [Trim] = "Red Marble Block|Fired Bricks Block", [Walk] = "Fancy Stone Block",
                 [Base] = "Rough Stone Block", [Strip] = "Red Carpet Block",
+            },
+            new("Midnight")
+            {
+                [Road] = "Midnight Tomb Block|Polished Granite Block", [Trim] = "Bronze Block|Copper Block", [Walk] = "Polished Granite Block|Granite Block",
+                [Base] = "Granite Block|Roughly Cut Stone Block", [Strip] = "Starlight Block|Blue Luminescent Block",
+            },
+            new("Golden")
+            {
+                [Road] = "Refined Sandstone Block", [Trim] = "Bronze Block|Copper Block", [Walk] = "Limestone Block", [Base] = "Rough Sandstone Block",
+                [Strip] = "Red Marble Block|Fired Bricks Block",
             },
         ]),
         new("Tiled Lane",
@@ -89,6 +118,8 @@ internal sealed partial record RoadPreset
         ],
         [
             new("Red Tile") { [Road] = "Shell Limestone Road Block|Limestone Road Block", [Base] = "Limestone Block", [Roof] = "Roof Tiles Block" },
+            new("Blue Tile") { [Road] = "Smooth Stone Road Block", [Base] = "Highly Polished Stone Block|Fancy Stone Block", [Roof] = "Desert Shingle Roof Block" },
+            new("Golden Tile") { [Road] = "Limestone Road Block", [Base] = "Weathered Stone Block", [Roof] = "Drak Temple Roof Block" },
         ]),
         new("Village Lane",
         [
@@ -98,6 +129,8 @@ internal sealed partial record RoadPreset
         ],
         [
             new("Dirt") { [Road] = "Dirt Road Block", [Base] = "Rough Flintstone Block", [Grass] = "Fertile Springlands Dirt" },
+            new("Field Stone") { [Road] = "Field Stones|Rocky Stone Road Block", [Base] = "Weathered Stone Block", [Grass] = "Fertile Revelwood Dirt" },
+            new("Flowers") { [Road] = "Dirt Road Block", [Base] = "Rough Wood Block", [Grass] = "Flower Soil" },
         ]),
         new("Garden Path",
         [
@@ -107,6 +140,8 @@ internal sealed partial record RoadPreset
         ],
         [
             new("Light Stone") { [Road] = "Shell Limestone Road Block", [Base] = "Rough Stone Block", [Flowers] = "Flower Soil" },
+            new("Brick") { [Road] = "Fired Bricks Block", [Base] = "Granite Block|Roughly Cut Stone Block", [Flowers] = "Flower Soil" },
+            new("Timber") { [Road] = "Refined Wood Block", [Base] = "Rough Wood Block", [Flowers] = "Fertile Blackmire Dirt|Flower Soil" },
         ]),
         new("Boardwalk",
         [
@@ -116,6 +151,8 @@ internal sealed partial record RoadPreset
         ],
         [
             new("Timber") { [Beam] = "Tarred Wood Block", [Wood] = "Refined Wood Block" },
+            new("Rough Timber") { [Beam] = "Refined Wood Block", [Wood] = "Rough Wood Block" },
+            new("Copper Edge") { [Beam] = "Copper Block", [Wood] = "Refined Wood Block" },
         ]),
         new("Elevated Bridge",
         [
@@ -124,6 +161,8 @@ internal sealed partial record RoadPreset
         ],
         [
             new("Stone") { [Deck] = "Refined Stone Block", [Wall] = "Fancy Stone Block" },
+            new("Brick") { [Deck] = "Granite Block|Roughly Cut Stone Block", [Wall] = "Fired Bricks Block" },
+            new("Half-Timbered") { [Deck] = "Refined Wood Block", [Wall] = "Half-Timbered Block" },
         ]),
     ];
 
@@ -145,18 +184,32 @@ internal sealed partial record RoadPreset
             new LayoutPart("Coping", RoadBoxKind.Curb, 3, 4, 0, 1, Trim, Mirror: true, FillToGround: false, CarveAbove: true)),
         [
             new("Stone") { [Base] = "Rough Stone Block", [Quay] = "Rough Stone Block", [Trim] = "Refined Stone Block" },
+            new("Brick") { [Base] = "Rough Stone Block", [Quay] = "Fired Bricks Block", [Trim] = "Granite Block|Roughly Cut Stone Block" },
+            new("Timber") { [Base] = "Rough Stone Block", [Quay] = "Tarred Wood Block", [Trim] = "Refined Wood Block" },
         ]),
         new("Venetian Quay", Canal(4, 4, 1, Quay,
             new LayoutPart("Coping", RoadBoxKind.Curb, 4, 5, 1, 2, Trim, Mirror: true, FillToGround: false, CarveAbove: true),
             new LayoutPart("Promenade", RoadBoxKind.Sidewalk, 5, 9, 0, 1, Walk, Mirror: true, FillToGround: true, CarveAbove: true)),
         [
             new("Stone") { [Base] = "Rough Stone Block", [Quay] = "Weathered Stone Block", [Trim] = "Fancy Stone Block", [Walk] = "Refined Stone Block" },
+            new("Brick") { [Base] = "Rough Stone Block", [Quay] = "Fired Bricks Block", [Trim] = "Limestone Block", [Walk] = "Refined Sandstone Block" },
+            new("Marble")
+            {
+                [Base] = "Rough Stone Block", [Quay] = "Highly Polished Stone Block|Fancy Stone Block", [Trim] = "Red Marble Block|Fired Bricks Block",
+                [Walk] = "Fancy Stone Block|Refined Stone Block",
+            },
         ]),
         new("Tiled Canal", Canal(4, 4, 1, Base,
             new LayoutPart("Tile Wall", RoadBoxKind.Wall, 4, 5, 1, 3, Roof, Mirror: true, FillToGround: false, CarveAbove: true),
             new LayoutPart("Promenade", RoadBoxKind.Sidewalk, 5, 9, 0, 1, Walk, Mirror: true, FillToGround: true, CarveAbove: true)),
         [
             new("Blue Tile") { [Base] = "Limestone Block", [Roof] = "Desert Shingle Roof Block", [Walk] = "Highly Polished Stone Block|Fancy Stone Block" },
+            new("Red Tile") { [Base] = "Fancy Stone Block|Refined Stone Block", [Roof] = "Roof Tiles Block", [Walk] = "Refined Sandstone Block" },
+            new("Green Tile") { [Base] = "Refined Stone Block", [Roof] = "Castle Roof Block", [Walk] = "Weathered Stone Block" },
+        ], fit:
+        [
+            new("Springlands") { [Walk] = "Refined Stone Block" },
+            new("Albaneve Summits") { [Walk] = "Polished Granite Block" },
         ]),
         new("Harbor Quay",
         [
@@ -172,11 +225,18 @@ internal sealed partial record RoadPreset
             {
                 [Base] = "Rough Stone Block", [Quay] = "Citywall Block|Castle Wall Stone Block", [Walk] = "Weathered Stone Block", [Trim] = "Fancy Stone Block",
             },
+            new("Brick")
+            {
+                [Base] = "Rough Stone Block", [Quay] = "Fired Bricks Block", [Walk] = "Granite Block|Roughly Cut Stone Block", [Trim] = "Refined Stone Block",
+            },
+            new("Timber") { [Base] = "Rough Stone Block", [Quay] = "Rough Wood Block", [Walk] = "Refined Wood Block", [Trim] = "Tarred Wood Block" },
         ]),
         new("Wharf", Canal(6, 4, 1, Quay,
             new LayoutPart("Deck", RoadBoxKind.Sidewalk, 7, 13, 0, 1, Wood, Mirror: true, FillToGround: true, CarveAbove: true)),
         [
             new("Timber") { [Base] = "Rough Stone Block", [Quay] = "Tarred Wood Block|Rough Wood Block", [Wood] = "Refined Wood Block" },
+            new("Stone and Timber") { [Base] = "Rough Stone Block", [Quay] = "Weathered Stone Block", [Wood] = "Refined Wood Block" },
+            new("Dark Timber") { [Base] = "Rough Stone Block", [Quay] = "Tarred Wood Block|Rough Wood Block", [Wood] = "Ornate Wood Block|Refined Wood Block" },
         ], was: "Timber Wharf"),
         new("Grand Canal", Canal(8, 5, 1, Quay,
             new LayoutPart("Coping", RoadBoxKind.Curb, 8, 9, 1, 2, Trim, Mirror: true, FillToGround: false, CarveAbove: true),
@@ -186,11 +246,23 @@ internal sealed partial record RoadPreset
             {
                 [Base] = "Rough Stone Block", [Quay] = "Limestone Block", [Trim] = "Fancy Stone Block", [Walk] = "Regular Sandstone Block|Refined Sandstone Block",
             },
+            new("White Stone")
+            {
+                [Base] = "Rough Stone Block", [Quay] = "Highly Polished Stone Block|Fancy Stone Block", [Trim] = "Fancy Stone Block|Refined Stone Block",
+                [Walk] = "Refined Stone Block",
+            },
+            new("Midnight")
+            {
+                [Base] = "Granite Block|Roughly Cut Stone Block", [Quay] = "Midnight Tomb Block|Polished Granite Block", [Trim] = "Bronze Block|Copper Block",
+                [Walk] = "Polished Granite Block|Granite Block",
+            },
         ]),
         new("Garden Stream", Canal(2, 2, 1, Base,
             new LayoutPart("Flower Bed", RoadBoxKind.Custom, 3, 6, 0, 1, Flowers, Mirror: true, FillToGround: true, CarveAbove: true)),
         [
             new("Rough Stone") { [Base] = "Rough Flintstone Block", [Flowers] = "Flower Soil" },
+            new("Mossy") { [Base] = "Drak Temple Block|Mycelium Overgrown Block", [Flowers] = "Moss" },
+            new("Brick") { [Base] = "Fired Bricks Block", [Flowers] = "Flower Soil" },
         ]),
         new("Aqueduct",
         [
@@ -201,6 +273,8 @@ internal sealed partial record RoadPreset
         ],
         [
             new("Stone") { [Quay] = "Refined Stone Block", [Trim] = "Fancy Stone Block" },
+            new("Brick") { [Quay] = "Fired Bricks Block", [Trim] = "Refined Stone Block" },
+            new("Copper") { [Quay] = "Weathered Stone Block", [Trim] = "Copper Block" },
         ], was: "Stone Aqueduct"),
     ];
 
@@ -223,7 +297,10 @@ internal sealed partial record RoadPreset
         ],
         [
             new("Timber") { [Wood] = "Refined Wood Block", [Rail] = "Rough Wood Block" },
-        ], bridge: new(DeckClearanceCells: 0, ArchRiseCells: 2, PierSpacingCells: 0, PierWidthCells: 2, VaultedUnderside: false), was: "Timber Footbridge"),
+            new("Dark Timber") { [Wood] = "Ornate Wood Block|Refined Wood Block", [Rail] = "Tarred Wood Block" },
+            new("Stone Rail") { [Wood] = "Refined Wood Block", [Rail] = "Weathered Stone Block" },
+        ], fit: [new("Springlands") { [Wood] = "Rough Wood Block", [Rail] = "Refined Wood Block" }],
+        bridge: new(DeckClearanceCells: 0, ArchRiseCells: 2, PierSpacingCells: 0, PierWidthCells: 2, VaultedUnderside: false), was: "Timber Footbridge"),
         new("Venetian Canal Bridge",
         [
             new("Bridge Deck", RoadBoxKind.Roadway, -4, 4, 0, 1, Deck, Mirror: false, FillToGround: false, CarveAbove: true),
@@ -232,6 +309,12 @@ internal sealed partial record RoadPreset
         ],
         [
             new("Stone") { [Deck] = "Weathered Stone Block", [Base] = "Refined Stone Block", [Wall] = "Fancy Stone Block|Refined Stone Block" },
+            new("Brick") { [Deck] = "Refined Stone Block", [Base] = "Fired Bricks Block", [Wall] = "Fancy Stone Block|Refined Stone Block" },
+            new("Marble")
+            {
+                [Deck] = "Highly Polished Stone Block|Fancy Stone Block", [Base] = "Fancy Stone Block|Refined Stone Block",
+                [Wall] = "Red Marble Block|Fired Bricks Block",
+            },
         ], bridge: new(DeckClearanceCells: 1, ArchRiseCells: 2, PierSpacingCells: 0, PierWidthCells: 2)),
         new("Arch Bridge",
         [
@@ -245,6 +328,15 @@ internal sealed partial record RoadPreset
             {
                 [Deck] = "Weathered Stone Block", [Base] = "Rough Stone Block", [Walk] = "Refined Stone Block", [Wall] = "Fancy Stone Block|Refined Stone Block",
             },
+            new("Brick")
+            {
+                [Deck] = "Granite Block|Roughly Cut Stone Block", [Base] = "Fired Bricks Block", [Walk] = "Refined Stone Block", [Wall] = "Fired Bricks Block",
+            },
+            new("Castle")
+            {
+                [Deck] = "Refined Stone Block", [Base] = "Citywall Block|Castle Wall Stone Block", [Walk] = "Weathered Stone Block",
+                [Wall] = "Castle Block|Refined Stone Block",
+            },
         ], bridge: new(DeckClearanceCells: 1, ArchRiseCells: 3, PierSpacingCells: 16, PierWidthCells: 2), was: "Stone Arch Bridge"),
         new("Tiled Bridge",
         [
@@ -255,6 +347,18 @@ internal sealed partial record RoadPreset
         ],
         [
             new("Red Tile") { [Deck] = "Regular Sandstone Block|Refined Sandstone Block", [Base] = "Limestone Block", [Roof] = "Roof Tiles Block" },
+            new("Blue Tile")
+            {
+                [Deck] = "Fancy Stone Block|Refined Stone Block", [Base] = "Highly Polished Stone Block|Fancy Stone Block", [Roof] = "Desert Shingle Roof Block",
+            },
+            new("Green Tile") { [Deck] = "Weathered Stone Block", [Base] = "Refined Stone Block", [Roof] = "Castle Roof Block" },
+        ], fit:
+        [
+            new("Revelwood") { [Deck] = "Weathered Stone Block" },
+            new("Nomad Highlands") { [Deck] = "Rough Sandstone Block" },
+            new("Blackmire") { [Deck] = "Rough Flintstone Block" },
+            new("Veilwater Basin") { [Deck] = "Castle Block|Refined Stone Block" },
+            new("Cinder's Cradle") { [Deck] = "Weathered Ancient Stone Block" },
         ], bridge: new(DeckClearanceCells: 1, ArchRiseCells: 2, PierSpacingCells: 0, PierWidthCells: 2)),
         new("Garden Bridge",
         [
@@ -265,6 +369,8 @@ internal sealed partial record RoadPreset
         ],
         [
             new("Stone") { [Deck] = "Weathered Stone Block", [Base] = "Refined Stone Block", [Flowers] = "Flower Soil", [Wall] = "Refined Stone Block" },
+            new("Green") { [Deck] = "Weathered Stone Block", [Base] = "Refined Stone Block", [Flowers] = "Foliage", [Wall] = "Fancy Stone Block|Refined Stone Block" },
+            new("Timber") { [Deck] = "Refined Wood Block", [Base] = "Rough Wood Block", [Flowers] = "Flower Soil", [Wall] = "Rough Wood Block" },
         ], bridge: new(DeckClearanceCells: 1, ArchRiseCells: 2, PierSpacingCells: 0, PierWidthCells: 2)),
         new("Trestle Bridge",
         [
@@ -274,6 +380,8 @@ internal sealed partial record RoadPreset
         ],
         [
             new("Timber") { [Wood] = "Refined Wood Block", [Beam] = "Tarred Wood Block", [Rail] = "Rough Wood Block" },
+            new("Iron") { [Wood] = "Refined Wood Block", [Beam] = "Metal Block", [Rail] = "Iron Block|Metal Block" },
+            new("Copper Rail") { [Wood] = "Ornate Wood Block|Refined Wood Block", [Beam] = "Tarred Wood Block", [Rail] = "Copper Block" },
         ], bridge: new(DeckClearanceCells: 2, ArchRiseCells: 0, PierSpacingCells: 8, PierWidthCells: 1, VaultedUnderside: false), was: "Timber Trestle"),
         new("Masonry Bridge",
         [
@@ -284,6 +392,12 @@ internal sealed partial record RoadPreset
         ],
         [
             new("Brick") { [Deck] = "Granite Block", [Wall] = "Fired Bricks Block", [Trim] = "Granite Block" },
+            new("Castle") { [Deck] = "Refined Stone Block", [Wall] = "Castle Wall Stone Block|Citywall Block", [Trim] = "Castle Block|Refined Stone Block" },
+            new("White Stone")
+            {
+                [Deck] = "Fancy Stone Block|Refined Stone Block", [Wall] = "Highly Polished Stone Block|Fancy Stone Block",
+                [Trim] = "Red Marble Block|Fired Bricks Block",
+            },
         ], bridge: new(DeckClearanceCells: 1, ArchRiseCells: 3, PierSpacingCells: 16, PierWidthCells: 2), was: "Brick Arch Bridge"),
         new("Grand Viaduct",
         [
@@ -297,6 +411,15 @@ internal sealed partial record RoadPreset
             {
                 [Deck] = "Refined Stone Block", [Base] = "Citywall Block|Castle Wall Stone Block", [Walk] = "Weathered Stone Block",
                 [Wall] = "Fancy Stone Block|Refined Stone Block",
+            },
+            new("Brick")
+            {
+                [Deck] = "Granite Block|Roughly Cut Stone Block", [Base] = "Fired Bricks Block", [Walk] = "Refined Stone Block", [Wall] = "Fired Bricks Block",
+            },
+            new("Midnight")
+            {
+                [Deck] = "Polished Granite Block|Granite Block", [Base] = "Midnight Tomb Block|Polished Granite Block",
+                [Walk] = "Granite Block|Roughly Cut Stone Block", [Wall] = "Midnight Tomb Block|Polished Granite Block",
             },
         ], bridge: new(DeckClearanceCells: 3, ArchRiseCells: 2, PierSpacingCells: 12, PierWidthCells: 2)),
         new("Royal Bridge",
@@ -312,6 +435,16 @@ internal sealed partial record RoadPreset
             {
                 [Deck] = "Highly Polished Stone Block", [Wall] = "Fancy Stone Block", [Strip] = "Red Carpet Block", [Metal] = "Bronze Block|Copper Block|Red Marble Block",
             },
-        ], bridge: new(DeckClearanceCells: 2, ArchRiseCells: 3, PierSpacingCells: 20, PierWidthCells: 3)),
+            new("Midnight")
+            {
+                [Deck] = "Midnight Tomb Block|Polished Granite Block", [Wall] = "Polished Granite Block|Granite Block",
+                [Strip] = "Starlight Block|Blue Luminescent Block", [Metal] = "Bronze Block|Copper Block",
+            },
+            new("Golden")
+            {
+                [Deck] = "Refined Sandstone Block", [Wall] = "Limestone Block", [Strip] = "Red Marble Block|Fired Bricks Block",
+                [Metal] = "Bronze Block|Copper Block",
+            },
+        ], bridge: new(DeckClearanceCells: 2, ArchRiseCells: 3, PierSpacingCells: 20, PierWidthCells: 3), fit: [new("Springlands") { [Strip] = "Red Carpet Block" }]),
     ];
 }

@@ -3,20 +3,23 @@ using Kiln;
 
 namespace CityPlanner;
 
-/// <summary>The list of styles for each tool, and the picture of what a style looks like cut across.</summary>
+/// <summary>The styles of each tool, and the picture of what a style looks like cut across.</summary>
 internal sealed partial class PlannerMode
 {
-    /// <summary>One of the player's own styles, or one that comes with the mod in one of its variants.</summary>
-    private sealed record StyleChoice(string Name, bool Saved, RoadProfile? Road, PlotProfile? Plot, Action<PlannerClientConfig> Choose)
+    /// <summary>A style in one of its variants, in blocks that the player may use.</summary>
+    private sealed record StyleChoice(PlanStyle Style, StyleVariant Variant, RoadProfile? Road, PlotProfile? Plot)
     {
-        public BuiltInStyle? BuiltIn { get; init; }
-        public StyleVariant? Variant { get; init; }
         public bool Favorite { get; init; }
 
-        /// <summary>What settings and roads call it: "Street, Cobble".</summary>
-        public string FullName => BuiltIn is { } style ? style.NameWith(Variant!) : Name;
+        /// <summary>The player saved it.</summary>
+        public bool Saved => Style is PlayerStyle;
 
-        public bool IsIn(string name) => name.Equals(FullName, StringComparison.OrdinalIgnoreCase) || name.Equals(Name, StringComparison.OrdinalIgnoreCase);
+        public string Name => Style.Name;
+
+        /// <summary>What settings and roads call it: "Street, Cobble".</summary>
+        public string FullName => Style.NameWith(Variant);
+
+        public bool IsIn(string name) => name.Equals(FullName, StringComparison.OrdinalIgnoreCase);
     }
 
     private enum CutLook : byte { Solid, Water, Lining, Opening, Support, Post }
@@ -34,9 +37,10 @@ internal sealed partial class PlannerMode
         public object? Materials;
         public object? Learned;
         public bool Creative;
-        public int Saved;
+        public int Kept;
         public List<StyleChoice> Choices = [];
-        public readonly Dictionary<(BuiltInStyle, StyleVariant), StyleChoice> BuiltIns = []; // the ones shown so far
+        public readonly Dictionary<(PlanStyle, StyleVariant), StyleChoice> Made = []; // the ones shown so far
+        public readonly Dictionary<string, PlayerStyle?> Own = []; // by how they are kept in the settings
     }
 
     private readonly StyleList[] _styleLists = [new(), new(), new(), new()];
@@ -56,70 +60,88 @@ internal sealed partial class PlannerMode
     {
         var list = _styleLists[(int)tool];
         var creative = _state?.Creative == true;
-        var savedRaw = SavedStyles(s, tool);
-        var active = ActiveName(s, tool);
-        var inHand = IsSavedStyle(s, tool, active) ? null : BuiltInStyle.Named(BuiltInStyles(tool), active);
+        var inHand = Named(s, tool, ActiveName(s, tool));
         var hash = new HashCode();
         hash.Add(inHand?.Variant);
+        hash.Add(inHand?.Style);
         foreach (var kept in s.StyleVariants) hash.Add(kept);
-        for (var i = 0; i < savedRaw.Count; i++)
-            hash.Add(RuntimeHelpers.GetHashCode(savedRaw[i]));
-        foreach (var favorite in s.FavoriteStyles) hash.Add(favorite);
-        var saved = hash.ToHashCode();
-        if (list.Choices.Count > 0 && ReferenceEquals(list.Materials, _materials) && ReferenceEquals(list.Learned, _learnedMaterials) &&
-            list.Creative == creative && list.Saved == saved)
-            return list.Choices;
+        foreach (var kept in SavedStyles(s, tool)) hash.Add(RuntimeHelpers.GetHashCode(kept));
+        foreach (var kept in s.CustomVariants) hash.Add(RuntimeHelpers.GetHashCode(kept));
+        foreach (var kept in s.FavoriteStyles) hash.Add(kept);
+        var now = hash.ToHashCode();
+        var allowed = ReferenceEquals(list.Materials, _materials) && ReferenceEquals(list.Learned, _learnedMaterials) && list.Creative == creative;
+        if (list.Choices.Count > 0 && allowed && list.Kept == now) return list.Choices;
 
-        if (!ReferenceEquals(list.Materials, _materials) || !ReferenceEquals(list.Learned, _learnedMaterials) || list.Creative != creative) list.BuiltIns.Clear();
+        if (!allowed) list.Made.Clear();
         list.Materials = _materials;
         list.Learned = _learnedMaterials;
         list.Creative = creative;
-        list.Saved = saved;
-        var fallback = (byte)Math.Clamp(s.SelectedMaterial, 0, 255);
+        list.Kept = now;
+        list.Choices = [.. OwnStyles(s, tool).Concat<PlanStyle>(BuiltInStyles(tool))
+            .Select(style => ChoiceOf(s, tool, style, FirstVariant(s, tool, style, inHand)) with { Favorite = IsFavorite(s, tool, style.Name) })
+            .OrderBy(c => c.Favorite ? 0 : 1)];
+        return list.Choices;
+    }
 
-        var choices = new List<StyleChoice>();
+    /// <summary>The styles that the player saved.</summary>
+    private List<PlayerStyle> OwnStyles(PlannerClientConfig s, PlannerTool tool)
+    {
+        var known = _styleLists[(int)tool].Own;
+        var saved = SavedStyles(s, tool);
+        if (known.Count > saved.Count + 40) known.Clear();
+        var styles = new List<PlayerStyle>(saved.Count);
+        foreach (var raw in saved)
+        {
+            if (!known.TryGetValue(raw, out var style)) known[raw] = style = ReadStyle(raw, tool, (byte)Math.Clamp(s.SelectedMaterial, 0, 255));
+            if (style is not null) styles.Add(style);
+        }
+        return styles;
+    }
+
+    private static PlayerStyle? ReadStyle(string raw, PlannerTool tool, byte fallback)
+    {
         if (tool == PlannerTool.Plots)
-        {
-            foreach (var raw in savedRaw)
-                if (PlotPreset.TryParse(raw, fallback, out var cp) && cp is not null)
-                    choices.Add(new(cp.Name, true, null, cp.Profile, c => ApplyCustomPlotPreset(c, cp)));
-        }
-        else
-        {
-            var kind = KindOf(tool);
-            foreach (var raw in savedRaw)
-                if (RoadPreset.TryParse(raw, out var cp) && cp is not null)
-                    choices.Add(new(cp.Name, true, StyleProfile(kind, cp.Boxes, cp.Bridge, fallback), null, c => ApplyCustomPreset(c, cp, kind)));
-        }
-        foreach (var style in BuiltInStyles(tool))
-            choices.Add(BuiltInChoice(s, tool, style, FirstVariant(s, tool, style, inHand?.Variant)));
-        choices = [.. choices.Select(c => c with { Favorite = IsFavorite(s, tool, c.Name) }).OrderBy(c => c.Favorite ? 0 : 1)];
-        list.Choices = choices;
-        return choices;
+            return PlotPreset.TryParse(raw, fallback, out var plot) && plot is not null ? new(plot.Name, tool, null, plot.Profile) : null;
+        return RoadPreset.TryParse(raw, out var road) && road is not null
+            ? new(road.Name, tool, StyleProfile(KindOf(tool), road.Boxes, road.Bridge, fallback), null) : null;
     }
 
     private static RoadProfile StyleProfile(DetailsKind kind, List<CrossSectionBox> boxes, BridgeSpec? bridge, byte fallback) => new(
         boxes.FirstOrDefault(b => !b.IsFluidOrAir && b.MaterialId != 0)?.MaterialId ?? fallback, boxes,
         levelElevation: kind == DetailsKind.Canal, bridge: kind == DetailsKind.Bridge ? bridge ?? new BridgeSpec() : null);
 
-    /// <summary>A style that comes with the mod, in one of its variants.</summary>
-    private StyleChoice BuiltInChoice(PlannerClientConfig s, PlannerTool tool, BuiltInStyle style, StyleVariant variant)
+    private StyleChoice ChoiceOf(PlannerClientConfig s, PlannerTool tool, PlanStyle style, StyleVariant variant)
     {
-        var made = _styleLists[(int)tool].BuiltIns;
+        var made = _styleLists[(int)tool].Made;
         if (made.TryGetValue((style, variant), out var had)) return had;
-        var fallback = (byte)Math.Clamp(s.SelectedMaterial, 0, 255);
-        var (road, plot) = Resolved(tool, style, variant, IsMaterialAllowed, fallback);
-        return made[(style, variant)] = new(style.Name, false, road, plot, c => UseBuiltIn(c, tool, style, variant)) { BuiltIn = style, Variant = variant };
+        if (made.Count > 400) made.Clear();
+        var (road, plot) = Resolved(tool, style, variant, IsMaterialAllowed, (byte)Math.Clamp(s.SelectedMaterial, 0, 255));
+        return made[(style, variant)] = new(style, variant, road, plot);
     }
 
-    private (RoadProfile? Road, PlotProfile? Plot) Resolved(PlannerTool tool, BuiltInStyle style, StyleVariant variant, Func<byte, bool> isAllowed, byte fallback) =>
-        style is PlotStyle plot ? (null, PlotPreset.ResolveBuiltIn(plot, variant, _materials, isAllowed, fallback))
-            : style is RoadStyle road ? (StyleProfile(KindOf(tool), RoadPreset.ResolveBuiltIn(road, variant, _materials, isAllowed, fallback), road.Bridge, fallback), null)
-            : default;
+    private (RoadProfile? Road, PlotProfile? Plot) Resolved(PlannerTool tool, PlanStyle style, StyleVariant variant, Func<byte, bool> isAllowed, byte fallback)
+    {
+        if (style is PlayerStyle own)
+            return own.In(variant, use => StyleBlocks.Pick(variant, use, _materials, isAllowed, fallback), BlockName, isAllowed);
+        // One that the player saved has the blocks of its own on the style as it comes.
+        var made = variant.Own is null ? variant : style.Variants[0];
+        var road = style is RoadStyle r ? StyleProfile(KindOf(tool), RoadPreset.ResolveBuiltIn(r, made, _materials, isAllowed, fallback), r.Bridge, fallback) : null;
+        var plot = style is PlotStyle p ? PlotPreset.ResolveBuiltIn(p, made, _materials, isAllowed, fallback) : null;
+        return variant.Own is { } blocks ? (road is null ? null : blocks.On(road, isAllowed), plot is null ? null : blocks.On(plot, isAllowed)) : (road, plot);
+    }
+
+    /// <summary>The English name of a block.</summary>
+    private string? BlockName(byte material)
+    {
+        if (_materials is { } all)
+            foreach (var m in all)
+                if (m.MaterialId == material) return StyleBlocks.NameOf(m.ItemId);
+        return null;
+    }
 
     /// <summary>The entry of a style, whatever variant it is in.</summary>
     private static int IndexOfStyle(List<StyleChoice> styles, StyleChoice? style) =>
-        style is null ? -1 : styles.FindIndex(o => o.Saved == style.Saved && o.Name.Equals(style.Name, StringComparison.OrdinalIgnoreCase));
+        style is null ? -1 : styles.FindIndex(o => ReferenceEquals(o.Style, style.Style));
 
     private static string AcrossText(RoadProfile? road, PlotProfile? plot)
     {

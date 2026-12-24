@@ -3,6 +3,8 @@ using Kiln;
 
 namespace CityPlanner;
 
+internal enum PlannerTool : byte { Roads = 0, Canals = 1, Bridges = 2, Plots = 3 }
+
 /// <summary>
 /// Client half of City Planner: tracks the held item, claims Tab / LT while the Planner Hammer is held, captures
 /// mouse wheel zoom and WASD panning while the menu is open, and manages topographic map textures, road plans, builds,
@@ -33,8 +35,10 @@ internal sealed partial class PlannerMode(
 
     // Cached base topographic RGBA pixels for the current (map, contours) so road footprint updates composite fast.
     private byte[]? _basePixels;
+    private volatile byte[]? _plainPixels; // the base pixels that the last picture shows with no plan on them
     private volatile byte[]? _pendingPng;
     private UiImage? _mapImage;
+    private (int, int, int, int) _mapImageOf; // the place and size of the map that it shows
     private readonly PlannerIcons _icons = new();
     private readonly BirdsEyeCamera _cam3D = new(log);
     private sealed record CellCoord(int X, int Z);
@@ -47,10 +51,9 @@ internal sealed partial class PlannerMode(
     private Vector2 _viewSize3D;
     private bool _orbiting3D;
     private Vector2 _orbitLastPointer;
-    private readonly Queue<(UiImage Image, ulong FreeAtFrame)> _retiredImages = [];
+    private readonly Queue<(UiImage Image, (int, int, int, int) Of, ulong Since)> _retiredImages = [];
     private bool _renderedContours;
 
-    private enum PlannerTool : byte { Roads = 0, Canals = 1, Bridges = 2, Plots = 3 }
     private enum SelectedPlanKind : byte { None = 0, Chain = 1, Plot = 2, BuiltNetwork = 3 }
 
     // Unified multi-style blueprint plan state (mutated on the render thread inside DrawMenu).
@@ -252,7 +255,7 @@ internal sealed partial class PlannerMode(
     /// of built-in styles are the new ones.</summary>
     private static bool WidenKeptStyles(PlannerClientConfig s)
     {
-        const int current = 4;
+        const int current = 5;
         if (s.StyleSizes >= current) return false;
         var before = s.StyleSizes;
         s.StyleSizes = current;
@@ -488,7 +491,7 @@ internal sealed partial class PlannerMode(
             elevMin,
             elevMax);
         var overlayCols = sameBase && !_clearPlanOnNextFrame ? CurrentOverlayColumns() : null;
-        _pendingPng = TopoRenderer.EncodeWithOverlay(decoded, _basePixels, overlayCols, log, logTiming: true);
+        DrawMapPicture(decoded, overlayCols, logTiming: true);
         _blueprintQuads3D = BirdsEyeCamera.BuildBlueprintQuads(decoded, overlayCols);
         if (sameBase && !_clearPlanOnNextFrame && HasAnyActivePlan())
             SchedulePreview(immediate: true);
@@ -813,7 +816,7 @@ internal sealed partial class PlannerMode(
         FinishActiveChain();
         FinishActivePlot();
         _tool = next;
-        _stylesOpen = StylesOpen.None;
+        _picker = Picker.None;
         CancelNodeDrag();
         CancelCutawayDrag();
     }
@@ -1383,8 +1386,7 @@ internal sealed partial class PlannerMode(
         _previewLoading = false;
         _previewDueMs = 0;
         Interlocked.Increment(ref _previewSeq);
-        if (rerender && _map is { } map && _basePixels is not null)
-            _pendingPng = TopoRenderer.EncodeWithOverlay(map, _basePixels, null, log);
+        if (rerender && _map is { } map) DrawMapPicture(map, null);
         _blueprintQuads3D = [];
     }
 
@@ -1489,8 +1491,7 @@ internal sealed partial class PlannerMode(
         if (_map is { } map)
         {
             RebuildCombinedFootprint(map);
-            if (recompositePng && _basePixels is { } basePx)
-                _pendingPng = TopoRenderer.EncodeWithOverlay(map, basePx, _combinedOverlay, log, logTiming: false);
+            if (recompositePng) DrawMapPicture(map, _combinedOverlay);
             _blueprintQuads3D = BirdsEyeCamera.BuildBlueprintQuads(map, _combinedOverlay);
         }
 
@@ -1510,9 +1511,18 @@ internal sealed partial class PlannerMode(
     private void RecomputeFootprintAndComposite(DecodedMap map, bool logTiming)
     {
         RebuildCombinedFootprint(map);
-        if (_basePixels is { } basePx)
-            _pendingPng = TopoRenderer.EncodeWithOverlay(map, basePx, _combinedOverlay, log, logTiming);
+        DrawMapPicture(map, _combinedOverlay, logTiming);
         _blueprintQuads3D = BirdsEyeCamera.BuildBlueprintQuads(map, _combinedOverlay);
+    }
+
+    /// <summary>Makes the map's picture with the plan on it. Without a plan the one that is there stays.</summary>
+    private void DrawMapPicture(DecodedMap map, IReadOnlyDictionary<(int X, int Z), RoadCell>? plan, bool logTiming = false)
+    {
+        if (_basePixels is not { } pixels) return;
+        var plain = plan is null || plan.Count == 0;
+        if (plain && ReferenceEquals(_plainPixels, pixels)) return;
+        _pendingPng = TopoRenderer.EncodeWithOverlay(map, pixels, plan, log, logTiming);
+        _plainPixels = plain ? pixels : null;
     }
 
     private void SchedulePreview(bool immediate)
