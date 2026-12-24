@@ -29,12 +29,19 @@ internal sealed class RoadPlanner(
 
     private readonly record struct PaidMaterial(byte MaterialId, uint ItemId, int Count);
 
+    /// <summary>One cell that was paid for, and what it was paid as.</summary>
+    private readonly record struct PaidCell(int X, short Y, int Z, byte Material);
+
     private sealed record BuiltRoad(
         long JournalId,
         List<PaidMaterial> PaidItems,
-        WorldPosition At);
+        WorldPosition At,
+        PaidCell[] PaidCells);
 
     private readonly record struct MaterialDemand(byte MaterialId, uint ItemId, int ItemsNeeded);
+
+    /// <summary>How much of a material <paramref name="cell"/> holds: a block is one, ground is counted by how full it is.</summary>
+    private static int AmountIn(Voxel cell) => cell.IsBuilding ? 1 : cell.Fill;
 
     private readonly Dictionary<EntityId, List<BuiltRoad>> _history = [];
 
@@ -60,6 +67,7 @@ internal sealed class RoadPlanner(
         public float MaxSlopePercent { get; init; }
         public string WaterWarning { get; init; } = "";
         public List<MaterialDemand> Demands { get; init; } = [];
+        public List<PaidCell> PaidCells { get; init; } = [];
         public BuildPatchSet? Patches { get; init; }
         public List<CellBox> WaterRuns { get; init; } = [];
         public List<CellBox> OldWater { get; init; } = [];
@@ -338,7 +346,7 @@ internal sealed class RoadPlanner(
         }
 
         if (journalId != 0)
-            RememberBuild(player.Entity, new BuiltRoad(journalId, [], pos));
+            RememberBuild(player.Entity, new BuiltRoad(journalId, [], pos, []));
         registry.RecordBlueprintBuild(journalId, [req.EntryId], []);
         sw.Stop();
         log.Info($"player {player.Entity.Value}: removed network item #{req.EntryId} ({rec.StyleName}), reverted {reverted} voxels (kept {kept} player edits), journal {journalId} in {sw.Elapsed.TotalMilliseconds:0.0} ms");
@@ -586,7 +594,7 @@ internal sealed class RoadPlanner(
             }
 
             built = true;
-            RememberBuild(player.Entity, new BuiltRoad(journalId, paidItems, eval.At));
+            RememberBuild(player.Entity, new BuiltRoad(journalId, paidItems, eval.At, [.. eval.PaidCells]));
             registry.RecordBlueprintBuild(journalId, eval.ReplacedEntryIds, eval.NetworkCaptures, eval.Given);
             sw.Stop();
 
@@ -1171,6 +1179,7 @@ internal sealed class RoadPlanner(
         var matOrder = new List<byte>(12);
         var matBlockCells = new Dictionary<byte, int>();
         var matTerrainFill = new Dictionary<byte, long>();
+        var paidCells = buildPatches && !creative ? new List<PaidCell>() : null;
         var patches = buildPatches ? new BuildPatchSet(grid) : null;
         var colWrites = new Dictionary<int, (Voxel Voxel, int OwnerSlot)>(32);
         var plotColumn = new PlotColumn();
@@ -1650,6 +1659,7 @@ internal sealed class RoadPlanner(
                 }
 
                 Tally(target.Material, target.Fill);
+                paidCells?.Add(new PaidCell(cx, (short)wy, cz, target.Material));
                 patches?.Add(new CellPos(cx, wy, cz), target, patchOld);
                 RecordOwnerVoxel(ownerSlot, cx, wy, cz, recordedOld, target.Material, placedWater: false);
             }
@@ -1774,6 +1784,7 @@ internal sealed class RoadPlanner(
             MaxSlopePercent = metricSecondary,
             WaterWarning = waterWarning,
             Demands = demands,
+            PaidCells = paidCells ?? [],
             Patches = patches,
             WaterRuns = waterRuns,
             OldWater = oldWater,
@@ -1792,16 +1803,36 @@ internal sealed class RoadPlanner(
 
         var last = list[^1];
         var sw = Stopwatch.StartNew();
+        // Only what the undo takes out of the world is given back: what was dug out since is in someone's bag already.
+        var standing = new Dictionary<PaidCell, Voxel>();
+        if (!await ReadCells(last.PaidCells, (cell, now) => { if (now.Material == cell.Material) standing[cell] = now; }))
+            return new RoadUndoResult(req.Seq, false, "Base terrain is still loading. Try again in a moment.", list.Count);
         var undone = await Build.UndoEntry(last.JournalId);
         if (undone is null)
         {
             list.RemoveAt(list.Count - 1);
-        registry.RemoveJournal(last.JournalId);
+            registry.RemoveJournal(last.JournalId);
             return new RoadUndoResult(req.Seq, false, "That build is no longer in the session undo journal.", list.Count);
         }
 
         list.RemoveAt(list.Count - 1);
         registry.RemoveJournal(last.JournalId);
+
+        var stayed = 0; // blocks that were paid for and that the undo didn't take out
+        var amounts = new Dictionary<byte, (long TakenOut, int CellsLeft)>();
+        if (last.PaidCells.Length > 0)
+        {
+            var takenOut = new HashSet<PaidCell>(standing.Keys);
+            await ReadCells([.. standing.Keys], (cell, now) => { if (now == standing[cell]) takenOut.Remove(cell); });
+            foreach (var cell in last.PaidCells)
+            {
+                var a = amounts.GetValueOrDefault(cell.Material);
+                amounts[cell.Material] = takenOut.Contains(cell)
+                    ? a with { TakenOut = a.TakenOut + AmountIn(standing[cell]) }
+                    : a with { CellsLeft = a.CellsLeft + 1 };
+            }
+            stayed = amounts.Values.Sum(a => a.CellsLeft);
+        }
 
         var totalReturned = 0;
         var totalPaid = 0;
@@ -1814,9 +1845,13 @@ internal sealed class RoadPlanner(
             foreach (var p in last.PaidItems)
             {
                 if (p.Count <= 0 || p.ItemId == 0) continue;
-                var leftover = await ledger.Put(player.Entity, chests, new ItemId(p.ItemId), p.Count, req.GiveBackToChests);
-                var returned = p.Count - leftover;
                 totalPaid += p.Count;
+                var (takenOut, cellsLeft) = amounts.GetValueOrDefault(p.MaterialId);
+                var due = cellsLeft == 0 ? p.Count
+                    : (int)Math.Min(p.Count, p.MaterialId >= 128 ? takenOut : takenOut / (255L * RoadGeometry.TerrainCellsPerItem));
+                if (due == 0) continue;
+                var leftover = await ledger.Put(player.Entity, chests, new ItemId(p.ItemId), due, req.GiveBackToChests);
+                var returned = due - leftover;
                 totalReturned += returned;
                 totalLeftover += leftover;
                 var matName = Items.DisplayName(new ItemId(p.ItemId)) ?? $"Material {p.MaterialId}";
@@ -1825,28 +1860,51 @@ internal sealed class RoadPlanner(
         }
 
         var refundNote = "";
-        if (totalPaid > 0)
+        if (refundParts.Count > 0)
         {
-            refundNote = last.PaidItems.Count == 1
+            refundNote = refundParts.Count == 1
                 ? (totalLeftover > 0
                     ? $" Returned {refundParts[0]} ({totalLeftover} did not fit)."
                     : $" Returned {refundParts[0]}.")
                 : (totalLeftover > 0
-                    ? $" Returned {totalReturned}/{totalPaid} items ({totalLeftover} did not fit)."
-                    : $" Returned {totalReturned} items ({last.PaidItems.Count} materials).");
+                    ? $" Returned {totalReturned}/{totalReturned + totalLeftover} items ({totalLeftover} did not fit)."
+                    : $" Returned {totalReturned} items ({refundParts.Count} materials).");
         }
+        if (stayed > 0)
+            refundNote += $" Nothing back for {stayed} {(stayed == 1 ? "block" : "blocks")} dug out or changed since.";
 
         sw.Stop();
         log.Info($"player {player.Entity.Value}: undid journal {last.JournalId} in {sw.Elapsed.TotalMilliseconds:0.0} ms " +
                  $"(kept {undone.CellsKept} newer cells, refunded {totalReturned}/{totalPaid}){refundNote}");
 
-        var msg = undone.CellsKept > 0
+        var msg = undone.CellsKept > 0 && stayed == 0
             ? $"Undid last build (kept {undone.CellsKept} blocks you edited since).{refundNote}"
             : $"Undid last build.{refundNote}";
         return new RoadUndoResult(req.Seq, true, msg, list.Count);
     }
 
     // ---- Helpers ----
+
+    /// <summary>Reads each of <paramref name="cells"/> from the world, a tile at a time. False when a tile didn't load in time.</summary>
+    private async Task<bool> ReadCells(IReadOnlyCollection<PaidCell> cells, Action<PaidCell, Voxel> seen)
+    {
+        var slice = Stopwatch.StartNew();
+        foreach (var tile in cells.GroupBy(c => (c.X / TileCells, c.Z / TileCells)))
+        {
+            if (slice.Elapsed.TotalMilliseconds >= SliceMs)
+            {
+                await scheduler.NextTick();
+                slice.Restart();
+            }
+            int minX = tile.Min(c => c.X), minY = tile.Min(c => c.Y), minZ = tile.Min(c => c.Z);
+            var box = new CellBox(minX, minY, minZ, tile.Max(c => c.X) - minX + 1, tile.Max(c => c.Y) - minY + 1, tile.Max(c => c.Z) - minZ + 1);
+            if ((!Build.IsLoaded(box) && !await Build.Load(box, TimeSpan.FromSeconds(5))) || !Build.TryRead(box, out var voxels))
+                return false;
+            foreach (var c in tile)
+                seen(c, voxels[((c.Z - minZ) * box.SizeY + c.Y - minY) * box.SizeX + c.X - minX]);
+        }
+        return true;
+    }
 
     private void RememberBuild(EntityId player, BuiltRoad built)
     {
