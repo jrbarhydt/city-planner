@@ -154,7 +154,9 @@ internal sealed partial class PlannerMode
         DrawHeader(s, creative);
         DrawHints(s, gamepad);
         _g.Inert = false;
+        _g.Inert = _typing is not null;
         if (_partMenu is not null && !onMap) DrawPartMenu(s, creative);
+        _g.Inert = false;
         DrawPickerList(s);
         DrawMadeOfCard(s);
         DrawLetters();
@@ -220,6 +222,11 @@ internal sealed partial class PlannerMode
 
         var typing = UiWidgets.Input.TextActive;
         if (typing) Interlocked.Exchange(ref _panKeys, 0);
+        if (esc && _naming is { Typing: true })
+        {
+            _naming = null; // the part keeps its name
+            return true;
+        }
         if (!canClose || typing) return true;
         if (HandleLetters(padB || esc, padX, padY, padStart))
         {

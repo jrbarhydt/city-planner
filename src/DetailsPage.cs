@@ -156,7 +156,7 @@ internal sealed partial class PlannerMode
             : replaces ? asStyle ? $"Replaces your style {name}." : $"Replaces your variant {name}."
             : !asStyle ? $"Only materials are changed, so it is a variant of {from!.Name}."
             : from is null ? "Saves as a style of your own."
-            : shape is not null ? "Its shape is changed, so it is a new style."
+            : shape is not null ? RenamedPart(d, from) is null ? "Its shape is changed, so it is a new style." : "A part has a new name, so it is a new style."
             : "The same shape, as a style of its own.";
         g.Wrapped(note, inX, y + 80, inW, 16, isFree ? GameLook.Sub : GameLook.Bad);
 

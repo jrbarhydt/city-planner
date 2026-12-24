@@ -26,6 +26,15 @@ internal sealed class PartBlocks
         return null;
     }
 
+    /// <summary>The same blocks for parts that have other names now.</summary>
+    public PartBlocks Renamed(Dictionary<string, string> names)
+    {
+        if (names.Count == 0) return this;
+        var made = new PartBlocks();
+        foreach (var (part, block) in _blocks) made.Add(names.FirstOrDefault(n => Key(n.Key) == part).Value ?? part, block);
+        return made;
+    }
+
     private static PartBlocks From(RoadProfile road)
     {
         var made = new PartBlocks();
@@ -112,6 +121,8 @@ internal sealed class PlayerStyle : PlanStyle
         _plot = plot;
     }
 
+    public List<CrossSectionBox> Parts => _road?.Boxes ?? _plot!.PerimeterBoxes;
+
     public override string NameWith(StyleVariant variant) => variant == Variants[0] ? Name : base.NameWith(variant);
 
     /// <param name="block">The block that a biome has for a use.</param>
@@ -119,7 +130,7 @@ internal sealed class PlayerStyle : PlanStyle
     public (RoadProfile? Road, PlotProfile? Plot) In(StyleVariant variant, Func<Use, byte> block, Func<byte, string?> nameOf, Func<byte, bool> isAllowed)
     {
         if (variant.Own is { } own) return (_road is null ? null : own.On(_road, isAllowed), _plot is null ? null : own.On(_plot, isAllowed));
-        var parts = _road?.Boxes ?? _plot!.PerimeterBoxes;
+        var parts = Parts;
         var uses = _uses ??= PartUses.Of(_tool, parts, _road, _plot, nameOf);
         var made = new PartBlocks();
         for (var i = 0; i < parts.Count; i++) made.Add(parts[i].Name, parts[i].IsFluidOrAir ? (byte)0 : block(uses.Parts[i]));
@@ -143,8 +154,11 @@ internal static class PartUses
             PlannerTool.Bridges => [.. RoadPreset.BridgeBuiltInSpecs.Select(o => (o.Parts, Road, Base))],
             _ => [.. RoadPreset.BuiltInSpecs.Select(o => (o.Parts, Road, Base))],
         };
+        // A part that the player gave another name is still at its place.
+        static bool IsNamed(LayoutPart k, CrossSectionBox p) => k.Kind == p.Kind && k.Name == p.Name;
+        static bool IsAt(LayoutPart k, CrossSectionBox p) => k.Kind == p.Kind && (k.MinX, k.MaxX, k.MinY, k.MaxY) == (p.MinX, p.MaxX, p.MinY, p.MaxY);
         // The one with the most parts in common is what it was made from.
-        var from = known.MaxBy(o => parts.Count(p => Array.Exists(o.Parts, k => k.Name == p.Name && k.Kind == p.Kind)) * 100 - o.Parts.Length);
+        var from = known.MaxBy(o => parts.Count(p => Array.Exists(o.Parts, k => IsNamed(k, p) || IsAt(k, p))) * 100 - o.Parts.Length);
 
         var uses = new Use[parts.Count];
         for (var i = 0; i < parts.Count; i++)
@@ -152,7 +166,7 @@ internal static class PartUses
             var part = parts[i];
             if (part.IsFluidOrAir) continue;
             var usual = OfKind(tool, part.Kind);
-            var use = Array.Find(from.Parts, k => k.Name == part.Name && k.Kind == part.Kind)?.Use ?? usual;
+            var use = (Array.Find(from.Parts, k => IsNamed(k, part)) ?? Array.Find(from.Parts, k => IsAt(k, part)))?.Use ?? usual;
             uses[i] = ByBlock(nameOf(road?.EffectiveMaterial(part) ?? plot!.EffectivePerimeterMaterial(part)), use, usual);
         }
         return plot is null ? (uses, Road, Base)

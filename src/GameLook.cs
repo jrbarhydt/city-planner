@@ -532,10 +532,15 @@ internal sealed partial class GameLook : IDisposable
     /// <summary>What was typed that way, for the field to take.</summary>
     public (string Id, string Text)? Letters { get; set; }
 
+    /// <summary>Whether the field drawn last is being typed in.</summary>
+    public bool FieldActive { get; private set; }
+
     /// <summary>A field to type in. True when the text changed.</summary>
+    /// <param name="focus">Starts typing in it, without a click.</param>
     public bool TextField(string id, float x, float y, float w, float h, ref string value, string hint, float size, bool lit, int max,
-        ArtPiece? start = null, ArtPiece? end = null)
+        ArtPiece? start = null, ArtPiece? end = null, bool focus = false)
     {
+        FieldActive = false;
         Rect(x, y, w, h, Field);
         Outline(x, y, w, h, lit ? Gold : FieldEdge);
         var from = x + (start is null ? 5 : 36);
@@ -569,11 +574,12 @@ internal sealed partial class GameLook : IDisposable
         {
             Place(Px(from), Px(y + (h - _fieldHeight) / 2));
             _ui.NextItemWidth(Px(to - from));
-            if (pressed) _ui.FocusKeyboardHere();
+            if (pressed || focus) _ui.FocusKeyboardHere();
             changed = _ui.InputText("##" + id, ref value, max);
         }
         var r = _ui.LastItem;
         if (r.MaxY - r.MinY > 4) _fieldHeight = (r.MaxY - r.MinY) / K;
+        FieldActive = r.Active;
         if (r.Active || HasFocus(id)) Outline(x, y, w, h, Gold, 2);
         if (!r.Active && value.Length == 0) Text(hint, from + 6, y + h / 2 - 1, size, Muted);
         return changed || typed;

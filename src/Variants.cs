@@ -3,12 +3,19 @@ namespace CityPlanner;
 /// <summary>The styles and their variants by name: which ones there are, what a name stands for, and using one.</summary>
 internal sealed partial class PlannerMode
 {
+    private static readonly PlanStyle[] SortedRoads = Sorted(RoadPreset.BuiltInSpecs), SortedCanals = Sorted(RoadPreset.CanalBuiltInSpecs),
+        SortedBridges = Sorted(RoadPreset.BridgeBuiltInSpecs), SortedPlots = Sorted(PlotPreset.BuiltInSpecs);
+
+    private static PlanStyle[] Sorted(IEnumerable<PlanStyle> styles) => [.. styles.OrderBy(o => o.Size)];
+
+    /// <summary>The styles that come with the mod, from narrow to wide. Plots are as wide as they are drawn, so they go from low
+    /// to high.</summary>
     private static IReadOnlyList<PlanStyle> BuiltInStyles(PlannerTool tool) => tool switch
     {
-        PlannerTool.Canals => RoadPreset.CanalBuiltInSpecs,
-        PlannerTool.Bridges => RoadPreset.BridgeBuiltInSpecs,
-        PlannerTool.Plots => PlotPreset.BuiltInSpecs,
-        _ => RoadPreset.BuiltInSpecs,
+        PlannerTool.Canals => SortedCanals,
+        PlannerTool.Bridges => SortedBridges,
+        PlannerTool.Plots => SortedPlots,
+        _ => SortedRoads,
     };
 
     private readonly Dictionary<string, (SavedVariant Kept, StyleVariant Variant)?> _savedVariants = []; // by how they are kept
@@ -156,7 +163,7 @@ internal sealed partial class PlannerMode
         {
             var part = parts[i];
             if (part.IsFluidOrAir) continue;
-            var at = same ? i : made.Parts.FindIndex(b => b.Name == part.Name);
+            var at = same ? i : OriginOf(parts, i, made.Parts);
             if (at < 0) at = made.Parts.FindIndex(b => b.Kind == part.Kind); // one that was added
             if (at >= 0) parts[i] = part with { MaterialId = made.Parts[at].MaterialId };
         }

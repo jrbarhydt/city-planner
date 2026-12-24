@@ -15,7 +15,16 @@ internal sealed partial class PlannerMode
 
     private readonly record struct MenuRow(string Id, string Label, ArtPiece? Icon, Color Color, string Note, Action Do, bool Danger = false);
 
+    /// <summary>A part's name while it is being changed.</summary>
+    private sealed class PartNaming(int part, string text)
+    {
+        public readonly int Part = part;
+        public string Text = text;
+        public bool Typing; // the field has the keyboard
+    }
+
     private PartMenu? _partMenu;
+    private PartNaming? _naming; // while its field is in the menu's title
     private Vector4 _partMenuBox; // its corners, in units
 
     private byte _shownMaterial;  // the one the list goes to
@@ -25,9 +34,12 @@ internal sealed partial class PlannerMode
     private void OpenPartMenu(int part, bool mirrored, Vector2 spot, float cellX, string opener = "")
     {
         if (part != PartNone && !IsChosen(part)) ChoosePart(part, add: false, mirrored);
+        _naming = null;
         _partMenu = new PartMenu(part != PartNone, spot, cellX, opener);
         _partMenuBox = default;
-        _g.WantFocus();
+        // At the materials, not at the name above them.
+        if (part != PartNone && MaterialsInStyle(DraftOf(config.Value, _tool)) is [var first, ..]) _g.WantFocus($"P.use.{first}", "P.copy", "P.clip");
+        else _g.WantFocus();
     }
 
     /// <summary>With a controller: beside the selected part.</summary>
@@ -48,7 +60,33 @@ internal sealed partial class PlannerMode
     {
         if (_partMenu is null || ui.Pointer is not { } p) return;
         float x = p.X / k, y = p.Y / k;
-        if (x < _partMenuBox.X || x > _partMenuBox.Z || y < _partMenuBox.Y || y > _partMenuBox.W) _partMenu = null;
+        if (x >= _partMenuBox.X && x <= _partMenuBox.Z && y >= _partMenuBox.Y && y <= _partMenuBox.W) return;
+        TakeName(config.Value, DraftOf(config.Value, _tool));
+        _partMenu = null;
+    }
+
+    private void StartNaming(Draft d)
+    {
+        _naming = new PartNaming(_part, d.Parts[_part].Name);
+        if (_g.Pad) _g.WantsLetters = ("P.name", _naming.Text, "Name of this part", MaxPartName + 1);
+    }
+
+    /// <summary>Gives the part the name that was typed.</summary>
+    private void TakeName(PlannerClientConfig s, Draft d)
+    {
+        if (_naming is not { } naming) return;
+        _naming = null;
+        if (naming.Part == _part && naming.Part < d.Parts.Count) RenamePart(s, d, naming.Part, naming.Text);
+        if (_partMenu is not null && _g.ShowFocus) _g.WantFocus("P.rename");
+    }
+
+    /// <summary>The field for the name, in the menu's title.</summary>
+    private void DrawNaming(PlannerClientConfig s, Draft d, PartNaming naming, float x, float y, float w)
+    {
+        var g = _g;
+        g.TextField("P.name", x, y, w, 32, ref naming.Text, "Name", 18, lit: true, MaxPartName + 1, focus: !naming.Typing);
+        if (g.FieldActive) naming.Typing = true;
+        else if (g.Pad ? _typing is null && g.WantsLetters is null : naming.Typing) TakeName(s, d);
     }
 
     private void DrawPartMenu(PlannerClientConfig s, bool creative)
@@ -129,13 +167,17 @@ internal sealed partial class PlannerMode
         g.Box(x, y, w, h, GameLook.Tip, GameLook.TipEdge);
         g.Rect(x + 1, y + 1, w - 2, 38, GameLook.Bar);
         var from = x + pad;
+        var to = x + w - pad; // where the title has to end
         if (menu.OnPart && _alsoParts.Count == 0)
         {
             g.Box(from, y + 12, 16, 16, PartColor(d, _part), new Color(255, 255, 255, 120));
-            g.Text(PartSize(d, _part), x + w - pad, y + 20, 16, GameLook.Sub, align: 1);
+            to -= g.Text(PartSize(d, _part), to, y + 20, 16, GameLook.Sub, align: 1) + 10;
             from += 26;
         }
-        g.Text(title, from, y + 20, 19, GameLook.Ink, bold: true, maxW: iw - 130);
+        if (!menu.OnPart || _alsoParts.Count > 0 || _part != _naming?.Part) _naming = null;
+        var titleW = 0f;
+        if (_naming is { } naming) DrawNaming(s, d, naming, from - 9, y + 4, to - from + 9);
+        else titleW = g.Text(title, from, y + 20, 19, GameLook.Ink, bold: true, maxW: to - from - 34);
 
         Action? chosen = null;
         var at = y + 46;
@@ -175,16 +217,29 @@ internal sealed partial class PlannerMode
             if (hit.Clicked) chosen = row.Do;
             at += rowH;
         }
+        // After the rest, so that a controller starts at the materials.
+        if (menu.OnPart && _alsoParts.Count == 0 && _part >= 0 && titleW > 0)
+        {
+            var hit = g.Hit("P.rename", from - 6, y + 4, titleW + 40, 32);
+            if (hit.Hovered) g.Rect(from + titleW + 5, y + 6, 28, 28, GameLook.Hover);
+            g.Icon(Icon.Edit, from + titleW + 19, y + 20, 17, hit.Hovered || hit.Focused ? GameLook.Ink : GameLook.Caption);
+            if (hit.Focused) g.Outline(from - 6, y + 4, titleW + 40, 32, GameLook.Gold, 2);
+            g.Tooltip("Rename this part");
+            if (hit.Clicked) StartNaming(d);
+        }
         ui.EndChild();
 
+        if (_typing is not null) return; // the letters lie over it
         if (chosen is not null)
         {
+            TakeName(s, d);
             _partMenu = null;
             chosen();
             if (menu.Opener.Length > 0 && !_g.FocusWanted) _g.WantFocus(menu.Opener);
         }
         else if (_pressed && !PointerIn(x, y, w, h))
         {
+            TakeName(s, d);
             _partMenu = null;
         }
     }

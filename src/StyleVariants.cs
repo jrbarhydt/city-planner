@@ -5,7 +5,7 @@ namespace CityPlanner;
 /// <summary>What a part of a style is for. A variant says which block each of these is made of.</summary>
 internal enum Use : byte
 {
-    Road, Deck, Trim, Walk, Wall, Base, Quay, Roof, Wood, Beam, Rail, Soil, Grass, Flowers, Field, Hedge, Strip, Metal,
+    Road, Deck, Trim, Walk, Wall, Base, Quay, Bank, Roof, Wood, Beam, Rail, Soil, Grass, Flowers, Field, Hedge, Strip, Metal,
 }
 
 /// <summary>A part of a style's shape, without a material.</summary>
@@ -35,7 +35,7 @@ internal sealed class StyleVariant(string name, string was = "")
     public string[] BlocksFor(Use use)
     {
         if (!_blocks.TryGetValue(use, out var named) && use is Rail) _blocks.TryGetValue(Beam, out named);
-        if (named is null && use is Quay) _blocks.TryGetValue(Base, out named);
+        if (named is null && use is Quay or Bank) _blocks.TryGetValue(Base, out named);
         return [.. named?.Split('|') ?? [], .. StyleBlocks.Instead(use)];
     }
 
@@ -136,6 +136,9 @@ internal abstract class PlanStyle(string name, StyleVariant[] own, StyleVariant[
     public StyleVariant[] Variants { get; } =
         [.. own, .. StyleVariant.Biomes.Select(b => fit is not null && Array.Find(fit, f => f.Name == b.Name) is { } other ? b.With(other) : b)];
 
+    /// <summary>What the lists are sorted by: how wide it is, and then its lanes or its water. For a plot, how high its edge is.</summary>
+    public virtual (float, float) Size => default;
+
     public virtual string NameWith(StyleVariant variant) => $"{name}, {variant.Name}";
 
     private (string Name, StyleVariant Variant)[] Names => _names ??=
@@ -176,6 +179,8 @@ internal sealed class RoadStyle(string name, LayoutPart[] parts, StyleVariant[] 
 
     public LayoutPart[] Parts => parts;
 
+    public override (float, float) Size => new RoadProfile(1, Build(_ => 1)) is var road ? (road.TotalWidthMetres, road.ChannelWidthMetres) : default;
+
     public List<CrossSectionBox> Build(Func<Use, byte> block) => [.. parts.Select(p => p.Box(block))];
 }
 
@@ -189,6 +194,9 @@ internal sealed class PlotStyle(string name, Use pad, Use foundation, int gate, 
     public Use Pad => pad;
 
     public Use Foundation => foundation;
+
+    // The ground is at 1 in a plot.
+    public override (float, float) Size => (lift < 0 ? lift : lift + parts.Max(p => p.MaxY) - 1, 0);
 
     public PlotProfile Build(Func<Use, byte> block)
     {

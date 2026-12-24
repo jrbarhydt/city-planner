@@ -141,6 +141,40 @@ internal sealed partial class PlannerMode
         return $"{name} {n}";
     }
 
+    private const int MaxPartName = 24; // up to 48 are sent, and a copy gets a number
+
+    /// <summary>Gives a part a name of the player's own. One that another part has already gets a number.</summary>
+    private void RenamePart(PlannerClientConfig s, Draft d, int part, string name)
+    {
+        // Signs that divide the parts where styles are kept.
+        name = name.Replace("::", ":").Replace('|', '/').Replace(';', ',').Replace('=', '-').Trim();
+        if (name.Length > MaxPartName) name = name[..MaxPartName].TrimEnd();
+        var was = d.Parts[part];
+        if (name.Length == 0 || name == was.Name) return;
+        d.Parts[part] = was with { Name = "" };
+        d.Parts[part] = was with { Name = FreeName(d, name) };
+        ApplyDraft(s, d);
+        _partNames = NamesOf(d);
+        log.Info($"part '{was.Name}' is called '{d.Parts[part].Name}' now");
+    }
+
+    /// <summary>The part that one was made from, by its name, or by its place when it has another name now. -1: it was added.</summary>
+    private static int OriginOf(List<CrossSectionBox> parts, int at, List<CrossSectionBox> was)
+    {
+        var part = parts[at];
+        if (at < was.Count && was[at].Name == part.Name) return at;
+        var same = was.FindIndex(o => o.Name == part.Name);
+        return same >= 0 ? same : RenamedFrom(parts, at, was);
+    }
+
+    private static int RenamedFrom(List<CrossSectionBox> parts, int at, List<CrossSectionBox> was)
+    {
+        var part = parts[at];
+        bool IsFree(CrossSectionBox o) => o.Kind == part.Kind && !parts.Exists(p => p.Name == o.Name);
+        if (at < was.Count && IsFree(was[at])) return at;
+        return was.FindIndex(o => IsFree(o) && part == o with { Name = part.Name, MaterialId = part.MaterialId });
+    }
+
     private static int NamesOf(Draft d)
     {
         var names = new HashCode();
@@ -247,6 +281,12 @@ internal sealed partial class PlannerMode
                     origins[i] = k;
                     used[k] = true;
                 }
+        for (var i = 0; i < parts.Count; i++)
+        {
+            if (origins[i] >= 0 || RenamedFrom(parts, i, was) is not (>= 0 and var k) || used[k]) continue;
+            origins[i] = k;
+            used[k] = true;
+        }
         return origins;
     }
 

@@ -139,8 +139,22 @@ internal sealed partial class PlannerMode
             }
         }
         for (var i = 0; i < d.Parts.Count; i++)
-            if (d.Parts[i] with { MaterialId = 0 } != was.Parts[i] with { MaterialId = 0 }) return $"New {d.Parts[i].Name}";
-        return null;
+            if (d.Parts[i] with { MaterialId = 0, Name = "" } != was.Parts[i] with { MaterialId = 0, Name = "" }) return $"New {d.Parts[i].Name}";
+        return RenamedPart(d, from) is { } renamed ? $"with {renamed}" : null;
+    }
+
+    /// <summary>The new name of a part, when its parts are otherwise as they were.</summary>
+    private static string? RenamedPart(Draft d, StyleChoice from)
+    {
+        var was = new Draft(d.Tool, from.Road, from.Plot).Parts;
+        if (was.Count != d.Parts.Count) return null;
+        string? name = null;
+        for (var i = 0; i < was.Count; i++)
+        {
+            if (d.Parts[i] with { MaterialId = 0, Name = "" } != was[i] with { MaterialId = 0, Name = "" }) return null;
+            if (d.Parts[i].Name != was[i].Name) name ??= d.Parts[i].Name;
+        }
+        return name;
     }
 
     /// <summary>The first part that is made of something else. If that is all, it is another variant of the style.</summary>
@@ -155,7 +169,7 @@ internal sealed partial class PlannerMode
         for (var i = 0; i < d.Parts.Count; i++)
         {
             var part = d.Parts[i];
-            var at = i < was.Parts.Count && was.Parts[i].Name == part.Name ? i : was.Parts.FindIndex(o => o.Name == part.Name);
+            var at = OriginOf(d.Parts, i, was.Parts);
             if (at < 0 || (d.Plot is null && part.IsFluidOrAir) || was.Parts[at].IsFluidOrAir != part.IsFluidOrAir) continue;
             if (d.MaterialOf(part) != was.MaterialOf(was.Parts[at])) return $"{ShortName(d.MaterialOf(part))} {part.Name}";
         }
@@ -181,11 +195,12 @@ internal sealed partial class PlannerMode
     {
         var from = StyleBehind(s, d.Tool, ActiveName(s, d.Tool));
         var inHand = "";
+        var renamed = OwnStyles(s, d.Tool).Find(o => o.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) is { } old ? NewPartNames(old, d) : [];
         if (from is { Style: PlayerStyle own } && from.Variant != own.Variants[0] && own.Name.Equals(name, StringComparison.OrdinalIgnoreCase) &&
             MaterialDifference(d, from) is null)
         {
             // It is in another variant now: the style keeps the materials it was saved with.
-            var saved = own.Variants[0].Own!;
+            var saved = own.Variants[0].Own!.Renamed(renamed);
             d = d with { Road = d.Road is null ? null : saved.On(d.Road, _ => true), Plot = d.Plot is null ? null : saved.On(d.Plot, _ => true) };
             inHand = from.FullName;
         }
@@ -196,7 +211,20 @@ internal sealed partial class PlannerMode
             ? new PlotPreset(name, blocks.On(plot, _ => true), BuiltIn: false).Format()
             : new RoadPreset(name, blocks.On(d.Road!, _ => true).Boxes, BuiltIn: false, Bridge: d.Road!.Bridge).Format();
         Keep(SavedStyles(s, d.Tool), kept, raw => IsKeptAs(raw, name));
+        // Its variants know the parts by their names.
+        for (var i = 0; renamed.Count > 0 && i < s.CustomVariants.Count; i++)
+            if (SavedVariant.Parse(s.CustomVariants[i]) is { } v && v.IsFor(d.Tool, name))
+                s.CustomVariants[i] = (v with { Blocks = v.Blocks.Renamed(renamed) }).Format();
         HasSaved(s, d.Tool, inHand.Length > 0 ? inHand : name);
+    }
+
+    /// <summary>What parts of a saved style are called now, by what they were called.</summary>
+    private static Dictionary<string, string> NewPartNames(PlayerStyle style, Draft d)
+    {
+        Dictionary<string, string> names = [];
+        for (var i = 0; i < d.Parts.Count; i++)
+            if (OriginOf(d.Parts, i, style.Parts) is >= 0 and var at && style.Parts[at].Name != d.Parts[i].Name) names[style.Parts[at].Name] = d.Parts[i].Name;
+        return names;
     }
 
     /// <summary>Keeps the materials as a variant of this style, over the one of the player's that has the name already.</summary>
@@ -388,7 +416,7 @@ internal sealed partial class PlannerMode
         for (var i = 0; i < parts.Count; i++)
         {
             var part = parts[i];
-            var at = i < now.Parts.Count && now.Parts[i].Name == part.Name ? i : now.Parts.FindIndex(b => b.Name == part.Name);
+            var at = OriginOf(parts, i, now.Parts);
             if (at < 0 || part.IsFluidOrAir) continue;
             parts[i] = part with { MaterialId = Pick(part.MaterialId, old?.Parts[at].MaterialId ?? 0, now.Parts[at].MaterialId) };
         }
