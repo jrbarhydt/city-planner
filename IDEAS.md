@@ -1,5 +1,26 @@
 # Ideas
 
+An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what the first version does and what has to be found out. When it's built and has been played, it goes to Implemented.
+
+## To Do
+- **Shopping list:** In Survival, while the Planner Hammer is in hand, a small list on the screen shows which materials the current plan still needs and how many are missing. It goes down as they are collected, so a player can go out and find them.
+  - *Needed first:* the plan has to be kept with the world. Today it is only remembered while the game runs, and opening the planner in another base clears it.
+  - *Needed first:* the count has to work away from the base. Today the cost is only worked out inside one. So keep what the plan needs, and count the bag live and the base's chests as they were last seen.
+  - *Also:* show what a missing block is crafted from, since that is often what has to be found. The cost sent to the menu stops at 16 materials.
+  - *Later:* **building in stages**, as far as the materials reach, with the rest staying a plan.
+- **Ponds:** Draw a free shape and get a pond with sloping natural shores and a depth.
+  - *Later:* an island, a pond joined to a canal, and a pond as the middle of a cloister garden.
+  - *To find out:* what to do on a slope, where the lowest point of the shore sets the water level, and which soils hold water for good.
+- **Arcades and cloisters:**
+  - *First, arcades:* a roof over a sidewalk, quay or bridge, on posts or arches at even distances. The spaced piers of the bridges are a start, and roof tiles would suit it. Where roads cross, the arcade has to stop or go around the corner.
+  - *Then, cloisters:* an arcade around the inside of a plot, open to the garden in the middle.
+  - *Then, gardens for plots:* paths in a cross or a ring, flower beds, hedges, and a pond or tree in the middle. Today the inside of a plot is one flat material, so this is a layout of its own that any plot could use.
+- **Find a route:** Click where a road starts and ends, and get a curved road that goes around buildings, water and steep ground, to change by hand afterwards. The map already knows heights, buildings and water.
+  - *To find out:* how much of a detour is worth a gentler slope. Maybe a choice between short and gentle.
+
+### Only if a test looks good
+- **Walk through the plan:** See the plan in the world as see-through shapes while walking around with the Planner Hammer, before it is built (`Render.CreateFaces` in Kiln, which hides what is behind walls and hills). First a quick test with the outer faces of one planned road, to see whether it looks good and stays smooth. If it doesn't, it goes: Build and Undo already do nearly the same.
+
 ## Implemented
 - Curved roads (quadratic Bezier splines, Cities: Skylines style) with Shift cardinal lock and draggable handles.
 - Curbs, sidewalks, and road edge trim via interactive Road Details cutaway editor + custom material presets.
@@ -48,13 +69,8 @@
 
 ### Added 24 December 2026
 - **Worn and mixed materials:** Give a part two or three materials that are scattered through it, such as cobble with some mossy or cracked stones, with a slider for how much of each. Also as variants of the built-in styles ("Old Cobble").
-- **Covered walkways:** A roof over a sidewalk, quay or bridge, on posts at even distances, for market streets and arcades. Roof tiles would suit it, and the spaced piers of the bridges are a start.
 - **Tunnels:** When a road goes through a hill, keep the hill and build a lined tunnel with a portal at each end, instead of cutting it open to the sky.
 - **Repair:** Put back the missing blocks of a built road, canal, bridge or plot with one click, and pay only for those. It could also close the opening that a deleted crossing leaves.
-- **Ponds:** Draw a free shape and get a pond with sloping natural shores, a depth, and maybe an island, or join it to a canal.
 - **Street blocks:** Drag a rectangle over the map and get a whole grid of streets with plots between them, in the styles that are chosen. Goes well with plots that snap along roads.
-- **Find a route:** Click where a road starts and ends, and get a curved road that goes around buildings and steep ground, to change by hand afterwards.
-- **Walk through the plan:** See the plan in the world as see-through shapes while walking around with the Planner Hammer, before it is built (`Render.CreateFaces` in Kiln).
-- **Building in stages:** With too few materials, build as far as they reach and keep the rest as a plan, with a shopping list on screen of what is still missing.
 - **Pick a material from the world:** Point at anything on the map or in the 3D view and use its material for the selected part.
 
