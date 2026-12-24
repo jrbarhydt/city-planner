@@ -317,7 +317,7 @@ public sealed record RoadPreviewResult(
     string WaterWarning,
     List<MaterialCostLine> Materials) : INetMessage<RoadPreviewResult>
 {
-    private const int MaxCostLines = 16;
+    private const int MaxCostLines = 64;
 
     public void Encode(NetWriter w)
     {
@@ -577,11 +577,29 @@ internal static class BlueprintWire
     }
 }
 
-/// <summary>Player to server: preview a mixed-style blueprint containing any combination of roads, canals, and plots.</summary>
+/// <summary>Player to server: preview a mixed-style blueprint containing any combination of roads, canals, and plots. The
+/// server keeps it as the player's plan for this base; an empty one takes that away.</summary>
+/// <param name="Untouched">The built item in it that was only clicked, not changed. It isn't part of the plan.</param>
 public sealed record BlueprintPreviewRequest(
     uint Seq,
     List<PlannedChain> Chains,
-    List<PlannedPlot> Plots) : INetMessage<BlueprintPreviewRequest>
+    List<PlannedPlot> Plots,
+    long Untouched = 0) : INetMessage<BlueprintPreviewRequest>
+{
+    public void Encode(NetWriter w)
+    {
+        w.UInt32(Seq);
+        BlueprintWire.WritePlannedChains(w, Chains);
+        BlueprintWire.WritePlannedPlots(w, Plots);
+        w.Int64(Untouched);
+    }
+
+    public static BlueprintPreviewRequest Decode(ref NetReader r) =>
+        new(r.UInt32(), BlueprintWire.ReadPlannedChains(ref r), BlueprintWire.ReadPlannedPlots(ref r), r.Int64());
+}
+
+/// <summary>Server to player: the plan kept for this base. Comes before the map that was asked for with this number.</summary>
+public sealed record KeptPlanResult(uint Seq, List<PlannedChain> Chains, List<PlannedPlot> Plots) : INetMessage<KeptPlanResult>
 {
     public void Encode(NetWriter w)
     {
@@ -590,8 +608,50 @@ public sealed record BlueprintPreviewRequest(
         BlueprintWire.WritePlannedPlots(w, Plots);
     }
 
-    public static BlueprintPreviewRequest Decode(ref NetReader r) =>
+    public static KeptPlanResult Decode(ref NetReader r) =>
         new(r.UInt32(), BlueprintWire.ReadPlannedChains(ref r), BlueprintWire.ReadPlannedPlots(ref r));
+}
+
+/// <summary>An item there isn't enough of for the plan.</summary>
+/// <param name="NotLearned">It can be crafted, but the player doesn't know how yet.</param>
+public readonly record struct ShoppingLine(uint ItemId, int Need, int Have, bool NotLearned = false);
+
+/// <summary>Server to player, when it changes and while the Planner Hammer is in hand: what the plan still needs.</summary>
+/// <param name="HasPlan">Whether there is a plan that needs anything at all.</param>
+/// <param name="AsLastSeen">The chests can't be read from here, so what was in them last counts.</param>
+/// <param name="Blocks">What is missing and can't be crafted from what there is.</param>
+/// <param name="ToCraft">What is missing to craft those.</param>
+public sealed record ShoppingList(bool HasPlan, bool AsLastSeen, List<ShoppingLine> Blocks, List<ShoppingLine> ToCraft) : INetMessage<ShoppingList>
+{
+    public const int MaxLines = 64;
+
+    public bool SameAs(ShoppingList? other) =>
+        other is not null && HasPlan == other.HasPlan && AsLastSeen == other.AsLastSeen && Blocks.SequenceEqual(other.Blocks) && ToCraft.SequenceEqual(other.ToCraft);
+
+    public void Encode(NetWriter w)
+    {
+        w.Bool(HasPlan).Bool(AsLastSeen);
+        WriteLines(w, Blocks);
+        WriteLines(w, ToCraft);
+    }
+
+    public static ShoppingList Decode(ref NetReader r) => new(r.Bool(), r.Bool(), ReadLines(ref r), ReadLines(ref r));
+
+    private static void WriteLines(NetWriter w, List<ShoppingLine> lines)
+    {
+        var count = Math.Min(lines.Count, MaxLines);
+        w.Byte((byte)count);
+        for (var i = 0; i < count; i++)
+            w.UInt32(lines[i].ItemId).Int32(lines[i].Need).Int32(lines[i].Have).Bool(lines[i].NotLearned);
+    }
+
+    private static List<ShoppingLine> ReadLines(ref NetReader r)
+    {
+        var count = Math.Min((int)r.Byte(), MaxLines);
+        var lines = new List<ShoppingLine>(count);
+        for (var i = 0; i < count; i++) lines.Add(new ShoppingLine(r.UInt32(), r.Int32(), r.Int32(), r.Bool()));
+        return lines;
+    }
 }
 
 /// <summary>Player to server: build a mixed-style blueprint (roads, canals, plots) in one atomic transaction.</summary>

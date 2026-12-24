@@ -1,0 +1,294 @@
+using System.Diagnostics;
+using Kiln;
+
+namespace CityPlanner;
+
+/// <summary>What is saved with the world for one player: their plans, the one worked on last at the end.</summary>
+public sealed class KeptPlans
+{
+    public List<KeptPlan> Plans { get; set; } = [];
+    /// <summary>The last one is still what the player is working on: it wasn't built or taken away since.</summary>
+    public bool Working { get; set; }
+}
+
+/// <summary>A plan that isn't built yet.</summary>
+public sealed class KeptPlan
+{
+    /// <summary>Where the player stood: the base there is the plan's.</summary>
+    public double X { get; set; }
+    public double Y { get; set; }
+    public double Z { get; set; }
+    public List<KeptItem> Items { get; set; } = [];
+    /// <summary>What it takes in Survival.</summary>
+    public List<KeptCount> Needs { get; set; } = [];
+    /// <summary>What was in the chests when they were last read, of what the plan can use, and how many chests that were.</summary>
+    public List<KeptCount> InChests { get; set; } = [];
+    public int Chests { get; set; }
+}
+
+public sealed class KeptItem
+{
+    public bool Plot { get; set; }
+    public string Style { get; set; } = "";
+    /// <summary>The built item that it changes.</summary>
+    public long Replaces { get; set; }
+    public string Geometry { get; set; } = "";
+}
+
+public sealed class KeptCount
+{
+    public uint Item { get; set; }
+    public int Count { get; set; }
+}
+
+/// <summary>
+/// Keeps each player's plans with the world, one for each base, and counts what the last one still needs while the
+/// player holds the Planner Hammer in Survival, also away from the base. Tick thread.
+/// </summary>
+internal sealed class PlanKeeper(RoadPlanner planner, RoadRecipes recipes, PlannerRegistry registry, Logger log)
+{
+    private const string Key = "plans";
+    private const int MaxPlans = 8;
+    private const long CountEveryMs = 1_000;
+    private const long ChestsEveryMs = 4_000;
+    private const long TellAgainMs = 5_000; // the player may have been to another world
+    private const long AfterErrorMs = 60_000;
+
+    private sealed class Watch
+    {
+        public long CountAt;
+        public long ChestsAt;
+        public KeptPlan? Plan;
+        public Dictionary<uint, int> Chests = [];
+        public bool? AsLastSeen;
+        public ShoppingList? Sent;
+        public long SentAt;
+    }
+
+    private readonly Dictionary<EntityId, Watch> _watches = [];
+    private readonly Dictionary<EntityId, int> _built = [];
+    private readonly Dictionary<EntityId, KeptPlans> _unsaved = [];
+    private bool _toldUnsaved;
+
+    public void Forget(EntityId player)
+    {
+        _watches.Remove(player);
+        _built.Remove(player);
+        _unsaved.Remove(player);
+    }
+
+    /// <summary>Goes up when a plan is built. A preview that was started before doesn't bring the plan back.</summary>
+    public int BuiltCount(EntityId player) => _built.GetValueOrDefault(player);
+
+    // ---- the plans ----
+
+    /// <summary>Keeps what the player planned in the base they are in. An empty plan takes the kept one away.</summary>
+    public void Keep(Player player, BlueprintPreviewRequest plan, List<(uint Item, int Count)> needs, int builtCount)
+    {
+        if (builtCount != BuiltCount(player.Entity) || player.Position is not { } at || RoadPlanner.FindBase(at) is not { } zone) return;
+
+        var items = new List<KeptItem>();
+        foreach (var chain in plan.Chains)
+            if (chain.Chain.Points.Count >= 2 && (chain.ReplacingEntryId == 0 || chain.ReplacingEntryId != plan.Untouched))
+                items.Add(new KeptItem { Style = chain.StyleName, Replaces = chain.ReplacingEntryId, Geometry = PlannerRegistry.Write(chain) });
+        foreach (var plot in plan.Plots)
+            if (plot.Shape.Points.Count >= 3 && (plot.ReplacingEntryId == 0 || plot.ReplacingEntryId != plan.Untouched))
+                items.Add(new KeptItem { Plot = true, Style = plot.StyleName, Replaces = plot.ReplacingEntryId, Geometry = PlannerRegistry.Write(plot) });
+        if (items.Count == 0)
+        {
+            Drop(player, zone);
+            return;
+        }
+
+        var book = Book(player, create: true)!;
+        var had = book.Plans.FindLast(p => IsIn(p, zone));
+        book.Plans.RemoveAll(p => IsIn(p, zone));
+        book.Plans.Add(new KeptPlan
+        {
+            X = at.X, Y = at.Y, Z = at.Z,
+            Items = items,
+            Needs = [.. needs.Select(n => new KeptCount { Item = n.Item, Count = n.Count })],
+            InChests = had?.InChests ?? [],
+            Chests = had?.Chests ?? 0,
+        });
+        if (book.Plans.Count > MaxPlans) book.Plans.RemoveAt(0);
+        book.Working = true;
+        CountAgain(player.Entity);
+    }
+
+    /// <summary>The plan of the base that the player is in was built.</summary>
+    public void Built(Player player)
+    {
+        _built[player.Entity] = BuiltCount(player.Entity) + 1;
+        if (player.Position is { } at && RoadPlanner.FindBase(at) is { } zone) Drop(player, zone);
+    }
+
+    private void Drop(Player player, PlayerBase zone)
+    {
+        if (Book(player, create: false) is not { } book) return;
+        var last = book.Plans.LastOrDefault();
+        if (book.Plans.RemoveAll(p => IsIn(p, zone)) == 0) return;
+        if (last != book.Plans.LastOrDefault()) book.Working = false;
+        CountAgain(player.Entity);
+    }
+
+    /// <summary>The plan kept for the base that the player is in.</summary>
+    public KeptPlanResult? For(Player player, uint seq)
+    {
+        if (player.Position is not { } at || RoadPlanner.FindBase(at) is not { } zone) return null;
+        if (Book(player, create: false)?.Plans.FindLast(p => IsIn(p, zone)) is not { } plan) return null;
+
+        var chains = new List<PlannedChain>();
+        var plots = new List<PlannedPlot>();
+        foreach (var kept in plan.Items)
+        {
+            var item = PlannerRegistry.Read(kept.Plot, kept.Style, kept.Geometry);
+            // What it was to change may be gone by now. Then it's something new in that place.
+            var replaces = kept.Replaces != 0 && registry.TryGetRecord(kept.Replaces, out _) ? kept.Replaces : 0;
+            if (item?.Chain is { } chain)
+            {
+                chain.ReplacingEntryId = replaces;
+                chains.Add(chain);
+            }
+            else if (item?.Plot is { } plot)
+            {
+                plot.ReplacingEntryId = replaces;
+                plots.Add(plot);
+            }
+        }
+        return chains.Count + plots.Count > 0 ? new KeptPlanResult(seq, chains, plots) : null;
+    }
+
+    private static bool IsIn(KeptPlan plan, PlayerBase zone) => zone.Contains(new WorldPosition(plan.X, plan.Y, plan.Z));
+
+    private KeptPlans? Book(Player player, bool create)
+    {
+        if (player.SteamId != 0)
+        {
+            try
+            {
+                if (create) return PlayerData.Get<KeptPlans>(player.SteamId, Key);
+                return PlayerData.TryGet<KeptPlans>(player.SteamId, Key, out var kept) ? kept : null;
+            }
+            catch (Exception e) when (e is KilnUnavailableException or InvalidOperationException or InvalidDataException)
+            {
+                if (!_toldUnsaved) log.Warn($"plans can't be kept with this world, only until the player leaves: {e.Message}");
+                _toldUnsaved = true;
+            }
+        }
+        if (!_unsaved.TryGetValue(player.Entity, out var book) && create) _unsaved[player.Entity] = book = new KeptPlans();
+        return book;
+    }
+
+    // ---- what is missing ----
+
+    private void CountAgain(EntityId player)
+    {
+        if (_watches.TryGetValue(player, out var watch)) watch.CountAt = watch.ChestsAt = 0;
+    }
+
+    /// <summary>Counts again when it's time to, for a player with the Planner Hammer in hand in Survival.</summary>
+    /// <param name="send">Sends the list, and says whether that worked.</param>
+    public void Follow(Player player, Func<ShoppingList, bool> send)
+    {
+        var now = Environment.TickCount64;
+        if (!_watches.TryGetValue(player.Entity, out var watch)) _watches[player.Entity] = watch = new Watch();
+        if (now < watch.CountAt) return;
+        watch.CountAt = now + CountEveryMs;
+        try
+        {
+            var plan = Current(player);
+            if (watch.Plan != plan) (watch.Plan, watch.ChestsAt) = (plan, 0);
+            var list = plan is { Needs.Count: > 0 } ? Count(player, plan, watch, now) : new ShoppingList(false, false, [], []);
+            if ((!list.SameAs(watch.Sent) || now - watch.SentAt > TellAgainMs) && send(list)) (watch.Sent, watch.SentAt) = (list, now);
+        }
+        catch (Exception e)
+        {
+            watch.CountAt = now + AfterErrorMs;
+            log.Warn($"player {player.Entity.Value}: the shopping list couldn't be counted: {e}");
+        }
+    }
+
+    /// <summary>The plan of the base that the player is in, or else the one they worked on last.</summary>
+    private KeptPlan? Current(Player player)
+    {
+        if (Book(player, create: false) is not { Plans.Count: > 0 } book) return null;
+        var here = player.Position is { } at && RoadPlanner.FindBase(at) is { } zone ? book.Plans.FindLast(p => IsIn(p, zone)) : null;
+        return here ?? (book.Working ? book.Plans[^1] : null);
+    }
+
+    private ShoppingList Count(Player player, KeptPlan plan, Watch watch, long now)
+    {
+        if (now >= watch.ChestsAt)
+        {
+            watch.ChestsAt = now + ChestsEveryMs;
+            ReadChests(player, plan, watch);
+        }
+
+        var bag = new Dictionary<uint, int>();
+        AddWhatIsIn(player.Entity, bag);
+        int Have(uint item) => bag.GetValueOrDefault(item) + watch.Chests.GetValueOrDefault(item);
+
+        // Blocks that the plan takes as they are aren't there to craft others from.
+        var free = new Dictionary<uint, int>();
+        foreach (var need in plan.Needs) free[need.Item] = Math.Max(0, Have(need.Item) - need.Count);
+        int Free(uint item) => free.TryGetValue(item, out var left) ? left : Have(item);
+
+        var stock = new Dictionary<uint, int>(free);
+        var blocks = new List<ShoppingLine>();
+        var wanted = new List<uint>();
+        var amounts = new Dictionary<uint, int>();
+        foreach (var need in plan.Needs)
+        {
+            var have = Have(need.Item);
+            if (have >= need.Count) continue;
+            var craft = recipes.PlanCraft(player, need.Item, need.Count - have, [], stock, Have);
+            foreach (var (item, count) in craft.Wanted)
+            {
+                if (!amounts.ContainsKey(item)) wanted.Add(item);
+                amounts[item] = amounts.GetValueOrDefault(item) + count;
+            }
+            if (!craft.CanCraft) blocks.Add(new ShoppingLine(need.Item, need.Count, have, craft is { HasRecipe: true, Learned: false }));
+        }
+        var toCraft = blocks.Count == 0 ? [] : wanted.Where(i => amounts[i] > Free(i)).Select(i => new ShoppingLine(i, amounts[i], Free(i))).ToList();
+        return new ShoppingList(true, watch.AsLastSeen == true, blocks, toCraft);
+    }
+
+    /// <summary>What is in the chests that the plan can be built from. The game may not have them at hand while the player
+    /// is far away: then what was in them last counts.</summary>
+    private void ReadChests(Player player, KeptPlan plan, Watch watch)
+    {
+        var clock = Stopwatch.StartNew();
+        var at = new WorldPosition(plan.X, plan.Y, plan.Z);
+        var found = new Dictionary<uint, int>();
+        var read = 0;
+        foreach (var chest in planner.ChestsFor(player.Entity, at, deposit: false))
+            if (AddWhatIsIn(chest, found)) read++;
+
+        var isThere = player.Position is { } pos && RoadPlanner.FindBase(pos) is { } zone && IsIn(plan, zone);
+        var lastSeen = !isThere && read < plan.Chests;
+        if (lastSeen)
+        {
+            found = plan.InChests.ToDictionary(c => c.Item, c => c.Count);
+        }
+        else
+        {
+            var useful = plan.Needs.SelectMany(n => recipes.InputItems(n.Item).Prepend(n.Item)).ToHashSet();
+            plan.InChests = [.. found.Where(f => useful.Contains(f.Key)).Select(f => new KeptCount { Item = f.Key, Count = f.Value })];
+            plan.Chests = read;
+        }
+        watch.Chests = found;
+        if (watch.AsLastSeen == lastSeen) return;
+        watch.AsLastSeen = lastSeen;
+        log.Info($"player {player.Entity.Value}: shopping list for {plan.Needs.Count} materials, {(isThere ? "in the base" : "away from the base")}, " +
+                 $"{read} chests read of {plan.Chests}{(lastSeen ? ", so as last seen" : "")}, in {clock.Elapsed.TotalMilliseconds:0.0} ms");
+    }
+
+    private static bool AddWhatIsIn(EntityId owner, Dictionary<uint, int> counts)
+    {
+        if (Items.Read(owner) is not { } contents) return false;
+        foreach (var slot in contents.Slots)
+            if (slot.Count > 0) counts[slot.Item.Value] = counts.GetValueOrDefault(slot.Item.Value) + slot.Count;
+        return true;
+    }
+}

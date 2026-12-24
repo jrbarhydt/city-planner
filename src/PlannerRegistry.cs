@@ -589,6 +589,14 @@ internal sealed class PlannerRegistry(Logger log)
         return rec;
     }
 
+    /// <summary>A planned item as text, the way built ones are saved.</summary>
+    public static string Write(PlannedChain chain) => SerializeChain(chain);
+
+    public static string Write(PlannedPlot plot) => SerializePlot(plot);
+
+    public static BuiltNetworkItem? Read(bool plot, string style, string text) =>
+        TryDeserializeItem(new NetworkRecord { IsPlot = plot, StyleName = style, SerializedGeometry = text }, out var item) ? item : null;
+
     private static string SerializeChain(PlannedChain pc)
     {
         var p = pc.Profile;

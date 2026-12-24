@@ -94,6 +94,8 @@ internal sealed partial class PlannerMode(
     private volatile LastBuild? _lastBuild; // shown in the Plan panel until the next one
     private int _buildSeq;
     private volatile bool _clearPlanOnNextFrame;
+    private volatile KeptPlanResult? _keptPlan; // what the server kept of this base's plan, until it's back on the map
+    private bool _serverHasPlan;                // the server keeps the plan that is here, as far as is known
 
     private KeyBinding? _openKey;
     private KeyListener? _inputListener;
@@ -204,6 +206,7 @@ internal sealed partial class PlannerMode(
         }
 
         LoadMenu();
+        RegisterShoppingPanel();
         if (Ui.Screens.Available)
             Ui.Screens.Changed += (_, _) => Follow();
     }
@@ -471,6 +474,7 @@ internal sealed partial class PlannerMode(
         _scanStatus = null;
         if (!sameBase)
         {
+            // The plan of the other base stays with the server.
             _clearPlanOnNextFrame = true;
             ResetViewToMap(decoded);
         }
@@ -511,6 +515,21 @@ internal sealed partial class PlannerMode(
         FollowRenames(config.Value, items);
         UseNewStyleNames(config.Value, items);
         _networkItems = items;
+    }
+
+    public void OnKeptPlan(KeptPlanResult plan) => _keptPlan = plan;
+
+    /// <summary>Puts the plan that the server kept on the map again, unless there is one already.</summary>
+    private void TakeKeptPlan()
+    {
+        if (_keptPlan is not { } kept || _map is not { } map || map.Snapshot.Seq != kept.Seq) return;
+        _keptPlan = null;
+        if (TotalWaypointCount() > 0) return;
+        _chains.AddRange(kept.Chains);
+        _plots.AddRange(kept.Plots);
+        _serverHasPlan = true;
+        log.Info($"the plan of this base is back: {kept.Chains.Count} lines, {kept.Plots.Count} plots");
+        OnPlanEdited(immediatePreview: true);
     }
 
     public void OnRoadPreview(RoadPreviewResult result)
@@ -587,6 +606,11 @@ internal sealed partial class PlannerMode(
             _lastBuild = null;
             _undoCount = 0;
             _networkItems = [];
+            _map = null;
+            _basePixels = null;
+            _keptPlan = null;
+            _shopping = null;
+            _clearPlanOnNextFrame = true;
         }
         _worldSession = session;
         if (_building && Environment.TickCount64 > Interlocked.Read(ref _workUntilMs))
@@ -1387,6 +1411,7 @@ internal sealed partial class PlannerMode(
         var chains = _chains.Where(c => c.Chain.Points.Count >= 2).ToList();
         List<PlannedPlot> plots = [.. _plots];
         ClearRoadPlanInternal(rerender: true, allTools: true);
+        DropKeptPlan();
         if (chains.Count + plots.Count > 0) _cleared = (chains, plots);
     }
 
@@ -1543,7 +1568,17 @@ internal sealed partial class PlannerMode(
             _previewLoading = false;
             _previewDueMs = 0;
             Interlocked.Increment(ref _previewSeq);
+            DropKeptPlan();
         }
+    }
+
+    /// <summary>The player took the plan away, so the server doesn't keep it either.</summary>
+    private void DropKeptPlan()
+    {
+        if (!_serverHasPlan) return;
+        _serverHasPlan = false;
+        var req = new BlueprintPreviewRequest((uint)Volatile.Read(ref _previewSeq), [], []);
+        Client.Post(() => requestPreview(req));
     }
 
     private void RecomputeFootprintAndComposite(DecodedMap map, bool logTiming)
@@ -1575,11 +1610,16 @@ internal sealed partial class PlannerMode(
         if (_clearPlanOnNextFrame)
         {
             _clearPlanOnNextFrame = false;
+            _serverHasPlan = false;
             ClearRoadPlanInternal(rerender: false, allTools: true);
         }
+        TakeKeptPlan();
 
-        var due = _previewDueMs;
-        if (due == 0 || Environment.TickCount64 < due) return;
+        if (_previewDueMs != 0 && Environment.TickCount64 >= _previewDueMs) SendPreview();
+    }
+
+    private void SendPreview()
+    {
         _previewDueMs = 0;
 
         if (!HasAnyActivePlan())
@@ -1605,7 +1645,8 @@ internal sealed partial class PlannerMode(
             return;
         }
 
-        var req = new BlueprintPreviewRequest(seq, chainCopy, plotCopy);
+        _serverHasPlan = true;
+        var req = new BlueprintPreviewRequest(seq, chainCopy, plotCopy, _loadedUntouchedEntryId);
         Client.Post(() => requestPreview(req));
     }
 

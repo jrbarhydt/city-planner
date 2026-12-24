@@ -25,7 +25,11 @@ internal sealed class RoadRecipes(MaterialCatalog catalog, Logger log)
         int Batches,
         int TotalProduced,
         List<(uint ItemId, int Count)> Ingredients,
-        string Summary);
+        string Summary)
+    {
+        /// <summary>What crafting takes, also when it isn't all there.</summary>
+        public List<(uint ItemId, int Count)> Wanted { get; init; } = [];
+    }
 
     private Dictionary<uint, RecipeEntry>? _byOutput;
     private readonly HashSet<EntityId> _loggedLearned = [];
@@ -152,7 +156,15 @@ internal sealed class RoadRecipes(MaterialCatalog catalog, Logger log)
         return map;
     }
 
-    public CraftPlan PlanCraft(Player player, uint outputItemId, int shortfall, IReadOnlyList<EntityId> chests, Dictionary<uint, int>? sharedStock = null)
+    /// <summary>Everything that a recipe for this item can take.</summary>
+    public IEnumerable<uint> InputItems(uint outputItemId) =>
+        EnsureLoaded().TryGetValue(outputItemId, out var entry)
+            ? entry.Inputs.SelectMany(slot => slot.Alternatives.Select(a => a.Item).Prepend(slot.PrimaryItem))
+            : [];
+
+    /// <param name="countOf">How many of an item there are, when that is known without looking in <paramref name="chests"/>.</param>
+    public CraftPlan PlanCraft(Player player, uint outputItemId, int shortfall, IReadOnlyList<EntityId> chests, Dictionary<uint, int>? sharedStock = null,
+        Func<uint, int>? countOf = null)
     {
         if (shortfall <= 0)
             return new CraftPlan(true, true, true, 0, 0, [], "");
@@ -180,9 +192,10 @@ internal sealed class RoadRecipes(MaterialCatalog catalog, Logger log)
         int GetStock(uint itemId)
         {
             if (stock.TryGetValue(itemId, out var had)) return had;
-            var total = ItemLedger.Held(player.Entity, new ItemId(itemId));
-            foreach (var chest in chests)
-                total += ItemLedger.Held(chest, new ItemId(itemId));
+            var total = countOf?.Invoke(itemId) ?? ItemLedger.Held(player.Entity, new ItemId(itemId));
+            if (countOf is null)
+                foreach (var chest in chests)
+                    total += ItemLedger.Held(chest, new ItemId(itemId));
             stock[itemId] = total;
             return total;
         }
@@ -190,6 +203,8 @@ internal sealed class RoadRecipes(MaterialCatalog catalog, Logger log)
         var takeTotals = new Dictionary<uint, int>();
         var missing = new List<string>();
         var localDeduct = new Dictionary<uint, int>();
+        var wanted = new List<(uint ItemId, int Count)>();
+        int Left(uint itemId) => Math.Max(0, GetStock(itemId) - localDeduct.GetValueOrDefault(itemId));
 
         foreach (var slot in entry.Inputs)
         {
@@ -218,14 +233,18 @@ internal sealed class RoadRecipes(MaterialCatalog catalog, Logger log)
 
             if (pickedItem == 0)
             {
-                // Report shortfall against the primary option.
-                var have = Math.Max(0, GetStock(slot.PrimaryItem) - localDeduct.GetValueOrDefault(slot.PrimaryItem));
-                var lack = Math.Max(1, primaryNeed - have);
-                var name = Items.DisplayName(new ItemId(slot.PrimaryItem)) ?? $"0x{slot.PrimaryItem:x8}";
+                // What is missing is told for the option that the most is there of.
+                var (best, bestNeed) = (slot.PrimaryItem, primaryNeed);
+                foreach (var (altItem, altCount) in slot.Alternatives)
+                    if ((long)Left(altItem) * bestNeed > (long)Left(best) * altCount * batches) (best, bestNeed) = (altItem, altCount * batches);
+                wanted.Add((best, bestNeed));
+                var lack = Math.Max(1, bestNeed - Left(best));
+                var name = Items.DisplayName(new ItemId(best)) ?? $"0x{best:x8}";
                 missing.Add($"{lack} {name}");
                 continue;
             }
 
+            wanted.Add((pickedItem, pickedNeed));
             localDeduct[pickedItem] = localDeduct.GetValueOrDefault(pickedItem) + pickedNeed;
             takeTotals[pickedItem] = takeTotals.GetValueOrDefault(pickedItem) + pickedNeed;
         }
@@ -233,7 +252,7 @@ internal sealed class RoadRecipes(MaterialCatalog catalog, Logger log)
         if (missing.Count > 0)
         {
             return new CraftPlan(true, true, false, batches, totalProduced, [],
-                $"To craft {totalProduced}, need {string.Join(", ", missing)} more");
+                $"To craft {totalProduced}, need {string.Join(", ", missing)} more") { Wanted = wanted };
         }
 
         // Commit ingredient reservations into sharedStock only when this material's craft succeeds.
@@ -245,7 +264,7 @@ internal sealed class RoadRecipes(MaterialCatalog catalog, Logger log)
             $"{i.Value} {Items.DisplayName(new ItemId(i.Key)) ?? $"0x{i.Key:x8}"}"));
         var extra = totalProduced > shortfall ? $" (+{totalProduced - shortfall} extra)" : "";
         return new CraftPlan(true, true, true, batches, totalProduced, ingredients,
-            $"Craft {totalProduced}{extra}: {ingSummary}");
+            $"Craft {totalProduced}{extra}: {ingSummary}") { Wanted = wanted };
     }
 
     private List<(uint Item, int Count)> CategoryOptions(uint category, int baseCount)

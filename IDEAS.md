@@ -3,11 +3,9 @@
 An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what the first version does and what has to be found out. When it's built and has been played, it goes to Implemented.
 
 ## To Do
-- **Shopping list:** In Survival, while the Planner Hammer is in hand, a small list on the screen shows which materials the current plan still needs and how many are missing. It goes down as they are collected, so a player can go out and find them.
-  - *Needed first:* the plan has to be kept with the world. Today it is only remembered while the game runs, and opening the planner in another base clears it.
-  - *Needed first:* the count has to work away from the base. Today the cost is only worked out inside one. So keep what the plan needs, and count the bag live and the base's chests as they were last seen.
-  - *Also:* show what a missing block is crafted from, since that is often what has to be found. The cost sent to the menu stops at 16 materials.
-  - *Later:* **building in stages**, as far as the materials reach, with the rest staying a plan.
+- **Shopping list** (built, not played yet): In Survival, while the Planner Hammer is in hand, a list on the screen shows which materials the current plan still needs, how many are there, and what the missing blocks are crafted from. The plan is kept with the world, one for each base, and the list stays away from the base too.
+  - *To find out in the game:* whether the base's chests can be read from far away. If not, they count as they were last seen, and the list says so.
+- **Building in stages:** Build a plan as far as the materials reach, with the rest staying a plan. It comes after the shopping list, which keeps the plan.
 - **Ponds:** Draw a free shape and get a pond with sloping natural shores and a depth.
   - *Later:* an island, a pond joined to a canal, and a pond as the middle of a cloister garden.
   - *To find out:* what to do on a slope, where the lowest point of the shore sets the water level, and which soils hold water for good.

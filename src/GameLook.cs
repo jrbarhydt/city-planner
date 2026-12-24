@@ -29,6 +29,7 @@ internal sealed partial class GameLook : IDisposable
     private UiImage? _sheet;
     private bool _sheetTried;
     private UiDraw _ui = null!;
+    private UiLayer _layer = UiLayer.Window;
     private string _lastId = "";     // the control drawn last; empty when it took no input
     private string _clicked = "";    // for a double click
     private long _clickedAt;
@@ -58,18 +59,34 @@ internal sealed partial class GameLook : IDisposable
     /// and that one isn't used here.</param>
     public void Begin(UiDraw ui, float k, bool pad, bool showFocus, bool mouseClicks, bool rightPressed, Logger log)
     {
-        _ui = ui;
-        if (MathF.Abs(k - K) > 0.0001f)
-        {
-            K = k;
-            _slices.Clear();
-        }
+        Use(ui, k, UiLayer.Window);
         Pad = pad;
         ShowFocus = showFocus;
         Inert = false;
         _mouseClicks = mouseClicks;
         _rightPressed = rightPressed;
         BeginFocus();
+        LoadSheet(log);
+    }
+
+    /// <summary>For something on the game screen, outside a menu: shapes, art and text, but no controls and no pictures of items.</summary>
+    public void BeginHud(UiDraw ui, float k, Logger log)
+    {
+        Use(ui, k, UiLayer.Background);
+        LoadSheet(log);
+    }
+
+    private void Use(UiDraw ui, float k, UiLayer layer)
+    {
+        _ui = ui;
+        _layer = layer;
+        if (MathF.Abs(k - K) <= 0.0001f) return;
+        K = k;
+        _slices.Clear();
+    }
+
+    private void LoadSheet(Logger log)
+    {
         if (_sheetTried) return;
         _sheetTried = true;
         using var stream = typeof(GameLook).Assembly.GetManifestResourceStream("ui-sheet.png");
@@ -96,19 +113,19 @@ internal sealed partial class GameLook : IDisposable
     // ---- shapes ----
 
     public void Rect(float x, float y, float w, float h, Color color, float round = 0) =>
-        _ui.DrawRect(UiLayer.Window, Px(x), Px(y), Px(x + w), Px(y + h), color, round * K, 0);
+        _ui.DrawRect(_layer, Px(x), Px(y), Px(x + w), Px(y + h), color, round * K, 0);
 
     public void Line(float x, float y, float w, Color color) =>
-        _ui.DrawRect(UiLayer.Window, Px(x), Px(y), Px(x + w), Px(y) + Math.Max(1f, Px(1)), color, 0, 0);
+        _ui.DrawRect(_layer, Px(x), Px(y), Px(x + w), Px(y) + Math.Max(1f, Px(1)), color, 0, 0);
 
     public void Outline(float x, float y, float w, float h, Color color, float thick = 1f)
     {
         var t = Math.Max(1f, Px(thick));
         float x0 = Px(x), y0 = Px(y), x1 = Px(x + w), y1 = Px(y + h);
-        _ui.DrawRect(UiLayer.Window, x0, y0, x1, y0 + t, color, 0, 0);
-        _ui.DrawRect(UiLayer.Window, x0, y1 - t, x1, y1, color, 0, 0);
-        _ui.DrawRect(UiLayer.Window, x0, y0 + t, x0 + t, y1 - t, color, 0, 0);
-        _ui.DrawRect(UiLayer.Window, x1 - t, y0 + t, x1, y1 - t, color, 0, 0);
+        _ui.DrawRect(_layer, x0, y0, x1, y0 + t, color, 0, 0);
+        _ui.DrawRect(_layer, x0, y1 - t, x1, y1, color, 0, 0);
+        _ui.DrawRect(_layer, x0, y0 + t, x0 + t, y1 - t, color, 0, 0);
+        _ui.DrawRect(_layer, x1 - t, y0 + t, x1, y1 - t, color, 0, 0);
     }
 
     public void Box(float x, float y, float w, float h, Color fill, Color edge)
@@ -128,13 +145,13 @@ internal sealed partial class GameLook : IDisposable
     public void Piece(ArtPiece p, float x, float y, float w, float h, Color? tint = null)
     {
         if (_sheet is null) return;
-        _ui.NineSliceImage(_sheet, Px(x), Px(y), Px(x + w), Px(y + h), Slice(p, 0, 0), tint);
+        _ui.NineSliceImage(_sheet, Px(x), Px(y), Px(x + w), Px(y + h), Slice(p, 0, 0), tint, _layer);
     }
 
     private void Nine(ArtPiece p, float x, float y, float w, float h, float border, float edge, bool allSides, Color? tint = null)
     {
         if (_sheet is null) return;
-        _ui.NineSliceImage(_sheet, Px(x), Px(y), Px(x + w), Px(y + h), Slice(p, border, edge, allSides), tint);
+        _ui.NineSliceImage(_sheet, Px(x), Px(y), Px(x + w), Px(y + h), Slice(p, border, edge, allSides), tint, _layer);
     }
 
     private UiNineSliceOptions Slice(ArtPiece p, float border, float edge, bool allSides = false)
@@ -195,7 +212,7 @@ internal sealed partial class GameLook : IDisposable
             text = text[..lo].TrimEnd() + "\u2026";
             w = _ui.MeasureText(text, px).Width;
         }
-        _ui.DrawText(UiLayer.Window, MathF.Round(x * K - w * align), MathF.Round(cy * K - h / 2), text, color, px);
+        _ui.DrawText(_layer, MathF.Round(x * K - w * align), MathF.Round(cy * K - h / 2), text, color, px);
         return w / K;
     }
 
@@ -211,7 +228,7 @@ internal sealed partial class GameLook : IDisposable
     {
         if (text.Length == 0) return 0;
         var px = size * 1.2f * K;
-        _ui.DrawText(UiLayer.Window, Px(x), Px(y), text, color, px, w * K);
+        _ui.DrawText(_layer, Px(x), Px(y), text, color, px, w * K);
         return WrappedHeight(text, w, size);
     }
 

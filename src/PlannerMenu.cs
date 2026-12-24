@@ -142,6 +142,8 @@ internal sealed partial class PlannerMode
             _panning = false;
             CancelNodeDrag();
             CancelCutawayDrag();
+            // The server keeps the plan as it last saw it.
+            if (_previewDueMs != 0 && !_clearPlanOnNextFrame) SendPreview();
             if (_configDirty)
             {
                 _configDirty = false;

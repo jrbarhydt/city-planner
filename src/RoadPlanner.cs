@@ -67,6 +67,8 @@ internal sealed class RoadPlanner(
         public float MaxSlopePercent { get; init; }
         public string WaterWarning { get; init; } = "";
         public List<MaterialDemand> Demands { get; init; } = [];
+        /// <summary>What it takes in Survival, also while the player is in Creative.</summary>
+        public List<(uint Item, int Count)> Needs { get; init; } = [];
         public List<PaidCell> PaidCells { get; init; } = [];
         public BuildPatchSet? Patches { get; init; }
         public List<CellBox> WaterRuns { get; init; } = [];
@@ -128,11 +130,12 @@ internal sealed class RoadPlanner(
 
     // ---- Preview ----
 
-    public async Task<RoadPreviewResult> PreviewBlueprintAsync(Player player, BlueprintPreviewRequest req)
+    /// <returns>What the player sees, and the items the plan takes in Survival.</returns>
+    public async Task<(RoadPreviewResult Result, List<(uint Item, int Count)> Needs)> PreviewBlueprintAsync(Player player, BlueprintPreviewRequest req)
     {
         var sw = Stopwatch.StartNew();
         var eval = await EvaluateBlueprintAsync(player, req.Chains, req.Plots, buildPatches: false);
-        return PreviewEvaluated(player, req.Seq, eval, "blueprint", sw);
+        return (PreviewEvaluated(player, req.Seq, eval, "blueprint", sw), eval.Needs);
     }
 
     private RoadPreviewResult PreviewEvaluated(Player player, uint seq, EvaluatedPlan eval, string kindLabel, Stopwatch sw)
@@ -1748,6 +1751,7 @@ internal sealed class RoadPlanner(
         }
         var waterRuns = waterCols is { Count: > 0 } ? CoalesceWaterRuns(waterCols) : [];
         var demands = new List<MaterialDemand>(matOrder.Count);
+        var needs = new List<(uint Item, int Count)>(matOrder.Count);
         foreach (var matId in matOrder)
         {
             var itemId = catalog.ItemIdFor(matId);
@@ -1755,13 +1759,12 @@ internal sealed class RoadPlanner(
                 return Error($"Material {matId} cannot be placed in survival mode.", creative);
 
             var needed = 0;
-            if (!creative)
-            {
-                if (matId >= 128)
-                    needed = matBlockCells[matId];
-                else if (matTerrainFill[matId] > 0)
-                    needed = (int)Math.Max(1, (matTerrainFill[matId] + 255L * RoadGeometry.TerrainCellsPerItem - 1) / (255L * RoadGeometry.TerrainCellsPerItem));
-            }
+            if (matId >= 128)
+                needed = matBlockCells[matId];
+            else if (matTerrainFill[matId] > 0)
+                needed = (int)Math.Max(1, (matTerrainFill[matId] + 255L * RoadGeometry.TerrainCellsPerItem - 1) / (255L * RoadGeometry.TerrainCellsPerItem));
+            if (needed > 0 && itemId != 0) needs.Add((itemId, needed));
+            if (creative) needed = 0;
             if (needed > 0 || (creative && (matBlockCells[matId] > 0 || matTerrainFill[matId] > 0)))
                 demands.Add(new MaterialDemand(matId, itemId, needed));
         }
@@ -1784,6 +1787,7 @@ internal sealed class RoadPlanner(
             MaxSlopePercent = metricSecondary,
             WaterWarning = waterWarning,
             Demands = demands,
+            Needs = needs,
             PaidCells = paidCells ?? [],
             Patches = patches,
             WaterRuns = waterRuns,
@@ -1915,7 +1919,7 @@ internal sealed class RoadPlanner(
             list.RemoveAt(0);
     }
 
-    private List<EntityId> ChestsFor(EntityId player, WorldPosition at, bool deposit)
+    public List<EntityId> ChestsFor(EntityId player, WorldPosition at, bool deposit)
     {
         var chests = new List<EntityId>();
         if (!Bases.Available) return chests;
@@ -1989,7 +1993,7 @@ internal sealed class RoadPlanner(
         return null;
     }
 
-    private static PlayerBase? FindBase(WorldPosition pos)
+    public static PlayerBase? FindBase(WorldPosition pos)
     {
         foreach (var b in Build.Bases)
             if (!b.Abandoned && b.Contains(pos)) return b;
