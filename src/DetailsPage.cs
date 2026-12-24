@@ -100,6 +100,7 @@ internal sealed partial class PlannerMode
             var hitW = !style.Saved ? rowW : asked ? rowW - 166 : rowW - 44;
             var star = StarHit($"L.styles.{i}.star", LeftX + 9, at + 6);
             var hit = g.Hit($"L.styles.{i}", LeftX, at, hitW, rowH - 1);
+            if (style.About.Length > 0) g.Tooltip(style.About);
             if (hit.Clicked) chosen = style;
             if (star || (_favoritePressed && (hit.Hovered || hit.Focused))) mark = style.Name;
             if (g.InView(at, rowH))

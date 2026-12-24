@@ -8,6 +8,8 @@ internal sealed partial class PlannerMode
 {
     private sealed record StyleChoice(string Name, bool Saved, RoadProfile? Road, PlotProfile? Plot, Action<PlannerClientConfig> Choose)
     {
+        /// <summary>What it looks like, in a few words. Only the styles that come with the mod have it.</summary>
+        public string About { get; init; } = "";
         public bool Favorite { get; init; }
     }
 
@@ -78,7 +80,7 @@ internal sealed partial class PlannerMode
                     choices.Add(new(cp.Name, true, null, cp.Profile, c => ApplyCustomPlotPreset(c, cp)));
             foreach (var spec in PlotPreset.BuiltInSpecs)
                 choices.Add(new(spec.Name, false, null, PlotPreset.ResolveBuiltIn(spec, _materials, Allowed, fallback),
-                    c => ApplyBuiltInPlotPreset(c, spec, _state?.Creative == true)));
+                    c => ApplyBuiltInPlotPreset(c, spec, _state?.Creative == true)) { About = spec.Description });
         }
         else
         {
@@ -95,7 +97,7 @@ internal sealed partial class PlannerMode
                     choices.Add(new(cp.Name, true, Profile(cp.Boxes, cp.Bridge), null, c => ApplyCustomPreset(c, cp, kind)));
             foreach (var spec in specs)
                 choices.Add(new(spec.Name, false, Profile(RoadPreset.ResolveBuiltIn(spec, _materials, Allowed, fallback), spec.Bridge), null,
-                    c => ApplyBuiltInPreset(c, spec, _state?.Creative == true, kind)));
+                    c => ApplyBuiltInPreset(c, spec, _state?.Creative == true, kind)) { About = spec.Description });
         }
         choices = [.. choices.Select(c => c with { Favorite = IsFavorite(s, tool, c.Name) }).OrderBy(c => c.Favorite ? 0 : 1)];
         list.Choices = choices;
@@ -113,11 +115,17 @@ internal sealed partial class PlannerMode
     {
         if (plot is not null)
         {
-            var wall = 0;
+            int wall = 0, hedge = 0;
             foreach (var b in plot.PerimeterBoxes)
+            {
                 if (b.Kind == RoadBoxKind.Wall) wall = Math.Max(wall, b.MaxY - 1);
+                if (b.Kind == RoadBoxKind.Median) hedge = Math.Max(hedge, b.MaxY - 1);
+            }
             if (plot.HasWater) return "With a moat around it";
-            return wall > 0 ? $"Wall {wall * 0.5f:0.#} m high" : "No wall";
+            var lift = plot.ElevationOffsetMetres;
+            if (lift < 0) return $"Sunken {-lift:0.#} m";
+            var around = wall > 0 ? $"wall {wall * 0.5f:0.#} m high" : hedge > 0 ? $"hedge {hedge * 0.5f:0.#} m high" : "no wall";
+            return lift > 0 ? $"Raised {lift:0.#} m, {around}" : char.ToUpperInvariant(around[0]) + around[1..];
         }
         if (road is null) return "";
         var across = $"{road.TotalWidthMetres:0.#} m across";

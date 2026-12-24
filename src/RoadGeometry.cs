@@ -591,6 +591,9 @@ internal static class RoadGeometry
             var chain = pc.Chain;
             if (profile.Boxes.Count == 0 || chain.Points.Count < 2) continue;
 
+            // The pieces of one road are put together first. Otherwise the round end of one piece could win a column from
+            // another road, where the road's own next piece belongs.
+            var own = new Dictionary<(int X, int Z), MultiRasterEntry>();
             var effectiveHug = pc.HugTerrain && !profile.HasDetails;
             var maxRadius = profile.MaxOuterCells;
             var maxRadiusSq = maxRadius * maxRadius;
@@ -753,7 +756,7 @@ internal static class RoadGeometry
                         }
                         var spanT0 = totalChainArc > 0.01f ? (chainArcBase + cumLen[s]) / totalChainArc : 0f;
                         var spanT1 = totalChainArc > 0.01f ? (chainArcBase + cumLen[s + 1]) / totalChainArc : 1f;
-                        RasterizeCapsuleMulti(working, chainIdx, subX[s], subZ[s], sy0, subX[s + 1], subZ[s + 1], sy1,
+                        RasterizeCapsuleMulti(own, chainIdx, subX[s], subZ[s], sy0, subX[s + 1], subZ[s + 1], sy1,
                             profile, maxRadiusSq, pad, effectiveHug, isFloating,
                             clipStart && s == 0, clipEnd && s == steps - 1,
                             startPlane, endPlane,
@@ -788,7 +791,7 @@ internal static class RoadGeometry
                             var to = stops[k];
                             var pieceSlope = MathF.Abs(to.Y - from.Y) / MathF.Max(1f, to.Along - from.Along) * 100f;
                             if (pieceSlope > maxSlope) maxSlope = pieceSlope;
-                            RasterizeCapsuleMulti(working, chainIdx,
+                            RasterizeCapsuleMulti(own, chainIdx,
                                 a.CellX + ux * from.Along, a.CellZ + uz * from.Along, from.Y,
                                 a.CellX + ux * to.Along, a.CellZ + uz * to.Along, to.Y,
                                 profile, maxRadiusSq, pad, effectiveHug, isFloating, clipStart && k == 0, clipEnd && k == stops.Count - 1,
@@ -800,12 +803,15 @@ internal static class RoadGeometry
 
                     var spanT0 = totalChainArc > 0.01f ? chainArcBase / totalChainArc : 0f;
                     var spanT1 = totalChainArc > 0.01f ? (chainArcBase + lenCells) / totalChainArc : 1f;
-                    RasterizeCapsuleMulti(working, chainIdx, a.CellX, a.CellZ, yA.Value, b.CellX, b.CellZ, yB.Value,
+                    RasterizeCapsuleMulti(own, chainIdx, a.CellX, a.CellZ, yA.Value, b.CellX, b.CellZ, yB.Value,
                         profile, maxRadiusSq, pad, effectiveHug, isFloating, clipStart, clipEnd,
                         null, null,
                         spanT0, spanT1, totalChainArc, sampleGroundCellY ?? sampleSurfaceCellY, extendStart, extendEnd);
                 }
             }
+
+            foreach (var (key, entry) in own)
+                working[key] = working.TryGetValue(key, out var other) ? MergeMultiEntries(other, entry) : entry;
         }
 
         var cols = new Dictionary<(int X, int Z), MultiRoadCell>(working.Count);
@@ -1192,24 +1198,15 @@ internal static class RoadGeometry
                 : pick;
         }
 
-        // Same chain: keep closest-to-centerline / inner channel priority, preserving any underpass already paired.
+        // Same chain: keep closest-to-centerline / inner channel priority.
         var ez2 = eCell.Zone;
         var cz2 = cCell.Zone;
         var eOuter = ez2 is RoadZone.Curb or RoadZone.Sidewalk or RoadZone.Wall or RoadZone.Foundation or RoadZone.Carve;
         var cOuter = cz2 is RoadZone.Curb or RoadZone.Sidewalk or RoadZone.Wall or RoadZone.Foundation or RoadZone.Carve;
-        MultiRasterEntry chosen;
         if (eOuter != cOuter)
-            chosen = cOuter ? existing : candidate;
-        else if (MathF.Abs(candidate.AbsDist - existing.AbsDist) > 0.05f)
-            chosen = candidate.AbsDist < existing.AbsDist ? candidate : existing;
-        else
-            chosen = cCell.SurfaceY > eCell.SurfaceY ? candidate : existing;
-        if (eCell.IntersectedByRoadway && !chosen.Multi.Primary.IntersectedByRoadway && chosen.Multi.Primary.Zone == ez2)
-            chosen = chosen with { Multi = chosen.Multi with { Primary = chosen.Multi.Primary with { IntersectedByRoadway = true } } };
-
-        var under = existing.Multi.Underpass ?? candidate.Multi.Underpass;
-        return under.HasValue && !chosen.Multi.Underpass.HasValue
-            ? chosen with { Multi = chosen.Multi with { Underpass = under } }
-            : chosen;
+            return cOuter ? existing : candidate;
+        if (MathF.Abs(candidate.AbsDist - existing.AbsDist) > 0.05f)
+            return candidate.AbsDist < existing.AbsDist ? candidate : existing;
+        return cCell.SurfaceY > eCell.SurfaceY ? candidate : existing;
     }
 }

@@ -9,12 +9,14 @@
 - Right-side Map Options / Layers panel (Cities: Skylines / SimCity style) with Topographic / Slope / Elevation / Resources info views, Hazards, Landmarks, Crops, Obstacles, Trees, Grid, Contours, and Network layers.
 - Bridges tool with Bridge Details cutaway + 2D side-profile preview, walkable arch slopes, grounded spaced piers, and Auto-Bridge 3-way road splitting (`Road -> Bridge -> Road`) over canals, water, and optional ravines.
 - Multi-style unified blueprints, cross-style intersections, and persistent Network editing (click built or planned edges to adjust width live, drag nodes, restyle & rebuild, or remove/Delete with terrain restoration and water clearing).
+- Built-in styles gone over: wider bridges, and 29 more roads, canals, bridges and plots, some with walls of roof tiles without a cap.
 - Live 3D bird's-eye view (`Kiln.Camera`) with planning, Info Views and the snap grid drawn over the real base.
 
 ## Open Ideas
 - **3D preview under roofs:** The map only knows the highest surface, so the 3D preview of a road under a roof is drawn on top of the roof and in red, even though it builds correctly on the ground. Send the ground height to the preview too.
 - **More in the right-click menu of a part:** swap a material in the whole style at once, copy the look of one part to another, and lock a part so it can't be moved by accident.
-- **Prefab pass:** Go over the built-in road, canal, bridge and plot styles: widen the road defaults that are too narrow, and add more styles to choose from.
+- **City walls:** A high, thick wall with a path on top that is drawn like a road, where streets that cross it get a gate of their own width. As a road style it doesn't work: the wall and the street cut into each other.
+- **Posts with a material of their own:** Posts on a plot take the material of its wall. Stone posts between walls of roof tiles would look good.
 - **Connecting canals at different elevations (sluice / weir / lock / waterfall):** Test how Enshrouded's simulated water behaves when joining two canals at different heights, and explore building a clean transition piece — such as a stepped weir, sluice gate, canal lock, or cascading waterfall drop — without draining the upper canal dry.
 - **Road & canal decorations (along splines) — Design & Visualization Notes:**
   - *Kiln capabilities verified:* Kiln has no offscreen 3D prop-model viewport (`UiCharacterPreview` is characters only, `RenderTexture` captures the main scene), **but** we have exact 3D prop footprints & heights before placement (`Content.ItemData` `equipment.placementAABBmin/max` / `Build.CheckPlacement`), crisp in-game item icons (`Ui.ItemImage`), `Build.PlaceProp` joined to `BuildTransaction` for single-click Undo, and optional in-world depth-tested `WorldFaceBatch` ghosts.

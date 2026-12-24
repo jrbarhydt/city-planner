@@ -355,108 +355,9 @@ public sealed class PlotProfile
 }
 
 /// <summary>Named building plot preset (built-in curated material presets or player-saved custom plot presets).</summary>
-internal sealed record PlotPreset(string Name, PlotProfile Profile, bool BuiltIn)
+internal sealed partial record PlotPreset(string Name, PlotProfile Profile, bool BuiltIn)
 {
     public readonly record struct BuiltInSpec(string Name, string Description, Func<Func<string[], bool, byte>, PlotProfile> Build);
-
-    public static readonly BuiltInSpec[] BuiltInSpecs =
-    [
-        new("House Plot", "Flat grass/dirt build pad + stone foundation + low border curb", pick =>
-        {
-            var padMat = pick(["Lush Grass", "Springlands Dirt", "Dirt", "Smooth Stone Road"], false);
-            var foundMat = pick(["Rough Stone Block", "Stone", "Refined Stone Block"], false);
-            var curbMat = pick(["Refined Stone Block", "Rough Stone Block", "Weathered Stone Block"], false);
-            return new PlotProfile(
-                padMat, padMat, foundMat,
-                padThicknessCells: 1,
-                fillPadToGround: true,
-                carvePadAbove: true,
-                elevationOffsetCells: 0,
-                gateWidthCells: 0,
-                perimeterBoxes:
-                [
-                    new("Border Curb", RoadBoxKind.Curb, 0, 1, 0, 1, curbMat, Mirror: false, FillToGround: true, CarveAbove: true),
-                ]);
-        }),
-        new("Walled Estate", "Flat yard + 2 m stone perimeter wall + coping + 2 m entrance gate", pick =>
-        {
-            var padMat = pick(["Lush Grass", "Springlands Dirt", "Farm Soil", "Dirt"], false);
-            var foundMat = pick(["Rough Stone Block", "Stone", "Refined Stone Block"], false);
-            var wallMat = pick(["Weathered Stone Block", "Castle Wall Block", "Rough Stone Block"], false);
-            var capMat = pick(["Fancy Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
-            return new PlotProfile(
-                wallMat, padMat, foundMat,
-                padThicknessCells: 1,
-                fillPadToGround: true,
-                carvePadAbove: true,
-                elevationOffsetCells: 0,
-                gateWidthCells: 4,
-                perimeterBoxes:
-                [
-                    new("Retaining Base", RoadBoxKind.Foundation, 0, 1, -2, 1, foundMat, Mirror: false, FillToGround: true, CarveAbove: false),
-                    new("Estate Wall", RoadBoxKind.Wall, 0, 1, 1, 5, wallMat, Mirror: false, FillToGround: false, CarveAbove: true),
-                    new("Wall Coping", RoadBoxKind.Curb, 0, 1, 5, 6, capMat, Mirror: false, FillToGround: false, CarveAbove: false),
-                ]);
-        }),
-        new("Cobbled Plaza", "Stone-paved courtyard + raised border curb + 1 m outer apron + 3 m gate", pick =>
-        {
-            var padMat = pick(["Smooth Stone Road", "Rocky Stone Road", "Refined Stone Block"], true);
-            var foundMat = pick(["Rough Stone Block", "Stone", "Refined Stone Block"], false);
-            var curbMat = pick(["Fancy Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
-            var apronMat = pick(["Weathered Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
-            return new PlotProfile(
-                padMat, padMat, foundMat,
-                padThicknessCells: 1,
-                fillPadToGround: true,
-                carvePadAbove: true,
-                elevationOffsetCells: 0,
-                gateWidthCells: 6,
-                perimeterBoxes:
-                [
-                    new("Plaza Curb", RoadBoxKind.Curb, 0, 1, 0, 2, curbMat, Mirror: false, FillToGround: true, CarveAbove: true),
-                    new("Outer Apron", RoadBoxKind.Sidewalk, 1, 3, 0, 1, apronMat, Mirror: false, FillToGround: true, CarveAbove: true),
-                ]);
-        }),
-        new("Fenced Garden", "Rich flower/farm soil pad + low rustic border wall + 2 m garden gate", pick =>
-        {
-            var padMat = pick(["Flower Soil", "Farm Soil", "Fertile Springlands Dirt", "Springlands Dirt"], false);
-            var foundMat = pick(["Springlands Dirt", "Dirt", "Rough Stone Block"], false);
-            var fenceMat = pick(["Rough Wood Block", "Half-Timbered Block", "Foliage", "Rough Stone Block"], false);
-            var trimMat = pick(["Refined Wood Block", "Rough Wood Block", "Rough Stone Block"], false);
-            return new PlotProfile(
-                fenceMat, padMat, foundMat,
-                padThicknessCells: 1,
-                fillPadToGround: true,
-                carvePadAbove: true,
-                elevationOffsetCells: 0,
-                gateWidthCells: 4,
-                perimeterBoxes:
-                [
-                    new("Garden Border", RoadBoxKind.Wall, 0, 1, 0, 2, fenceMat, Mirror: false, FillToGround: true, CarveAbove: true),
-                    new("Top Rail", RoadBoxKind.Curb, 0, 1, 2, 3, trimMat, Mirror: false, FillToGround: false, CarveAbove: false),
-                ]);
-        }),
-        new("Terraced Citadel", "Raised +1.5 m stone platform + retaining walls + parapet + 3 m gate", pick =>
-        {
-            var padMat = pick(["Refined Stone Block", "Smooth Stone Road", "Weathered Stone Block"], false);
-            var foundMat = pick(["Castle Wall Block", "Citywall Block", "Rough Stone Block"], false);
-            var wallMat = pick(["Castle Wall Block", "Citywall Block", "Refined Stone Block"], false);
-            var capMat = pick(["Fancy Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
-            return new PlotProfile(
-                wallMat, padMat, foundMat,
-                padThicknessCells: 2,
-                fillPadToGround: true,
-                carvePadAbove: true,
-                elevationOffsetCells: 3,
-                gateWidthCells: 6,
-                perimeterBoxes:
-                [
-                    new("Retaining Wall", RoadBoxKind.Foundation, 0, 2, -4, 1, foundMat, Mirror: false, FillToGround: true, CarveAbove: false),
-                    new("Parapet Wall", RoadBoxKind.Wall, 0, 1, 1, 6, wallMat, Mirror: false, FillToGround: false, CarveAbove: true),
-                    new("Battlement Cap", RoadBoxKind.Curb, 0, 1, 6, 7, capMat, Mirror: false, FillToGround: false, CarveAbove: false),
-                ], posts: true);
-        }),
-    ];
 
     public static PlotProfile ResolveBuiltIn(
         BuiltInSpec spec,
@@ -464,34 +365,7 @@ internal sealed record PlotPreset(string Name, PlotProfile Profile, bool BuiltIn
         Func<byte, bool> isAllowed,
         byte fallbackMaterial)
     {
-        byte Pick(string[] preferredNames, bool preferRoad)
-        {
-            if (catalog is null || catalog.Count == 0)
-                return fallbackMaterial;
-
-            foreach (var wanted in preferredNames)
-            {
-                foreach (var m in catalog)
-                {
-                    if (!isAllowed(m.MaterialId)) continue;
-                    var disp = Items.DisplayName(new ItemId(m.ItemId));
-                    if (disp is not null && disp.Contains(wanted, StringComparison.OrdinalIgnoreCase))
-                        return m.MaterialId;
-                }
-            }
-
-            foreach (var m in catalog)
-            {
-                if (!isAllowed(m.MaterialId)) continue;
-                if (preferRoad ? m.IsRoadTerrain : m.IsBuilding)
-                    return m.MaterialId;
-            }
-            foreach (var m in catalog)
-                if (isAllowed(m.MaterialId)) return m.MaterialId;
-
-            return fallbackMaterial;
-        }
-
+        byte Pick(string[] wanted, bool preferRoad) => StyleBlocks.Pick(wanted, preferRoad, catalog, isAllowed, fallbackMaterial);
         return spec.Build(Pick);
     }
 

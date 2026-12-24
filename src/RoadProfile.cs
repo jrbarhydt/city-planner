@@ -437,7 +437,11 @@ public sealed class RoadProfile
         for (var i = 0; i < Boxes.Count; i++)
         {
             var b = Boxes[i];
-            if (b.MinX < 0 && b.MaxX > 0)
+            if (b.Kind == RoadBoxKind.Median && b.MaxX - b.MinX <= 4 && b.MaxX < clampedTarget)
+            {
+                adjusted.Add(b with { });
+            }
+            else if (b.MinX < 0 && b.MaxX > 0)
             {
                 // Symmetric deck / roadway / underside beam spanning across centerline.
                 var nextMin = Math.Min(-1, b.MinX - delta);
@@ -692,7 +696,7 @@ public sealed class RoadProfile
 }
 
 /// <summary>Named road, canal, or bridge cross-section preset (built-in or player-saved custom preset).</summary>
-internal sealed record RoadPreset(string Name, List<CrossSectionBox> Boxes, bool BuiltIn, BridgeSpec? Bridge = null)
+internal sealed partial record RoadPreset(string Name, List<CrossSectionBox> Boxes, bool BuiltIn, BridgeSpec? Bridge = null)
 {
     public readonly record struct BuiltInSpec(string Name, string Description, Func<Func<string[], bool, byte>, List<CrossSectionBox>> Build, BridgeSpec? Bridge = null);
 
@@ -708,6 +712,10 @@ internal sealed record RoadPreset(string Name, List<CrossSectionBox> Boxes, bool
         ("Venetian Canal Bridge", [-3, 3, -3, 3, 3, 4]),
         ("Stone Arch Bridge", [-3, 3, -4, 4, 3, 4, 4, 5]),
         ("Grand Viaduct", [-4, 4, -5, 5, 4, 5, 5, 6]),
+        ("Timber Footbridge", [-2, 2, 2, 4]),
+        ("Venetian Canal Bridge", [-3, 3, -4, 4, 3, 5]),
+        ("Stone Arch Bridge", [-3, 3, -5, 5, 3, 4, 4, 6]),
+        ("Grand Viaduct", [-4, 4, -6, 6, 4, 5, 5, 7]),
     ];
 
     /// <summary>
@@ -738,187 +746,6 @@ internal sealed record RoadPreset(string Name, List<CrossSectionBox> Boxes, bool
         return false;
     }
 
-    public static readonly BuiltInSpec[] BuiltInSpecs =
-    [
-        new("Plain Road", "4 m dirt road", pick =>
-        [
-            new("Roadway", RoadBoxKind.Roadway, -4, 4, 0, 1,
-                pick(["Dirt Road", "Smooth Stone Road", "Rocky Stone Road"], true),
-                Mirror: false, FillToGround: true, CarveAbove: true),
-        ]),
-        new("Cobble Street", "4 m stone road + flush curbs + sidewalks", pick =>
-        {
-            var roadMat = pick(["Rocky Stone Road", "Smooth Stone Road", "Dirt Road"], true);
-            var curbMat = pick(["Refined Stone Block", "Rough Stone Block", "Stone"], false);
-            var walkMat = pick(["Weathered Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
-            var wallMat = pick(["Rough Stone Block", "Stone", "Refined Stone Block"], false);
-            return
-            [
-                new("Foundation", RoadBoxKind.Foundation, -9, 9, -2, 0, wallMat, Mirror: false, FillToGround: true, CarveAbove: false),
-                new("Roadway", RoadBoxKind.Roadway, -4, 4, 0, 1, roadMat, Mirror: false, FillToGround: false, CarveAbove: true),
-                new("Curb", RoadBoxKind.Curb, 4, 5, 0, 1, curbMat, Mirror: true, FillToGround: false, CarveAbove: true),
-                new("Sidewalk", RoadBoxKind.Sidewalk, 5, 9, 0, 1, walkMat, Mirror: true, FillToGround: false, CarveAbove: true),
-            ];
-        }),
-        new("City Avenue", "6 m avenue + raised curbs + sidewalks + wall", pick =>
-        {
-            var roadMat = pick(["Smooth Stone Road", "Rocky Stone Road", "Dirt Road"], true);
-            var curbMat = pick(["Fancy Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
-            var walkMat = pick(["Refined Stone Block", "Weathered Stone Block", "Rough Stone Block"], false);
-            var wallMat = pick(["Rough Stone Block", "Castle Wall Block", "Stone"], false);
-            return
-            [
-                new("Foundation", RoadBoxKind.Foundation, -12, 12, -2, 0, wallMat, Mirror: false, FillToGround: true, CarveAbove: false),
-                new("Roadway", RoadBoxKind.Roadway, -6, 6, 0, 1, roadMat, Mirror: false, FillToGround: false, CarveAbove: true),
-                new("Curb", RoadBoxKind.Curb, 6, 7, 0, 2, curbMat, Mirror: true, FillToGround: false, CarveAbove: true),
-                new("Sidewalk", RoadBoxKind.Sidewalk, 7, 12, 0, 2, walkMat, Mirror: true, FillToGround: false, CarveAbove: true),
-            ];
-        }),
-        new("Grand Boulevard", "8 m boulevard + flower median + sidewalks", pick =>
-        {
-            var roadMat = pick(["Smooth Stone Road", "Limestone Road", "Rocky Stone Road"], true);
-            var medMat = pick(["Flower Soil", "Farm Soil", "Fertile Springlands Dirt", "Springlands Dirt"], false);
-            var curbMat = pick(["Fancy Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
-            var walkMat = pick(["Refined Stone Block", "Weathered Stone Block", "Rough Stone Block"], false);
-            var wallMat = pick(["Rough Stone Block", "Castle Wall Block", "Stone"], false);
-            return
-            [
-                new("Foundation", RoadBoxKind.Foundation, -14, 14, -2, 0, wallMat, Mirror: false, FillToGround: true, CarveAbove: false),
-                new("Roadway", RoadBoxKind.Roadway, -8, 8, 0, 1, roadMat, Mirror: false, FillToGround: false, CarveAbove: true),
-                new("Planter Median", RoadBoxKind.Median, -1, 1, 0, 2, medMat, Mirror: false, FillToGround: false, CarveAbove: true),
-                new("Curb", RoadBoxKind.Curb, 8, 9, 0, 2, curbMat, Mirror: true, FillToGround: false, CarveAbove: true),
-                new("Sidewalk", RoadBoxKind.Sidewalk, 9, 14, 0, 2, walkMat, Mirror: true, FillToGround: false, CarveAbove: true),
-            ];
-        }),
-        new("Elevated Bridge", "4 m floating stone bridge + side parapets", pick =>
-        {
-            var deckMat = pick(["Refined Stone Block", "Rough Stone Block", "Smooth Stone Road"], false);
-            var wallMat = pick(["Fancy Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
-            return
-            [
-                new("Bridge Deck", RoadBoxKind.Roadway, -4, 4, 4, 5, deckMat, Mirror: false, FillToGround: false, CarveAbove: true),
-                new("Parapet", RoadBoxKind.Wall, 4, 6, 4, 7, wallMat, Mirror: true, FillToGround: false, CarveAbove: false),
-            ];
-        }),
-    ];
-
-    public static readonly BuiltInSpec[] CanalBuiltInSpecs =
-    [
-        new("Simple Canal", "3 m water channel + stone quay walls + flush coping", pick =>
-        {
-            var bedMat = pick(["Rough Stone Block", "Refined Stone Block", "Underwater Mud", "Stone"], false);
-            var wallMat = pick(["Rough Stone Block", "Refined Stone Block", "Castle Wall Block"], false);
-            var capMat = pick(["Refined Stone Block", "Fancy Stone Block", "Rough Stone Block"], false);
-            return
-            [
-                new("Canal Bed", RoadBoxKind.Foundation, -4, 4, -4, -3, bedMat, Mirror: false, FillToGround: true, CarveAbove: false),
-                new("Water", RoadBoxKind.Water, -3, 3, -3, 0, 0, Mirror: false, FillToGround: false, CarveAbove: true),
-                new("Quay Wall", RoadBoxKind.Wall, 3, 4, -4, 0, wallMat, Mirror: true, FillToGround: true, CarveAbove: false),
-                new("Coping", RoadBoxKind.Curb, 3, 4, 0, 1, capMat, Mirror: true, FillToGround: false, CarveAbove: true),
-            ];
-        }),
-        new("Venetian Quay", "4 m canal + raised coping + 2 m stone promenades", pick =>
-        {
-            var bedMat = pick(["Rough Stone Block", "Refined Stone Block", "Underwater Mud", "Stone"], false);
-            var wallMat = pick(["Weathered Stone Block", "Rough Stone Block", "Castle Wall Block"], false);
-            var capMat = pick(["Fancy Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
-            var walkMat = pick(["Refined Stone Block", "Smooth Stone Road", "Weathered Stone Block"], false);
-            return
-            [
-                new("Canal Bed", RoadBoxKind.Foundation, -5, 5, -5, -4, bedMat, Mirror: false, FillToGround: true, CarveAbove: false),
-                new("Water", RoadBoxKind.Water, -4, 4, -4, 0, 0, Mirror: false, FillToGround: false, CarveAbove: true),
-                new("Quay Wall", RoadBoxKind.Wall, 4, 5, -5, 1, wallMat, Mirror: true, FillToGround: true, CarveAbove: false),
-                new("Coping", RoadBoxKind.Curb, 4, 5, 1, 2, capMat, Mirror: true, FillToGround: false, CarveAbove: true),
-                new("Promenade", RoadBoxKind.Sidewalk, 5, 9, 0, 1, walkMat, Mirror: true, FillToGround: true, CarveAbove: true),
-            ];
-        }),
-        new("Harbor Quay", "5 m canal + low towpath shelf + stepped stone quay wall", pick =>
-        {
-            var bedMat = pick(["Rough Stone Block", "Underwater Mud", "Stone"], false);
-            var wallMat = pick(["Castle Wall Block", "Citywall Block", "Rough Stone Block"], false);
-            var shelfMat = pick(["Weathered Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
-            var capMat = pick(["Fancy Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
-            return
-            [
-                new("Canal Bed", RoadBoxKind.Foundation, -6, 6, -5, -4, bedMat, Mirror: false, FillToGround: true, CarveAbove: false),
-                new("Water", RoadBoxKind.Water, -5, 5, -4, 0, 0, Mirror: false, FillToGround: false, CarveAbove: true),
-                new("Lower Quay", RoadBoxKind.Wall, 5, 6, -5, 1, wallMat, Mirror: true, FillToGround: true, CarveAbove: false),
-                new("Towpath", RoadBoxKind.Sidewalk, 6, 8, 0, 1, shelfMat, Mirror: true, FillToGround: true, CarveAbove: true),
-                new("Upper Quay", RoadBoxKind.Wall, 8, 9, 0, 3, wallMat, Mirror: true, FillToGround: true, CarveAbove: false),
-                new("Coping", RoadBoxKind.Curb, 8, 9, 3, 4, capMat, Mirror: true, FillToGround: false, CarveAbove: true),
-            ];
-        }),
-        new("Stone Aqueduct", "Floating 3 m elevated aqueduct channel with stone walls", pick =>
-        {
-            var wallMat = pick(["Refined Stone Block", "Castle Wall Block", "Rough Stone Block"], false);
-            var capMat = pick(["Fancy Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
-            return
-            [
-                new("Trough Bed", RoadBoxKind.Foundation, -4, 4, 3, 4, wallMat, Mirror: false, FillToGround: false, CarveAbove: false),
-                new("Water", RoadBoxKind.Water, -3, 3, 4, 6, 0, Mirror: false, FillToGround: false, CarveAbove: true),
-                new("Trough Wall", RoadBoxKind.Wall, 3, 4, 4, 6, wallMat, Mirror: true, FillToGround: false, CarveAbove: false),
-                new("Coping", RoadBoxKind.Curb, 3, 4, 6, 7, capMat, Mirror: true, FillToGround: false, CarveAbove: false),
-            ];
-        }),
-    ];
-
-    public static readonly BuiltInSpec[] BridgeBuiltInSpecs =
-    [
-        new("Timber Footbridge", "2 m wooden deck + timber railings, gentle clear-span arch", pick =>
-        {
-            var woodDeck = pick(["Refined Wood Block", "Rough Wood Block", "Half-Timbered Block", "Wood"], false);
-            var woodRail = pick(["Rough Wood Block", "Refined Wood Block", "Half-Timbered Block"], false);
-            return
-            [
-                new("Timber Deck", RoadBoxKind.Roadway, -2, 2, 0, 1, woodDeck, Mirror: false, FillToGround: false, CarveAbove: true),
-                new("Railing", RoadBoxKind.Wall, 2, 4, 0, 2, woodRail, Mirror: true, FillToGround: false, CarveAbove: false),
-            ];
-        }, new BridgeSpec(DeckClearanceCells: 0, ArchRiseCells: 2, PierSpacingCells: 0, PierWidthCells: 2, PierMaterialId: 0, VaultedUnderside: false)),
-
-        new("Venetian Canal Bridge", "3 m stone block arch + low stone parapets, vaulted underside", pick =>
-        {
-            var deckMat = pick(["Weathered Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
-            var stoneMat = pick(["Refined Stone Block", "Rough Stone Block", "Castle Wall Block"], false);
-            var railMat = pick(["Fancy Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
-            return
-            [
-                new("Bridge Deck", RoadBoxKind.Roadway, -3, 3, 0, 1, deckMat, Mirror: false, FillToGround: false, CarveAbove: true),
-                new("Arch Rib", RoadBoxKind.Foundation, -4, 4, -1, 0, stoneMat, Mirror: false, FillToGround: false, CarveAbove: false),
-                new("Parapet", RoadBoxKind.Wall, 3, 5, 0, 2, railMat, Mirror: true, FillToGround: false, CarveAbove: false),
-            ];
-        }, new BridgeSpec(DeckClearanceCells: 1, ArchRiseCells: 2, PierSpacingCells: 0, PierWidthCells: 2, PierMaterialId: 0, VaultedUnderside: true)),
-
-        new("Stone Arch Bridge", "3 m stone roadway + sidewalks + stone parapets + vaulted piers", pick =>
-        {
-            var deckMat = pick(["Weathered Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
-            var beamMat = pick(["Rough Stone Block", "Castle Wall Block", "Refined Stone Block"], false);
-            var walkMat = pick(["Refined Stone Block", "Weathered Stone Block", "Rough Stone Block"], false);
-            var railMat = pick(["Fancy Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
-            return
-            [
-                new("Bridge Deck", RoadBoxKind.Roadway, -3, 3, 0, 1, deckMat, Mirror: false, FillToGround: false, CarveAbove: true),
-                new("Deck Beam", RoadBoxKind.Foundation, -5, 5, -1, 0, beamMat, Mirror: false, FillToGround: false, CarveAbove: false),
-                new("Sidewalk", RoadBoxKind.Sidewalk, 3, 4, 0, 1, walkMat, Mirror: true, FillToGround: false, CarveAbove: true),
-                new("Parapet", RoadBoxKind.Wall, 4, 6, 0, 3, railMat, Mirror: true, FillToGround: false, CarveAbove: false),
-            ];
-        }, new BridgeSpec(DeckClearanceCells: 1, ArchRiseCells: 3, PierSpacingCells: 16, PierWidthCells: 2, PierMaterialId: 0, VaultedUnderside: true)),
-
-        new("Grand Viaduct", "4 m stone viaduct deck + deep vaulted masonry + tall support piers", pick =>
-        {
-            var deckMat = pick(["Refined Stone Block", "Weathered Stone Block", "Rough Stone Block"], false);
-            var beamMat = pick(["Castle Wall Block", "Citywall Block", "Rough Stone Block"], false);
-            var walkMat = pick(["Weathered Stone Block", "Refined Stone Block", "Rough Stone Block"], false);
-            var railMat = pick(["Fancy Stone Block", "Refined Stone Block", "Castle Wall Block"], false);
-            return
-            [
-                new("Viaduct Deck", RoadBoxKind.Roadway, -4, 4, 0, 1, deckMat, Mirror: false, FillToGround: false, CarveAbove: true),
-                new("Arch Masonry", RoadBoxKind.Foundation, -6, 6, -2, 0, beamMat, Mirror: false, FillToGround: false, CarveAbove: false),
-                new("Sidewalk", RoadBoxKind.Sidewalk, 4, 5, 0, 1, walkMat, Mirror: true, FillToGround: false, CarveAbove: true),
-                new("Battlement", RoadBoxKind.Wall, 5, 7, 0, 3, railMat, Mirror: true, FillToGround: false, CarveAbove: false),
-            ];
-        }, new BridgeSpec(DeckClearanceCells: 3, ArchRiseCells: 2, PierSpacingCells: 12, PierWidthCells: 2, PierMaterialId: 0, VaultedUnderside: true)),
-    ];
-
     /// <summary>Builds a built-in preset by resolving preferred materials from the loaded catalog (respecting survival unlocks).</summary>
     public static List<CrossSectionBox> ResolveBuiltIn(
         BuiltInSpec spec,
@@ -926,34 +753,7 @@ internal sealed record RoadPreset(string Name, List<CrossSectionBox> Boxes, bool
         Func<byte, bool> isAllowed,
         byte fallbackMaterial)
     {
-        byte Pick(string[] preferredNames, bool preferRoad)
-        {
-            if (catalog is null || catalog.Count == 0)
-                return fallbackMaterial;
-
-            foreach (var wanted in preferredNames)
-            {
-                foreach (var m in catalog)
-                {
-                    if (!isAllowed(m.MaterialId)) continue;
-                    var disp = Items.DisplayName(new ItemId(m.ItemId));
-                    if (disp is not null && disp.Contains(wanted, StringComparison.OrdinalIgnoreCase))
-                        return m.MaterialId;
-                }
-            }
-
-            // Fallback: pick first allowed road or building block so Survival presets always use unlocked materials.
-            foreach (var m in catalog)
-            {
-                if (!isAllowed(m.MaterialId)) continue;
-                if (preferRoad ? m.IsRoadTerrain : m.IsBuilding)
-                    return m.MaterialId;
-            }
-            foreach (var m in catalog)
-                if (isAllowed(m.MaterialId)) return m.MaterialId;
-
-            return fallbackMaterial;
-        }
+        byte Pick(string[] wanted, bool preferRoad) => StyleBlocks.Pick(wanted, preferRoad, catalog, isAllowed, fallbackMaterial);
 
         var boxes = spec.Build(Pick);
 
@@ -964,26 +764,17 @@ internal sealed record RoadPreset(string Name, List<CrossSectionBox> Boxes, bool
             if (boxes[i].Kind != RoadBoxKind.Sidewalk || boxes[i].MaterialId != curb.MaterialId) continue;
             foreach (var wanted in OtherWalks)
             {
-                var other = Pick([wanted], false);
-                if (other == curb.MaterialId || !NameHas(other, wanted)) continue;
+                if (StyleBlocks.Find(wanted, catalog, isAllowed) is not { } other || other == curb.MaterialId) continue;
                 boxes[i] = boxes[i] with { MaterialId = other };
                 break;
             }
         }
         return boxes;
-
-        bool NameHas(byte material, string wanted)
-        {
-            foreach (var m in catalog)
-                if (m.MaterialId == material)
-                    return Items.DisplayName(new ItemId(m.ItemId))?.Contains(wanted, StringComparison.OrdinalIgnoreCase) == true;
-            return false;
-        }
     }
 
     private static readonly string[] OtherWalks =
     [
-        "Weathered Stone Block", "Rough Stone Block", "Refined Stone Block", "Roughly Cut Stone Block", "Chalky Stone Block",
+        "Weathered Stone Block", "Rough Stone Block", "Refined Stone Block", "Roughly Cut Stone Block",
         "Rough Flintstone Block", "Rough Sandstone Block", "Limestone Block", "Granite Block", "Fired Bricks", "Castle Wall", "Citywall",
         "Stone Block", "Refined Wood Block", "Rough Wood Block",
     ];

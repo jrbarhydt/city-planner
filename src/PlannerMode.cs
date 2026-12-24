@@ -251,23 +251,25 @@ internal sealed partial class PlannerMode(
     /// <summary>Once: the road and bridge last used get the new, wider size of the built-in style they came from.</summary>
     private static bool WidenKeptStyles(PlannerClientConfig s)
     {
-        const int current = 2;
+        const int current = 3;
         if (s.StyleSizes >= current) return false;
         var before = s.StyleSizes;
         s.StyleSizes = current;
         // The plot in hand is from before there were stairs. They only show where the plot is higher or lower than the ground.
-        if (PlotProfile.TryParseData(s.CurrentPlotProfile, 0, out var plot) && plot is not null)
+        if (before < 2 && PlotProfile.TryParseData(s.CurrentPlotProfile, 0, out var plot) && plot is not null)
         {
             plot.Steps = GateSteps.Stairs;
             plot.SaveToConfig(s);
         }
-        if (before >= 1) return true;
-        if (s.CurrentBoxes.Count == 0)
+        if (before < 1)
         {
-            if (s.RoadWidthMetres == 3) s.RoadWidthMetres = 4;
+            if (s.CurrentBoxes.Count == 0)
+            {
+                if (s.RoadWidthMetres == 3) s.RoadWidthMetres = 4;
+            }
+            else if (RoadProfile.FromConfig(s) is var road && RoadPreset.WidenKeptStyle(road))
+                road.SaveToConfig(s);
         }
-        else if (RoadProfile.FromConfig(s) is var road && RoadPreset.WidenKeptStyle(road))
-            road.SaveToConfig(s);
         if (s.CurrentBridgeBoxes.Count > 0 && RoadProfile.BridgeFromConfig(s) is var bridge && RoadPreset.WidenKeptStyle(bridge))
             bridge.SaveToConfig(s);
         return true;
@@ -317,7 +319,7 @@ internal sealed partial class PlannerMode(
         // Seed default Venetian Quay canal preset with waterproof stone materials on first load, or sanitize Survival unlocks.
         if (s.CurrentCanalBoxes.Count == 0)
         {
-            var defaultSpec = RoadPreset.CanalBuiltInSpecs.Length > 1 ? RoadPreset.CanalBuiltInSpecs[1] : RoadPreset.CanalBuiltInSpecs[0];
+            var defaultSpec = RoadPreset.CanalBuiltInSpecs.First(p => p.Name == "Venetian Quay");
             var canalBoxes = RoadPreset.ResolveBuiltIn(defaultSpec, all, IsMaterialAllowed, (byte)Math.Clamp(s.SelectedMaterial, 0, 255));
             var canalProfile = new RoadProfile((byte)Math.Clamp(s.SelectedMaterial, 0, 255), canalBoxes, levelElevation: true, sealEnds: s.SealCanalEnds);
             canalProfile.SaveToConfig(s);
@@ -347,7 +349,7 @@ internal sealed partial class PlannerMode(
         // Seed default Stone Arch Bridge preset on first load, or sanitize Survival unlocks.
         if (s.CurrentBridgeBoxes.Count == 0)
         {
-            var defaultBrSpec = RoadPreset.BridgeBuiltInSpecs.Length > 2 ? RoadPreset.BridgeBuiltInSpecs[2] : RoadPreset.BridgeBuiltInSpecs[0];
+            var defaultBrSpec = RoadPreset.BridgeBuiltInSpecs.First(p => p.Name == "Stone Arch Bridge");
             var brBoxes = RoadPreset.ResolveBuiltIn(defaultBrSpec, all, IsMaterialAllowed, (byte)Math.Clamp(s.SelectedMaterial, 0, 255));
             var brProfile = new RoadProfile((byte)Math.Clamp(s.SelectedMaterial, 0, 255), brBoxes, levelElevation: false, sealEnds: false, bridge: defaultBrSpec.Bridge ?? new BridgeSpec());
             brProfile.SaveToConfig(s);
@@ -382,7 +384,7 @@ internal sealed partial class PlannerMode(
         // Seed default Walled Estate plot preset with unlocked materials on first load, or sanitize Survival unlocks.
         if (string.IsNullOrWhiteSpace(s.CurrentPlotProfile))
         {
-            var defaultPlotSpec = PlotPreset.BuiltInSpecs.Length > 1 ? PlotPreset.BuiltInSpecs[1] : PlotPreset.BuiltInSpecs[0];
+            var defaultPlotSpec = PlotPreset.BuiltInSpecs.First(p => p.Name == "Walled Estate");
             var plotProfile = PlotPreset.ResolveBuiltIn(defaultPlotSpec, all, IsMaterialAllowed, (byte)Math.Clamp(s.SelectedMaterial, 0, 255));
             plotProfile.SaveToConfig(s);
             s.ActivePlotPreset = defaultPlotSpec.Name;
@@ -1250,6 +1252,9 @@ internal sealed partial class PlannerMode(
         }
         return false;
     }
+
+    /// <summary>Whether the plan has something to take back. If not, Ctrl+Z undoes the last build.</summary>
+    private bool HasPlanToUndo() => CanUndoClear || (TotalWaypointCount() > 0 && !IsOnlyUntouchedBuiltEdit());
 
     private void UndoLastPoint()
     {

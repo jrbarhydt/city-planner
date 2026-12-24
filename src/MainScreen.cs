@@ -304,12 +304,13 @@ internal sealed partial class PlannerMode
         if (delete && !onMap) DeletePart(s, DraftOf(s, _tool));
         else if (delete && !_building && IsEditing) DeleteSelectedPlanItem();
         if (ui.KeyPressed(UiKey.R, claim: true)) RequestFreshMap();
-        if (ui.KeyPressed(UiKey.Z, claim: true) | ui.KeyPressed(UiKey.Backspace, claim: true))
+        bool keyZ = ui.KeyPressed(UiKey.Z, claim: true), backspace = ui.KeyPressed(UiKey.Backspace, claim: true);
+        if (keyZ || backspace)
         {
-            if (onMap) UndoLastPoint();
-            else UndoStyleChange(s);
+            if (!onMap) UndoStyleChange(s);
+            else if (keyZ && ctrl && !HasPlanToUndo()) TriggerUndoBuild();
+            else UndoLastPoint();
         }
-        if (ui.KeyPressed(UiKey.U, claim: true) && onMap) TriggerUndoBuild();
         if (ctrl && !onMap && _cutDragMode == CutDragMode.None)
         {
             if (keyC) CopyParts(DraftOf(s, _tool));
@@ -695,6 +696,7 @@ internal sealed partial class PlannerMode
             var style = styles[i];
             var star = StarHit($"L.list.{i}.star", LeftX + 9, ry + 7);
             var hit = g.Hit($"L.list.{i}", LeftX, ry, rowW, rowH - 1);
+            if (style.About.Length > 0) g.Tooltip(style.About);
             if (hit.Clicked) chosen = style;
             if (star || (_favoritePressed && (hit.Hovered || hit.Focused))) mark = style.Name;
             if (!g.InView(ry, rowH)) continue;
@@ -1046,13 +1048,13 @@ internal sealed partial class PlannerMode
         // The foot: undo and clear, then the build button.
         var points = TotalWaypointCount();
         var row = _bottom - 125;
-        if (g.Button("R.undo", x, row, 134, 39, CanUndoClear ? "Undo Clear" : "Undo Point", key: "Z", pad: UiPadButton.FaceLeft, enabled: !_building && (points > 0 || CanUndoClear), size: 15.5f))
+        if (g.Button("R.undo", x, row, 123, 39, CanUndoClear ? "Undo Clear" : "Undo Point", key: "Z", pad: UiPadButton.FaceLeft, enabled: !_building && (points > 0 || CanUndoClear), size: 15.5f))
             UndoLastPoint();
         g.Tooltip(CanUndoClear ? "Brings back the plan you cleared" : "Takes back the last point you placed");
         var undos = _undoCount;
-        if (g.Button("R.unbuild", x + 140, row, 164, 39, undos > 0 ? $"Undo Build ({undos})" : "Undo Build", key: "U", enabled: !_building && undos > 0, size: 15.5f))
+        if (g.Button("R.unbuild", x + 129, row, 175, 39, undos > 0 ? $"Undo Build ({undos})" : "Undo Build", key: "Ctrl+Z", enabled: !_building && undos > 0, size: 15.5f))
             TriggerUndoBuild();
-        g.Tooltip("Puts the world back to before the last build");
+        g.Tooltip("Puts the world back to before the last build. While a plan is on the map, Ctrl+Z takes back its points first.");
         if (g.Button("R.clear", x + 310, row, 82, 39, "Clear", key: "C", enabled: !_building && points > 0, size: 15.5f))
             ClearRoadPlan();
         g.Tooltip("Empties the plan. What is built stays.");
@@ -1792,7 +1794,8 @@ internal sealed partial class PlannerMode
         if (in3D) list.Add(Key("Q", "Tilt", 6));
         list.Add(Key("M", in3D ? "2D" : "3D", 4));
         list.Add(Key("H", _panelsHidden ? "Show panels" : "Big map", 3));
-        if (_panelsHidden) list.Add(Key("Z", "Undo point", 2));
+        if (_panelsHidden && HasPlanToUndo()) list.Add(Key("Z", CanUndoClear ? "Undo clear" : "Undo point", 2));
+        else if (_panelsHidden && _undoCount > 0) list.Add(new Hint(null, ["Ctrl", "Z"], null, "Undo build", 2));
         list.Add(Key("Space", "Build", 1));
         list.Add(CloseHint());
         return list;
