@@ -46,3 +46,15 @@
 - **Unified popup/toast style across all mods:** Settle on one cohesive visual style for notifications and popups and apply it consistently across every mod.
 - **Optional outside-base building:** Build roads/canals/plots outside Flame Altar zones via Kiln save regions.
 
+### Added 24 December 2026
+- **Worn and mixed materials:** Give a part two or three materials that are scattered through it, such as cobble with some mossy or cracked stones, with a slider for how much of each. Also as variants of the built-in styles ("Old Cobble").
+- **Covered walkways:** A roof over a sidewalk, quay or bridge, on posts at even distances, for market streets and arcades. Roof tiles would suit it, and the spaced piers of the bridges are a start.
+- **Tunnels:** When a road goes through a hill, keep the hill and build a lined tunnel with a portal at each end, instead of cutting it open to the sky.
+- **Repair:** Put back the missing blocks of a built road, canal, bridge or plot with one click, and pay only for those. It could also close the opening that a deleted crossing leaves.
+- **Ponds:** Draw a free shape and get a pond with sloping natural shores, a depth, and maybe an island, or join it to a canal.
+- **Street blocks:** Drag a rectangle over the map and get a whole grid of streets with plots between them, in the styles that are chosen. Goes well with plots that snap along roads.
+- **Find a route:** Click where a road starts and ends, and get a curved road that goes around buildings and steep ground, to change by hand afterwards.
+- **Walk through the plan:** See the plan in the world as see-through shapes while walking around with the Planner Hammer, before it is built (`Render.CreateFaces` in Kiln).
+- **Building in stages:** With too few materials, build as far as they reach and keep the rest as a plan, with a shopping list on screen of what is still missing.
+- **Pick a material from the world:** Point at anything on the map or in the 3D view and use its material for the selected part.
+
