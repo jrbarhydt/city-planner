@@ -257,7 +257,7 @@ internal sealed partial record RoadPreset
                 [Walk] = "Polished Granite Block|Granite Block",
             },
         ]),
-        new("Garden Stream", Canal(2, 2, 1, Bank,
+        new("Garden Stream", Canal(2, 1, 1, Bank,
             new LayoutPart("Flower Bed", RoadBoxKind.Custom, 3, 6, 0, 1, Flowers, Mirror: true, FillToGround: true, CarveAbove: true)),
         [
             new("Rough Stone") { [Base] = "Rough Flintstone Block", [Flowers] = "Flower Soil" },

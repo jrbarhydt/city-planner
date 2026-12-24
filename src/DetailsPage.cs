@@ -161,8 +161,7 @@ internal sealed partial class PlannerMode
         g.Wrapped(note, inX, y + 80, inW, 16, isFree ? GameLook.Sub : GameLook.Bad);
 
         var canSave = name.Length > 0 && isFree;
-        // Room for the style's name in front of a variant's.
-        var most = asStyle ? MaxNameTyped : Math.Clamp(MaxFullName - 22 - from!.Name.Length, 12, MaxNameTyped);
+        var most = asStyle ? MaxNameTyped : MostForVariant(from!.Name);
         if (g.TextField("L.name", inX, y + 130, inW, 42, ref _nameField, "Name", 19, lit: canSave, most, end: Icon.Edit)) _nameTyped = true;
         if (g.Button("L.save", inX, y + 187, 178, 44, "Save", canSave ? GameLook.Look.Main : GameLook.Look.Plain, Icon.Save, pad: UiPadButton.Menu, enabled: canSave) || (save && canSave))
         {

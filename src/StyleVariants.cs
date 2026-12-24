@@ -34,10 +34,18 @@ internal sealed class StyleVariant(string name, string was = "")
     /// <summary>The blocks to try for a part, the best first.</summary>
     public string[] BlocksFor(Use use)
     {
-        if (!_blocks.TryGetValue(use, out var named) && use is Rail) _blocks.TryGetValue(Beam, out named);
-        if (named is null && use is Quay or Bank) _blocks.TryGetValue(Base, out named);
-        return [.. named?.Split('|') ?? [], .. StyleBlocks.Instead(use)];
+        return [.. Named(use)?.Split('|') ?? [], .. StyleBlocks.Instead(use)];
     }
+
+    /// <summary>Whether it says what such a part is made of.</summary>
+    public bool Has(Use use) => Named(use) is not null;
+
+    private string? Named(Use use) => _blocks.TryGetValue(use, out var named) ? named : use switch
+    {
+        Rail => Named(Beam),
+        Quay or Bank => Named(Base),
+        _ => null,
+    };
 
     /// <summary>The same variant with some other blocks, for a style that they look better on.</summary>
     public StyleVariant With(StyleVariant other)
@@ -124,7 +132,8 @@ internal sealed class StyleVariant(string name, string was = "")
 /// roads refer to them by name, "Street, Cobble", so a name that changes stays known as what it was.</summary>
 /// <param name="own">Its own variants. The first one is what it looks like at first.</param>
 /// <param name="fit">Other blocks for some of its biomes.</param>
-internal abstract class PlanStyle(string name, StyleVariant[] own, StyleVariant[]? fit, string was)
+/// <param name="biomes">Its biomes, when they are those of another style.</param>
+internal abstract class PlanStyle(string name, StyleVariant[] own, StyleVariant[]? fit, string was, StyleVariant[]? biomes = null)
 {
     private (string Name, StyleVariant Variant)[]? _names;
 
@@ -134,7 +143,7 @@ internal abstract class PlanStyle(string name, StyleVariant[] own, StyleVariant[
     public int OwnCount => own.Length;
 
     public StyleVariant[] Variants { get; } =
-        [.. own, .. StyleVariant.Biomes.Select(b => fit is not null && Array.Find(fit, f => f.Name == b.Name) is { } other ? b.With(other) : b)];
+        [.. own, .. biomes ?? StyleVariant.Biomes.Select(b => fit is not null && Array.Find(fit, f => f.Name == b.Name) is { } other ? b.With(other) : b)];
 
     /// <summary>What the lists are sorted by: how wide it is, and then its lanes or its water. For a plot, how high its edge is.</summary>
     public virtual (float, float) Size => default;
@@ -144,7 +153,7 @@ internal abstract class PlanStyle(string name, StyleVariant[] own, StyleVariant[
     private (string Name, StyleVariant Variant)[] Names => _names ??=
     [
         .. Variants.Select(v => (NameWith(v), v)),
-        .. Variants.Where(v => v.Was.Length > 0).SelectMany(v => v.Was.Split('|').Select(was => (was, v))),
+        .. Variants.Where(v => v.Was.Length > 0 && this is not PlayerStyle).SelectMany(v => v.Was.Split('|').Select(was => (was, v))),
         (name, Variants[0]),
         .. was.Length > 0 ? [(was, Variants[0])] : Array.Empty<(string, StyleVariant)>(),
     ];

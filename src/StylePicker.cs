@@ -78,8 +78,10 @@ internal sealed partial class PlannerMode
         else if (from is not null)
         {
             var variants = VariantsOf(s, tool, from.Style).Select(v => ChoiceOf(s, tool, from.Style, v)).ToList();
-            Add("Made for this style", variants.Where(o => o.Variant is { Own: null, IsBiome: false }));
-            Add("Your variants", variants.Where(o => o.Variant.Own is not null));
+            var own = from.Style as PlayerStyle;
+            if (own is not null) Add("As you saved it", variants.Where(o => o.Variant == own.Variants[0]));
+            Add(own?.Parent is { } parent ? $"From {parent.Name}" : "Made for this style", variants.Where(o => o.Variant is { Own: null, IsBiome: false }));
+            Add("Your variants", variants.Where(o => o.Variant.Own is not null && o.Variant != own?.Variants[0]));
             Add("Biomes", variants.Where(o => o.Variant.IsBiome));
         }
         return rows;
@@ -105,8 +107,10 @@ internal sealed partial class PlannerMode
         var inHand = RowInHand(rows, from, styles);
 
         const float w = 408, sectionH = 31;
-        var rowH = styles ? 57f : 44f; // the variants of a style fit without scrolling
         var sections = rows.Count(r => r.Section.Length > 0);
+        // The variants of a style move a little closer together where that saves scrolling.
+        var room = _bottom - _pickerField.Y - _pickerField.H - 4 - sections * sectionH - 8;
+        var rowH = styles ? 57f : Math.Clamp(MathF.Floor(room / rows.Count), 38f, 44f);
         var all = rows.Count * rowH + sections * sectionH + 8;
 
         // Under the field, or beside the panel where there is too little room for that.

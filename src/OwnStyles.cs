@@ -101,39 +101,59 @@ internal sealed record SavedVariant(PlannerTool Tool, string Style, string Name,
     public bool IsFor(PlannerTool tool, string style) => Tool == tool && Style.Equals(style, StringComparison.OrdinalIgnoreCase);
 }
 
-/// <summary>A style that the player saved. It has the biomes too: what each part is for tells which block it gets there.</summary>
+/// <summary>A style that the player saved. It has the variants of the style that it was made from, and the biomes: what each part is
+/// for tells which block it gets there.</summary>
 internal sealed class PlayerStyle : PlanStyle
 {
     private readonly RoadProfile? _road;
     private readonly PlotProfile? _plot;
     private readonly PlannerTool _tool;
 
-    /// <summary>What its parts are for, once it was asked for a biome.</summary>
-    private (Use[] Parts, Use Pad, Use Foundation)? _uses;
+    /// <summary>What its parts are for, once it was asked for another variant.</summary>
+    private PartUses? _uses;
 
     public const string AsSaved = "Original";
 
-    public PlayerStyle(string name, PlannerTool tool, RoadProfile? road, PlotProfile? plot)
-        : base(name, [new StyleVariant(AsSaved) { Own = PartBlocks.From(road, plot) }], fit: null, was: "")
+    public StyleOrigin Origin { get; }
+
+    /// <summary>The built-in style that it was made from.</summary>
+    public PlanStyle? Parent { get; }
+
+    public PlayerStyle(string name, PlannerTool tool, RoadProfile? road, PlotProfile? plot, StyleOrigin origin, PlanStyle? parent)
+        : base(name,
+            [new StyleVariant(origin.Start.Length > 0 ? origin.Start : AsSaved) { Own = PartBlocks.From(road, plot) }, .. From(parent?.Variants.Take(parent.OwnCount), origin) ?? []],
+            fit: null, was: "", From(parent?.Variants.Skip(parent.OwnCount), origin))
     {
+        Origin = origin;
+        Parent = parent;
         _tool = tool;
         _road = road;
         _plot = plot;
     }
 
+    private static StyleVariant[]? From(IEnumerable<StyleVariant>? variants, StyleOrigin origin) =>
+        variants is null ? null : [.. variants.Where(v => !origin.Without.Contains(v.Name))];
+
     public List<CrossSectionBox> Parts => _road?.Boxes ?? _plot!.PerimeterBoxes;
 
     public override string NameWith(StyleVariant variant) => variant == Variants[0] ? Name : base.NameWith(variant);
 
-    /// <param name="block">The block that a biome has for a use.</param>
+    /// <param name="block">The block that the variant has for a use.</param>
     /// <param name="nameOf">The English name of a block.</param>
     public (RoadProfile? Road, PlotProfile? Plot) In(StyleVariant variant, Func<Use, byte> block, Func<byte, string?> nameOf, Func<byte, bool> isAllowed)
     {
         if (variant.Own is { } own) return (_road is null ? null : own.On(_road, isAllowed), _plot is null ? null : own.On(_plot, isAllowed));
         var parts = Parts;
-        var uses = _uses ??= PartUses.Of(_tool, parts, _road, _plot, nameOf);
+        var uses = _uses ??= PartUses.Of(_tool, parts, _road, _plot, Parent, nameOf);
+        byte BlockOf(int i)
+        {
+            if (parts[i].IsFluidOrAir) return 0;
+            // One that the player added stays as it is where the variant has nothing for it.
+            return uses.Parts[i] is { Added: true } added && !variant.Has(added.Use) ? _road?.EffectiveMaterial(parts[i]) ?? _plot!.EffectivePerimeterMaterial(parts[i])
+                : block(uses.Parts[i].Use);
+        }
         var made = new PartBlocks();
-        for (var i = 0; i < parts.Count; i++) made.Add(parts[i].Name, parts[i].IsFluidOrAir ? (byte)0 : block(uses.Parts[i]));
+        for (var i = 0; i < parts.Count; i++) made.Add(parts[i].Name, BlockOf(i));
         if (_road is not null) return (made.On(_road, isAllowed), null);
         made.Add(PartBlocks.Pad, block(uses.Pad));
         made.Add(PartBlocks.Foundation, block(uses.Foundation));
@@ -141,36 +161,53 @@ internal sealed class PlayerStyle : PlanStyle
     }
 }
 
-/// <summary>What the parts of a player's style are for: as in the style that it was made from, unless the block it has now says
-/// something else.</summary>
-internal static class PartUses
+/// <summary>What the parts of a player's style are for.</summary>
+internal sealed record PartUses((Use Use, bool Added)[] Parts, Use Pad, Use Foundation)
 {
-    public static (Use[] Parts, Use Pad, Use Foundation) Of(PlannerTool tool, List<CrossSectionBox> parts, RoadProfile? road, PlotProfile? plot, Func<byte, string?> nameOf)
+    /// <summary>A part that came with a style is for the same as there. One that the player added goes by its kind and its block.</summary>
+    /// <param name="parent">The style that it was made from. Not known: the one that is most like it, and all parts go by their block too.</param>
+    public static PartUses Of(PlannerTool tool, List<CrossSectionBox> parts, RoadProfile? road, PlotProfile? plot, PlanStyle? parent, Func<byte, string?> nameOf)
     {
-        (LayoutPart[] Parts, Use Pad, Use Foundation)[] known = tool switch
-        {
-            PlannerTool.Plots => [.. PlotPreset.BuiltInSpecs.Select(o => (o.Parts, o.Pad, o.Foundation))],
-            PlannerTool.Canals => [.. RoadPreset.CanalBuiltInSpecs.Select(o => (o.Parts, Road, Base))],
-            PlannerTool.Bridges => [.. RoadPreset.BridgeBuiltInSpecs.Select(o => (o.Parts, Road, Base))],
-            _ => [.. RoadPreset.BuiltInSpecs.Select(o => (o.Parts, Road, Base))],
-        };
-        // A part that the player gave another name is still at its place.
-        static bool IsNamed(LayoutPart k, CrossSectionBox p) => k.Kind == p.Kind && k.Name == p.Name;
-        static bool IsAt(LayoutPart k, CrossSectionBox p) => k.Kind == p.Kind && (k.MinX, k.MaxX, k.MinY, k.MaxY) == (p.MinX, p.MaxX, p.MinY, p.MaxY);
-        // The one with the most parts in common is what it was made from.
-        var from = known.MaxBy(o => parts.Count(p => Array.Exists(o.Parts, k => IsNamed(k, p) || IsAt(k, p))) * 100 - o.Parts.Length);
-
-        var uses = new Use[parts.Count];
+        var from = parent ?? MostLike(tool, parts).Style;
+        var known = LayoutOf(from);
+        var origins = PlannerMode.OriginsOf(parts, [.. known.Select(k => k.Box(_ => 1))]);
+        var uses = new (Use, bool)[parts.Count];
         for (var i = 0; i < parts.Count; i++)
         {
             var part = parts[i];
             if (part.IsFluidOrAir) continue;
             var usual = OfKind(tool, part.Kind);
-            var use = (Array.Find(from.Parts, k => IsNamed(k, part)) ?? Array.Find(from.Parts, k => IsAt(k, part)))?.Use ?? usual;
-            uses[i] = ByBlock(nameOf(road?.EffectiveMaterial(part) ?? plot!.EffectivePerimeterMaterial(part)), use, usual);
+            Use? same = origins[i] >= 0 ? known[origins[i]].Use : null;
+            uses[i] = parent is not null && same is { } use ? (use, false)
+                : (ByBlock(nameOf(road?.EffectiveMaterial(part) ?? plot!.EffectivePerimeterMaterial(part)), same ?? usual, usual), true);
         }
-        return plot is null ? (uses, Road, Base)
-            : (uses, ByBlock(nameOf(plot.EffectivePadMaterial), from.Pad, Deck), ByBlock(nameOf(plot.EffectiveFoundationMaterial), from.Foundation, Base));
+        if (plot is null) return new(uses, Road, Base);
+        if (parent is PlotStyle p) return new(uses, p.Pad, p.Foundation);
+        var like = (PlotStyle)from;
+        return new(uses, ByBlock(nameOf(plot.EffectivePadMaterial), like.Pad, Deck), ByBlock(nameOf(plot.EffectiveFoundationMaterial), like.Foundation, Base));
+    }
+
+    /// <summary>The built-in style that these parts were made from: at least half of them are still like there.</summary>
+    public static PlanStyle? MadeFrom(PlannerTool tool, List<CrossSectionBox> parts) =>
+        MostLike(tool, parts) is var (style, common) && common * 2 >= Math.Max(parts.Count, LayoutOf(style).Length) ? style : null;
+
+    private static LayoutPart[] LayoutOf(PlanStyle style) => style is PlotStyle plot ? plot.Parts : ((RoadStyle)style).Parts;
+
+    private static (PlanStyle Style, int Common) MostLike(PlannerTool tool, List<CrossSectionBox> parts)
+    {
+        PlanStyle[] all = tool switch
+        {
+            PlannerTool.Plots => PlotPreset.BuiltInSpecs,
+            PlannerTool.Canals => RoadPreset.CanalBuiltInSpecs,
+            PlannerTool.Bridges => RoadPreset.BridgeBuiltInSpecs,
+            _ => RoadPreset.BuiltInSpecs,
+        };
+        // A part that the player gave another name is still at its place.
+        static bool IsLike(LayoutPart k, CrossSectionBox p) =>
+            k.Kind == p.Kind && (k.Name == p.Name || (k.MinX, k.MaxX, k.MinY, k.MaxY) == (p.MinX, p.MaxX, p.MinY, p.MaxY));
+        int Common(PlanStyle style) => parts.Count(p => Array.Exists(LayoutOf(style), k => IsLike(k, p)));
+        var most = all.MaxBy(o => Common(o) * 100 - LayoutOf(o).Length)!;
+        return (most, Common(most));
     }
 
     private static Use OfKind(PlannerTool tool, RoadBoxKind kind) => kind switch

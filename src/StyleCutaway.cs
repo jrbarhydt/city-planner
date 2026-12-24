@@ -40,7 +40,7 @@ internal sealed partial class PlannerMode
         public int Kept;
         public List<StyleChoice> Choices = [];
         public readonly Dictionary<(PlanStyle, StyleVariant), StyleChoice> Made = []; // the ones shown so far
-        public readonly Dictionary<string, PlayerStyle?> Own = []; // by how they are kept in the settings
+        public readonly Dictionary<(string Style, string Origin), PlayerStyle?> Own = []; // by how they are kept in the settings
     }
 
     private readonly StyleList[] _styleLists = [new(), new(), new(), new()];
@@ -67,6 +67,7 @@ internal sealed partial class PlannerMode
         foreach (var kept in s.StyleVariants) hash.Add(kept);
         foreach (var kept in SavedStyles(s, tool)) hash.Add(RuntimeHelpers.GetHashCode(kept));
         foreach (var kept in s.CustomVariants) hash.Add(RuntimeHelpers.GetHashCode(kept));
+        foreach (var kept in s.StyleOrigins) hash.Add(RuntimeHelpers.GetHashCode(kept));
         foreach (var kept in s.FavoriteStyles) hash.Add(kept);
         var now = hash.ToHashCode();
         var allowed = ReferenceEquals(list.Materials, _materials) && ReferenceEquals(list.Learned, _learnedMaterials) && list.Creative == creative;
@@ -92,18 +93,21 @@ internal sealed partial class PlannerMode
         var styles = new List<PlayerStyle>(saved.Count);
         foreach (var raw in saved)
         {
-            if (!known.TryGetValue(raw, out var style)) known[raw] = style = ReadStyle(raw, tool, (byte)Math.Clamp(s.SelectedMaterial, 0, 255));
+            var key = (raw, OriginKept(s, tool, raw.AsSpan(0, Math.Max(0, raw.IndexOf("::", StringComparison.Ordinal))).Trim()));
+            if (!known.TryGetValue(key, out var style)) known[key] = style = ReadStyle(raw, tool, (byte)Math.Clamp(s.SelectedMaterial, 0, 255), key.Item2);
             if (style is not null) styles.Add(style);
         }
         return styles;
     }
 
-    private static PlayerStyle? ReadStyle(string raw, PlannerTool tool, byte fallback)
+    private static PlayerStyle? ReadStyle(string raw, PlannerTool tool, byte fallback, string originKept)
     {
+        var origin = StyleOrigin.Parse(originKept);
+        var parent = BuiltInStyle(tool, origin.From);
         if (tool == PlannerTool.Plots)
-            return PlotPreset.TryParse(raw, fallback, out var plot) && plot is not null ? new(plot.Name, tool, null, plot.Profile) : null;
+            return PlotPreset.TryParse(raw, fallback, out var plot) && plot is not null ? new(plot.Name, tool, null, plot.Profile, origin, parent) : null;
         return RoadPreset.TryParse(raw, out var road) && road is not null
-            ? new(road.Name, tool, StyleProfile(KindOf(tool), road.Boxes, road.Bridge, fallback), null) : null;
+            ? new(road.Name, tool, StyleProfile(KindOf(tool), road.Boxes, road.Bridge, fallback), null, origin, parent) : null;
     }
 
     private static RoadProfile StyleProfile(DetailsKind kind, List<CrossSectionBox> boxes, BridgeSpec? bridge, byte fallback) => new(

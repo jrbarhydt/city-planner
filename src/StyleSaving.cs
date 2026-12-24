@@ -19,6 +19,9 @@ internal sealed partial class PlannerMode
     private const int MaxNameTyped = 40;
     private const int MaxFullName = 92; // with the variant and what is changed; up to 96 are sent
 
+    /// <summary>How long the name of a variant can be, with room for the style's name in front of it and for a change after it.</summary>
+    private static int MostForVariant(string style) => Math.Clamp(MaxFullName - 22 - style.Length, 12, MaxNameTyped);
+
     private string _nameField = "";
     private bool _nameTyped;            // the player wrote the name, so changes don't replace it
     private string _nameFieldFor = "";  // the style and item the name was written for
@@ -195,7 +198,8 @@ internal sealed partial class PlannerMode
     {
         var from = StyleBehind(s, d.Tool, ActiveName(s, d.Tool));
         var inHand = "";
-        var renamed = OwnStyles(s, d.Tool).Find(o => o.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) is { } old ? NewPartNames(old, d) : [];
+        var renamed = OwnStyles(s, d.Tool).Find(o => o.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) is { } old ? NewPartNames(old.Parts, d) : [];
+        var origin = OriginAfter(s, d.Tool, from, from is not null && MaterialDifference(d, from) is not null);
         if (from is { Style: PlayerStyle own } && from.Variant != own.Variants[0] && own.Name.Equals(name, StringComparison.OrdinalIgnoreCase) &&
             MaterialDifference(d, from) is null)
         {
@@ -203,6 +207,7 @@ internal sealed partial class PlannerMode
             var saved = own.Variants[0].Own!.Renamed(renamed);
             d = d with { Road = d.Road is null ? null : saved.On(d.Road, _ => true), Plot = d.Plot is null ? null : saved.On(d.Plot, _ => true) };
             inHand = from.FullName;
+            origin = own.Origin;
         }
 
         // Each part keeps the material it has now, also where it only follows another part.
@@ -210,7 +215,9 @@ internal sealed partial class PlannerMode
         var kept = d.Plot is { } plot
             ? new PlotPreset(name, blocks.On(plot, _ => true), BuiltIn: false).Format()
             : new RoadPreset(name, blocks.On(d.Road!, _ => true).Boxes, BuiltIn: false, Bridge: d.Road!.Bridge).Format();
+        if (from is not null && !from.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) TakeVariantsAlong(s, d, from, name);
         Keep(SavedStyles(s, d.Tool), kept, raw => IsKeptAs(raw, name));
+        Keep(s.StyleOrigins, origin.Format(d.Tool, name), raw => StyleOrigin.IsFor(raw, d.Tool, name));
         // Its variants know the parts by their names.
         for (var i = 0; renamed.Count > 0 && i < s.CustomVariants.Count; i++)
             if (SavedVariant.Parse(s.CustomVariants[i]) is { } v && v.IsFor(d.Tool, name))
@@ -218,12 +225,12 @@ internal sealed partial class PlannerMode
         HasSaved(s, d.Tool, inHand.Length > 0 ? inHand : name);
     }
 
-    /// <summary>What parts of a saved style are called now, by what they were called.</summary>
-    private static Dictionary<string, string> NewPartNames(PlayerStyle style, Draft d)
+    /// <summary>What parts of a style are called now, by what they were called.</summary>
+    private static Dictionary<string, string> NewPartNames(List<CrossSectionBox> was, Draft d)
     {
         Dictionary<string, string> names = [];
         for (var i = 0; i < d.Parts.Count; i++)
-            if (OriginOf(d.Parts, i, style.Parts) is >= 0 and var at && style.Parts[at].Name != d.Parts[i].Name) names[style.Parts[at].Name] = d.Parts[i].Name;
+            if (OriginOf(d.Parts, i, was) is >= 0 and var at && was[at].Name != d.Parts[i].Name) names[was[at].Name] = d.Parts[i].Name;
         return names;
     }
 
@@ -266,6 +273,7 @@ internal sealed partial class PlannerMode
     {
         SavedStyles(s, tool).RemoveAll(raw => IsKeptAs(raw, name));
         s.CustomVariants.RemoveAll(raw => IsVariantKept(raw, tool, name));
+        s.StyleOrigins.RemoveAll(raw => StyleOrigin.IsFor(raw, tool, name));
         s.StyleVariants.RemoveAll(o => o.StartsWith($"{tool}: {name}, ", StringComparison.OrdinalIgnoreCase));
         s.FavoriteStyles.RemoveAll(o => IsKeyOf(o, tool, name));
         SaveConfigLater();
@@ -348,6 +356,7 @@ internal sealed partial class PlannerMode
             before = m => wasCreative || wasLearned?.Contains(m) == true;
         }
         (_pickedFrom, _pickedCreative, _pickedLearned) = (all, creative, learned);
+        FindOrigins(s);
 
         var inPlan = false;
         foreach (var c in _chains)

@@ -266,7 +266,7 @@ internal sealed partial class PlannerMode
     }
 
     /// <summary>For each part the one it came from, or -1 for one that was added.</summary>
-    private static int[] OriginsOf(List<CrossSectionBox> parts, List<CrossSectionBox> was)
+    internal static int[] OriginsOf(List<CrossSectionBox> parts, List<CrossSectionBox> was)
     {
         var origins = new int[parts.Count];
         Array.Fill(origins, -1);

@@ -12,6 +12,7 @@
 - Built-in styles gone over: wider bridges, and 29 more roads, canals, bridges and plots, some with walls of roof tiles without a cap.
 - Styles and variants: a style is the shape, a variant its set of materials, with a few of its own and one for each biome. Each has its own list, from narrow to wide, and saving tells a new variant from a new style.
 - Names for parts: the pencil next to a part's name in its right-click menu.
+- A saved style keeps the variants of the style it was made from, without the one that was changed.
 - Height for roads, canals and bridges in the main menu, as plots have it, with ramps at the ends of a road.
 - Live 3D bird's-eye view (`Kiln.Camera`) with planning, Info Views and the snap grid drawn over the real base.
 

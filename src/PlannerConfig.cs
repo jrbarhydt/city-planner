@@ -155,6 +155,9 @@ public sealed class PlannerClientConfig
     [Comment("Saved variants of styles: the tool, the style, the variant's name and the material of each part.")]
     public List<string> CustomVariants { get; set; } = [];
 
+    [Comment("Which built-in style each saved style was made from: the tool, the style, that one, the variant it was saved in, and the variants it doesn't have.")]
+    public List<string> StyleOrigins { get; set; } = [];
+
     [Comment("Favorite styles, for example \"Roads: City Avenue\".")]
     public List<string> FavoriteStyles { get; set; } = [];
 

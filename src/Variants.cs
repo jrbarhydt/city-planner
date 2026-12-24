@@ -56,6 +56,8 @@ internal sealed partial class PlannerMode
             if (style.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) return (style, null);
             foreach (var variant in VariantsOf(s, tool, style))
                 if (style.NameWith(variant).Equals(name, StringComparison.OrdinalIgnoreCase)) return (style, variant);
+            // The variant that a saved style starts with is called like the style, but the list shows its own name.
+            if (style is PlayerStyle && $"{style.Name}, {style.Variants[0].Name}".Equals(name, StringComparison.OrdinalIgnoreCase)) return (style, style.Variants[0]);
         }
         return null;
     }
@@ -67,7 +69,7 @@ internal sealed partial class PlannerMode
         if (inHand is { } now)
         {
             if (ReferenceEquals(now.Style, style)) return now.Variant;
-            if (now.Variant.IsBiome && style is not PlayerStyle && Array.Find(style.Variants, v => v.IsBiome && v.Name == now.Variant.Name) is { } biome) return biome;
+            if (style is not PlayerStyle && Array.Find(style.Variants, v => v.IsBiome && v.Name == now.Variant.Name) is { } biome) return biome;
         }
         var start = $"{tool}: {style.Name}, ";
         foreach (var kept in s.StyleVariants)
