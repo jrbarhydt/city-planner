@@ -6,10 +6,18 @@ namespace CityPlanner;
 // CityPlannerMod.OnLoad; raise the channel version whenever a field changes.
 
 /// <summary>Server to player, when it changes: held item, Planner Hammer id, creative state, and session undo count.</summary>
-public sealed record PlannerState(uint Held, uint PlannerHammerId, bool Creative, int UndoCount) : INetMessage<PlannerState>
+/// <param name="Pinned">The server counts for the shopping list without the hammer in hand too.</param>
+public sealed record PlannerState(uint Held, uint PlannerHammerId, bool Creative, int UndoCount, bool Pinned = false) : INetMessage<PlannerState>
 {
-    public void Encode(NetWriter w) => w.UInt32(Held).UInt32(PlannerHammerId).Bool(Creative).Int32(UndoCount);
-    public static PlannerState Decode(ref NetReader r) => new(r.UInt32(), r.UInt32(), r.Bool(), r.Int32());
+    public void Encode(NetWriter w) => w.UInt32(Held).UInt32(PlannerHammerId).Bool(Creative).Int32(UndoCount).Bool(Pinned);
+    public static PlannerState Decode(ref NetReader r) => new(r.UInt32(), r.UInt32(), r.Bool(), r.Int32(), r.Bool());
+}
+
+/// <summary>Player to server, when it isn't what the server's <see cref="PlannerState"/> says: whether the shopping list stays on the screen without the hammer.</summary>
+public sealed record ShoppingPin(bool Pinned) : INetMessage<ShoppingPin>
+{
+    public void Encode(NetWriter w) => w.Bool(Pinned);
+    public static ShoppingPin Decode(ref NetReader r) => new(r.Bool());
 }
 
 /// <summary>One selectable road material (terrain road block or building block).</summary>
@@ -616,7 +624,7 @@ public sealed record KeptPlanResult(uint Seq, List<PlannedChain> Chains, List<Pl
 /// <param name="NotLearned">It can be crafted, but the player doesn't know how yet.</param>
 public readonly record struct ShoppingLine(uint ItemId, int Need, int Have, bool NotLearned = false);
 
-/// <summary>Server to player, when it changes and while the Planner Hammer is in hand: what the plan still needs.</summary>
+/// <summary>Server to player, when it changes, while the Planner Hammer is in hand or the list is pinned: what the plan still needs.</summary>
 /// <param name="HasPlan">Whether there is a plan that needs anything at all.</param>
 /// <param name="AsLastSeen">The chests can't be read from here, so what was in them last counts.</param>
 /// <param name="Blocks">What is missing and can't be crafted from what there is.</param>

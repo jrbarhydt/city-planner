@@ -18,6 +18,7 @@ internal sealed partial class PlannerMode(
     Action<BlueprintBuildRequest> requestBuild,
     Action<NetworkRemoveRequest> requestNetworkRemove,
     Action<RoadUndoRequest> requestUndo,
+    Action<ShoppingPin> requestPin,
     Action<Action> onTick) : IDisposable
 {
     private const int PanBitW = 1 << 0;
@@ -647,6 +648,8 @@ internal sealed partial class PlannerMode(
             _heldLogged = both;
             log.Info($"held: client {NameOfItem(both.Item1)}, server {NameOfItem(both.Item2)}");
         }
+
+        TellPinned();
 
         var inPlay = InPlay;
         var ours = HoldingHammer && inPlay;

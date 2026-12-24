@@ -43,24 +43,28 @@ public sealed class KeptCount
 
 /// <summary>
 /// Keeps each player's plans with the world, one for each base, and counts what the last one still needs while the
-/// player holds the Planner Hammer in Survival, also away from the base. Tick thread.
+/// player holds the Planner Hammer in Survival or has the list pinned, also away from the base. Tick thread.
 /// </summary>
 internal sealed class PlanKeeper(RoadPlanner planner, RoadRecipes recipes, PlannerRegistry registry, Logger log)
 {
     private const string Key = "plans";
     private const int MaxPlans = 8;
     private const long CountEveryMs = 1_000;
-    private const long ChestsEveryMs = 4_000;
+    private const long ChestsEveryMs = 4_000;       // about 5 ms for 30 chests
+    private const long ChestsWhenPinnedMs = 10_000; // without the hammer in hand
     private const long TellAgainMs = 5_000; // the player may have been to another world
     private const long AfterErrorMs = 60_000;
 
     private sealed class Watch
     {
         public long CountAt;
-        public long ChestsAt;
+        public long ChestsReadAt;
         public KeptPlan? Plan;
         public Dictionary<uint, int> Chests = [];
+        public Dictionary<uint, int> Bag = [];
+        public HashSet<uint> Useful = []; // what the plan takes, or can be crafted from
         public bool? AsLastSeen;
+        public bool IsThere;              // in the plan's base
         public ShoppingList? Sent;
         public long SentAt;
     }
@@ -184,12 +188,13 @@ internal sealed class PlanKeeper(RoadPlanner planner, RoadRecipes recipes, Plann
 
     private void CountAgain(EntityId player)
     {
-        if (_watches.TryGetValue(player, out var watch)) watch.CountAt = watch.ChestsAt = 0;
+        if (_watches.TryGetValue(player, out var watch)) watch.CountAt = watch.ChestsReadAt = 0;
     }
 
-    /// <summary>Counts again when it's time to, for a player with the Planner Hammer in hand in Survival.</summary>
+    /// <summary>Counts again when it's time to, for a player in Survival who has the list on the screen.</summary>
     /// <param name="send">Sends the list, and says whether that worked.</param>
-    public void Follow(Player player, Func<ShoppingList, bool> send)
+    /// <param name="inHand">The Planner Hammer is in hand. If not, the list is pinned.</param>
+    public void Follow(Player player, Func<ShoppingList, bool> send, bool inHand = true)
     {
         var now = Environment.TickCount64;
         if (!_watches.TryGetValue(player.Entity, out var watch)) _watches[player.Entity] = watch = new Watch();
@@ -198,8 +203,8 @@ internal sealed class PlanKeeper(RoadPlanner planner, RoadRecipes recipes, Plann
         try
         {
             var plan = Current(player);
-            if (watch.Plan != plan) (watch.Plan, watch.ChestsAt) = (plan, 0);
-            var list = plan is { Needs.Count: > 0 } ? Count(player, plan, watch, now) : new ShoppingList(false, false, [], []);
+            if (watch.Plan != plan) (watch.Plan, watch.ChestsReadAt) = (plan, 0);
+            var list = plan is { Needs.Count: > 0 } ? Count(player, plan, watch, now, inHand ? ChestsEveryMs : ChestsWhenPinnedMs) : new ShoppingList(false, false, [], []);
             if ((!list.SameAs(watch.Sent) || now - watch.SentAt > TellAgainMs) && send(list)) (watch.Sent, watch.SentAt) = (list, now);
         }
         catch (Exception e)
@@ -217,16 +222,18 @@ internal sealed class PlanKeeper(RoadPlanner planner, RoadRecipes recipes, Plann
         return here ?? (book.Working ? book.Plans[^1] : null);
     }
 
-    private ShoppingList Count(Player player, KeptPlan plan, Watch watch, long now)
+    private ShoppingList Count(Player player, KeptPlan plan, Watch watch, long now, long chestsEveryMs)
     {
-        if (now >= watch.ChestsAt)
-        {
-            watch.ChestsAt = now + ChestsEveryMs;
-            ReadChests(player, plan, watch);
-        }
-
         var bag = new Dictionary<uint, int>();
         AddWhatIsIn(player.Entity, bag);
+        // What went from the bag into a chest, or the other way, has to count once.
+        var moved = watch.IsThere && watch.Useful.Any(i => bag.GetValueOrDefault(i) != watch.Bag.GetValueOrDefault(i));
+        watch.Bag = bag;
+        if (moved || now - watch.ChestsReadAt >= chestsEveryMs)
+        {
+            watch.ChestsReadAt = now;
+            ReadChests(player, plan, watch);
+        }
         int Have(uint item) => bag.GetValueOrDefault(item) + watch.Chests.GetValueOrDefault(item);
 
         // Blocks that the plan takes as they are aren't there to craft others from.
@@ -267,19 +274,19 @@ internal sealed class PlanKeeper(RoadPlanner planner, RoadRecipes recipes, Plann
 
         var isThere = player.Position is { } pos && RoadPlanner.FindBase(pos) is { } zone && IsIn(plan, zone);
         var lastSeen = !isThere && read < plan.Chests;
+        watch.Useful = plan.Needs.SelectMany(n => recipes.InputItems(n.Item).Prepend(n.Item)).ToHashSet();
         if (lastSeen)
         {
             found = plan.InChests.ToDictionary(c => c.Item, c => c.Count);
         }
         else
         {
-            var useful = plan.Needs.SelectMany(n => recipes.InputItems(n.Item).Prepend(n.Item)).ToHashSet();
-            plan.InChests = [.. found.Where(f => useful.Contains(f.Key)).Select(f => new KeptCount { Item = f.Key, Count = f.Value })];
+            plan.InChests = [.. found.Where(f => watch.Useful.Contains(f.Key)).Select(f => new KeptCount { Item = f.Key, Count = f.Value })];
             plan.Chests = read;
         }
         watch.Chests = found;
-        if (watch.AsLastSeen == lastSeen) return;
-        watch.AsLastSeen = lastSeen;
+        if (watch.AsLastSeen == lastSeen && watch.IsThere == isThere) return;
+        (watch.AsLastSeen, watch.IsThere) = (lastSeen, isThere);
         log.Info($"player {player.Entity.Value}: shopping list for {plan.Needs.Count} materials, {(isThere ? "in the base" : "away from the base")}, " +
                  $"{read} chests read of {plan.Chests}{(lastSeen ? ", so as last seen" : "")}, in {clock.Elapsed.TotalMilliseconds:0.0} ms");
     }

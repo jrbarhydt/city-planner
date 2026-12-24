@@ -3,20 +3,31 @@ using Kiln;
 namespace CityPlanner;
 
 /// <summary>
-/// The shopping list on the game screen: what the plan still needs, while the Planner Hammer is in hand in Survival.
+/// The shopping list on the game screen: what the plan still needs, in Survival while the Planner Hammer is in hand, or always when it's pinned.
 /// It's one of Kiln's HUD panels, so players can move, resize or hide it in Kiln's HUD editor.
 /// </summary>
 internal sealed partial class PlannerMode
 {
-    private const float ShopWidth = 350, ShopHeight = 560;
-    private const float ShopPad = 16, ShopRow = 33, ShopNote = 20, ShopHead = 40;
+    private const float ShopWidth = 350, ShopHeight = 590;
+    private const float ShopPad = 16, ShopRow = 33, ShopNote = 20, ShopHead = 68;
     private const int ShopRows = 13;
 
     private volatile ShoppingList? _shopping;
     private HudPanel? _shopPanel;
     private bool _shopShown;
+    private long _pinToldAt;
 
     public void OnShoppingList(ShoppingList list) => _shopping = list;
+
+    /// <summary>The server only counts without the hammer in hand when it knows that the list is pinned.</summary>
+    private void TellPinned()
+    {
+        var pinned = config.Value is { ShowShoppingList: true, PinShoppingList: true };
+        var now = Environment.TickCount64;
+        if (_state is not { } state || state.Pinned == pinned || now - Interlocked.Read(ref _pinToldAt) < 2_000) return;
+        Interlocked.Exchange(ref _pinToldAt, now);
+        Client.Post(() => requestPin(new ShoppingPin(pinned)));
+    }
 
     private void RegisterShoppingPanel()
     {
@@ -29,13 +40,16 @@ internal sealed partial class PlannerMode
         });
     }
 
+    private bool WantsShoppingList(ShoppingList? list) =>
+        list is { HasPlan: true } && _state is { Creative: false } &&
+        config.Value.ShowShoppingList && (config.Value.PinShoppingList || HoldingHammer);
+
     /// <summary>What lies under the text: only here can the game's pictures of items be drawn outside a menu.</summary>
     public void DrawUnderShoppingList(RenderFrameEvent e)
     {
         if (_shopPanel is not { } panel) return;
         var list = _shopping;
-        var show = list is { HasPlan: true } && config.Value.ShowShoppingList && _state is { Creative: false } && HoldingHammer && InPlay &&
-                   _menu is not { IsOpen: true } && !e.MenuOpen && !e.Capturing;
+        var show = WantsShoppingList(list) && InPlay && _menu is not { IsOpen: true } && !e.MenuOpen && !e.Capturing;
         if (show != _shopShown)
         {
             _shopShown = show;
@@ -134,13 +148,14 @@ internal sealed partial class PlannerMode
         g.BeginHud(ui, k, log);
         float x = px / k + ShopPad, y = py / k, w = ShopWidth - 2 * ShopPad;
         var rows = LayOut(list);
-        g.Heading("Shopping list", x, y + 23, w);
+        g.Text("City Planner", x, y + 24, 20, GameLook.Ink, bold: true, maxW: w);
+        g.Heading("Shopping list", x, y + ShopHead - 17, w);
         if (list.Blocks.Count == 0)
         {
             g.Icon(Icon.Check, x + 11, y + ShopHead + 17, 21, GameLook.Ok);
             g.Text("You have everything for the plan", x + 30, y + ShopHead + 17, 17.5f, GameLook.Ok, maxW: w - 30);
         }
-        if (rows.CraftHead > 0) g.Heading("To craft them", x, y + rows.CraftHead, w);
+        if (rows.CraftHead > 0) g.Heading("Materials required", x, y + rows.CraftHead, w);
         foreach (var (line, cy, noteY) in rows.Lines)
         {
             var need = g.Text($" / {line.Need:N0}", x + w, y + cy, 17.5f, GameLook.Ink, bold: true, align: 1);

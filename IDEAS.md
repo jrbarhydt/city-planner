@@ -3,9 +3,7 @@
 An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what the first version does and what has to be found out. When it's built and has been played, it goes to Implemented.
 
 ## To Do
-- **Shopping list** (built, not played yet): In Survival, while the Planner Hammer is in hand, a list on the screen shows which materials the current plan still needs, how many are there, and what the missing blocks are crafted from. The plan is kept with the world, one for each base, and the list stays away from the base too.
-  - *To find out in the game:* whether the base's chests can be read from far away. If not, they count as they were last seen, and the list says so.
-- **Building in stages:** Build a plan as far as the materials reach, with the rest staying a plan. It comes after the shopping list, which keeps the plan.
+- **Building in stages:** Build a plan as far as the materials reach, with the rest staying a plan. The shopping list already keeps the plan and knows what is missing.
 - **Ponds:** Draw a free shape and get a pond with sloping natural shores and a depth.
   - *Later:* an island, a pond joined to a canal, and a pond as the middle of a cloister garden.
   - *To find out:* what to do on a slope, where the lowest point of the shore sets the water level, and which soils hold water for good.
@@ -34,6 +32,7 @@ An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what t
 - A saved style keeps the variants of the style it was made from, without the one that was changed.
 - Other names for saved styles and variants (the pencil in their lists), also for what is built with them already, and favorite variants.
 - Height for roads, canals and bridges in the main menu, as plots have it, with ramps at the ends of a road.
+- Shopping list: in Survival, what the plan still needs, how many are there and what the missing blocks are crafted from, while the Planner Hammer is in hand or always when it's pinned in the settings. Plans that aren't built yet are kept with the world, one for each base.
 - Live 3D bird's-eye view (`Kiln.Camera`) with planning, Info Views and the snap grid drawn over the real base.
 
 ## Open Ideas
