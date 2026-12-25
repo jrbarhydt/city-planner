@@ -35,6 +35,8 @@ internal sealed class PlannerRegistry(Logger log)
 
         public PlannedChain? Chain { get; } = chain;
         public PlannedPlot? Plot { get; } = plot;
+        /// <summary>The id it got once it was noted.</summary>
+        public long EntryId { get; set; }
         public IReadOnlyCollection<StoredVoxelDiff> Diffs => _cells.Values;
         public float BuiltSurfaceY { get; set; }
 
@@ -223,6 +225,30 @@ internal sealed class PlannerRegistry(Logger log)
         return _networkCache.TryGetValue(entryId, out record);
     }
 
+    /// <summary>Whether a planned road, canal or bridge is a built one as it is, or the same with more of it.</summary>
+    /// <param name="reach">How far the built one goes, as <see cref="PlannedChain.Reach"/> has it. NotYet if there is none.</param>
+    public bool IsBuilt(PlannedChain planned, out int reach)
+    {
+        reach = PlannedChain.NotYet;
+        if (planned.ReplacingEntryId == 0 || !TryGetRecord(planned.ReplacingEntryId, out var rec) ||
+            !TryDeserializeItem(rec!, out var item) || item?.Chain is not { } built) return false;
+        reach = built.Reach;
+        if (IsSame(built, planned)) return true;
+        // Another shape: how long the built one is.
+        if (reach == PlannedChain.Whole) reach = Math.Max(1, (int)MathF.Ceiling(RoadGeometry.LengthOf(built.Chain)));
+        return false;
+    }
+
+    /// <summary>Whether a planned plot is a built one as it is.</summary>
+    public bool IsBuilt(PlannedPlot planned) =>
+        planned.ReplacingEntryId != 0 && TryGetRecord(planned.ReplacingEntryId, out var rec) && TryDeserializeItem(rec!, out var item) &&
+        item?.Plot is { } built && IsSame(built, planned);
+
+    /// <summary>Whether two are the same but for how far they are built.</summary>
+    public static bool IsSame(PlannedChain a, PlannedChain b) => ShapeOf(a) == ShapeOf(b);
+
+    public static bool IsSame(PlannedPlot a, PlannedPlot b) => SerializePlot(a) == SerializePlot(b);
+
     /// <summary>Whether a built item brought its own water: a canal, or a plot with a moat.</summary>
     public static bool HasWater(NetworkRecord record) =>
         TryDeserializeItem(record, out var item) && (item?.Chain?.Profile.HasWater == true || item?.Plot?.Profile.HasWater == true);
@@ -401,6 +427,7 @@ internal sealed class PlannerRegistry(Logger log)
         {
             if (PackNetworkRecord(_nextLocalId, journalId, cap) is not { } rec) continue;
             _nextLocalId++;
+            cap.EntryId = rec.Id;
             _networkCache[rec.Id] = rec;
             netBook?.Entries.Add(rec);
         }
@@ -597,7 +624,10 @@ internal sealed class PlannerRegistry(Logger log)
     public static BuiltNetworkItem? Read(bool plot, string style, string text) =>
         TryDeserializeItem(new NetworkRecord { IsPlot = plot, StyleName = style, SerializedGeometry = text }, out var item) ? item : null;
 
-    private static string SerializeChain(PlannedChain pc)
+    private static string SerializeChain(PlannedChain pc) =>
+        pc.Reach > 0 ? string.Join("\t", ShapeOf(pc), pc.Reach.ToString(CultureInfo.InvariantCulture)) : ShapeOf(pc);
+
+    private static string ShapeOf(PlannedChain pc)
     {
         var p = pc.Profile;
         var flags = (p.LevelElevation ? 1 : 0) | (p.SealEnds ? 2 : 0) | (pc.HugTerrain ? 4 : 0) | (pc.LevelEnds ? 8 : 0);
@@ -672,8 +702,9 @@ internal sealed class PlannerRegistry(Logger log)
             }
             var profile = new RoadProfile(fb, boxes, levelElevation: (flags & 1) != 0, sealEnds: (flags & 2) != 0, bridge: bridge);
             var height = parts.Length > 6 && int.TryParse(parts[6], CultureInfo.InvariantCulture, out var cells) ? cells : 0;
+            var reach = parts.Length > 7 && int.TryParse(parts[7], CultureInfo.InvariantCulture, out var along) ? Math.Max(0, along) : PlannedChain.Whole;
             item = new BuiltNetworkItem(rec.Id, new PlannedChain(profile, (flags & 4) != 0, new RoadChain(pts, ctrls), rec.StyleName,
-                heightCells: height, levelEnds: (flags & 8) != 0), null);
+                heightCells: height, levelEnds: (flags & 8) != 0) { Reach = reach }, null);
             return true;
         }
     }

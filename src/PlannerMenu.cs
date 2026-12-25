@@ -919,6 +919,8 @@ internal sealed partial class PlannerMode
                 DrawNetworkEdge(ui, map, chain.Points[si], chain.ControlAt(si), chain.Points[si + 1], drawX, drawY, drawW, drawH, u0, v0, u1, v1, edgeCol, thick);
         }
 
+        DrawStageEnds(ui, map, drawX, drawY, drawW, drawH, u0, v0, u1, v1, u);
+
         // Draw anchor pins for every chain.
         var pinR = Math.Max(3.5f, 0.0048f * u);
         for (var ci = 0; ci < _chains.Count; ci++)
@@ -1053,7 +1055,9 @@ internal sealed partial class PlannerMode
         for (var idx = 0; idx < items.Count; idx++)
         {
             var item = items[idx];
-            if (IsEntryBeingEdited(item.EntryId)) continue;
+            // In a plan that is built in parts, what is there of it shows as built.
+            var inPlan = IsEntryBeingEdited(item.EntryId);
+            if (inPlan && !_chains.Any(c => c.ReplacingEntryId == item.EntryId && BuiltPart(c) > 0 && !ReferenceEquals(c, SelectedItem()))) continue;
 
             var isHov = _hoverNetworkEntryId == item.EntryId;
 
@@ -1083,8 +1087,23 @@ internal sealed partial class PlannerMode
                 var col = isHov ? White : baseCol;
                 var thick = isHov ? 2.5f : pc.Profile.IsBridge ? 2.2f : 1.5f;
 
-                for (var si = 0; si < pc.Chain.SegmentCount; si++)
-                    DrawNetworkEdge(ui, map, pts[si], pc.Chain.ControlAt(si), pts[si + 1], drawX, drawY, drawW, drawH, u0, v0, u1, v1, col, thick);
+                void Line(RoadChain chain, Color color)
+                {
+                    for (var si = 0; si < chain.SegmentCount; si++)
+                        DrawNetworkEdge(ui, map, chain.Points[si], chain.ControlAt(si), chain.Points[si + 1], drawX, drawY, drawW, drawH, u0, v0, u1, v1, color, thick);
+                }
+                if (pc.Reach > 0)
+                {
+                    // The rest of it is only faint.
+                    var (there, rest) = RoadGeometry.Split(pc.Chain, pc.Reach);
+                    if (!inPlan) Line(rest, col.WithAlpha((byte)(col.A * 2 / 5)));
+                    Line(there, col);
+                }
+                else
+                {
+                    Line(pc.Chain, col);
+                }
+                if (inPlan) continue;
 
                 for (var i = 0; i < pts.Count; i++)
                 {

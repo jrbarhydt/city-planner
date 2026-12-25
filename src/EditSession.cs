@@ -258,7 +258,7 @@ internal sealed partial class PlannerMode
         DiscardUntouchedLoadedEdit();
         ClearPlanSelection();
         SyncEditing(s);
-        if (_chains.Count + _plots.Count != had) OnPlanEdited(immediatePreview: true);
+        if (_chains.Count + _plots.Count != had) OnPlanEdited(immediatePreview: true, onlyLooked: true);
     }
 
     /// <summary>"Road 2": built ones are counted first, in the order they were built, then the planned ones.</summary>

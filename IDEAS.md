@@ -3,7 +3,8 @@
 An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what the first version does and what has to be found out. When it's built and has been played, it goes to Implemented.
 
 ## To Do
-- **Building in stages:** Build a plan as far as the materials reach, with the rest staying a plan. The shopping list already keeps the plan and knows what is missing.
+- **Building in stages** (built, not played yet)**:** Build a plan as far as the materials reach, with the rest staying a plan. Roads, canals and bridges from their first point on, plots whole or not at all.
+  - *Maybe later:* choose what is built first, and an undo that brings the plan back after any build, not only after a part.
 - **Ponds:** Draw a free shape and get a pond with sloping natural shores and a depth.
   - *Later:* an island, a pond joined to a canal, and a pond as the middle of a cloister garden.
   - *To find out:* what to do on a slope, where the lowest point of the shore sets the water level, and which soils hold water for good.

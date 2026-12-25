@@ -36,6 +36,9 @@ public sealed class PlannedChain(RoadProfile profile, bool hugTerrain, RoadChain
     public const int MinHeightCells = -12;
     public const int MaxHeightCells = 16;
 
+    /// <summary>For <see cref="Reach"/>: all of it, or nothing yet.</summary>
+    public const int Whole = 0, NotYet = -1;
+
     public RoadProfile Profile { get; set; } = profile;
     public bool HugTerrain { get; set; } = hugTerrain;
     public RoadChain Chain { get; } = chain;
@@ -49,9 +52,12 @@ public sealed class PlannedChain(RoadProfile profile, bool hugTerrain, RoadChain
     /// <summary>A raised or sunken road stays at its height up to the ends, instead of leading to the ground there.</summary>
     public bool LevelEnds { get; set; } = levelEnds;
 
+    /// <summary>How far from its first point it is built, in cells along it: <see cref="Whole"/> unless it is built in parts.</summary>
+    public int Reach { get; set; }
+
     public bool FollowsGround => HugTerrain && HeightCells == 0 && !Profile.HasDetails;
 
-    public PlannedChain Clone() => new(Profile.Clone(), HugTerrain, Chain.Clone(), StyleName, ReplacingEntryId, HeightCells, LevelEnds);
+    public PlannedChain Clone() => new(Profile.Clone(), HugTerrain, Chain.Clone(), StyleName, ReplacingEntryId, HeightCells, LevelEnds) { Reach = Reach };
 }
 
 /// <summary>One rasterized horizontal column belonging to a planned road, canal, or bridge cross-section.</summary>
@@ -550,14 +556,150 @@ internal static class RoadGeometry
                 }
             }
 
+            // Its line is worked out in full, so that a part of it lies exactly where it will in the end.
+            if (pc.Reach == PlannedChain.NotYet) continue;
+            var along = pc.Reach == PlannedChain.Whole ? null : AlongOf(pc);
             foreach (var (key, entry) in own)
-                working[key] = working.TryGetValue(key, out var other) ? MergeMultiEntries(other, entry) : entry;
+            {
+                if (along is not null && along.GetValueOrDefault(key, float.MaxValue) > pc.Reach) continue;
+                if (!working.TryGetValue(key, out var other)) working[key] = entry;
+                // The wall of a canal stays closed to one that isn't finished, or its water would run out there.
+                else if (entry.IsCanal && other.IsCanal && planned[other.Multi.Primary.ChainIndex].Reach > 0 != along is not null)
+                    working[key] = along is null ? entry : other;
+                else working[key] = MergeMultiEntries(other, entry);
+            }
         }
 
         var cols = new Dictionary<(int X, int Z), MultiRoadCell>(working.Count);
         foreach (var (key, entry) in working)
             cols[key] = entry.Multi;
         return new MultiFootprint(cols, roadSegs, canalSegs, bridgeSegs, totalLengthM, maxSlope);
+    }
+
+    /// <summary>The line of a road, canal or bridge as straight pieces, each with how far along the line it starts and ends.</summary>
+    /// <param name="pointArcs">Gets how far along each point after the first is.</param>
+    private static List<(float X0, float Z0, float X1, float Z1, float Arc0, float Arc1)> PiecesOf(RoadChain chain, List<float>? pointArcs = null)
+    {
+        var pieces = new List<(float X0, float Z0, float X1, float Z1, float Arc0, float Arc1)>();
+        var arc = 0f;
+        for (var i = 0; i < chain.SegmentCount; i++)
+        {
+            RoadPoint a = chain.Points[i], b = chain.Points[i + 1];
+            var control = chain.ControlAt(i);
+            var steps = control is { } c0 ? CurveSubdivisions(a, c0, b) : 1;
+            float px = a.CellX, pz = a.CellZ;
+            for (var s = 1; s <= steps; s++)
+            {
+                var (nx, nz) = control is { } c ? EvalQuad(a, c, b, s / (float)steps) : (b.CellX, b.CellZ);
+                var len = Hypot(nx - px, nz - pz);
+                if (len > 1e-3f) pieces.Add((px, pz, nx, nz, arc, arc + len));
+                arc += len;
+                px = nx;
+                pz = nz;
+            }
+            pointArcs?.Add(arc);
+        }
+        return pieces;
+    }
+
+    /// <summary>How long a road, canal or bridge is, in cells along it.</summary>
+    public static float LengthOf(RoadChain chain) => PiecesOf(chain) is { Count: > 0 } pieces ? pieces[^1].Arc1 : 0f;
+
+    /// <summary>The place that is so many cells along a line, and which way the line runs there.</summary>
+    public static (float X, float Z, float DirX, float DirZ)? PlaceAt(RoadChain chain, float arc)
+    {
+        var pieces = PiecesOf(chain);
+        if (pieces.Count == 0) return null;
+        var at = pieces.FindIndex(p => arc <= p.Arc1);
+        var (x0, z0, x1, z1, a0, a1) = pieces[at < 0 ? pieces.Count - 1 : at];
+        float dx = (x1 - x0) / (a1 - a0), dz = (z1 - z0) / (a1 - a0), t = Math.Clamp(arc, a0, a1) - a0;
+        return (x0 + dx * t, z0 + dz * t, dx, dz);
+    }
+
+    /// <summary>A line in two, for drawing: up to so many cells along it, and what comes after. Where it is cut is on whole cells.</summary>
+    public static (RoadChain Before, RoadChain After) Split(RoadChain chain, float arc)
+    {
+        RoadChain first = new(), rest = new();
+        static void Add(RoadChain to, RoadPoint a, RoadPoint? control, RoadPoint b)
+        {
+            if (to.Points.Count == 0) to.Points.Add(a);
+            to.Points.Add(b);
+            to.Controls.Add(control);
+        }
+        static RoadPoint Between(RoadPoint a, RoadPoint b, float t) =>
+            new((int)MathF.Round(a.CellX + (b.CellX - a.CellX) * t), (int)MathF.Round(a.CellZ + (b.CellZ - a.CellZ) * t));
+        List<float> arcs = [0f];
+        PiecesOf(chain, arcs);
+        for (var i = 0; i < chain.SegmentCount; i++)
+        {
+            RoadPoint a = chain.Points[i], b = chain.Points[i + 1];
+            var control = chain.ControlAt(i);
+            if (arcs[i + 1] <= arc)
+            {
+                Add(first, a, control, b);
+            }
+            else if (arcs[i] >= arc)
+            {
+                Add(rest, a, control, b);
+            }
+            else if (control is not { } c)
+            {
+                var cut = Between(a, b, (arc - arcs[i]) / (arcs[i + 1] - arcs[i]));
+                Add(first, a, null, cut);
+                Add(rest, cut, null, b);
+            }
+            else
+            {
+                var steps = CurveSubdivisions(a, c, b);
+                var (t, at) = (0f, arcs[i]);
+                float px = a.CellX, pz = a.CellZ;
+                for (var s = 1; s <= steps; s++)
+                {
+                    var (nx, nz) = EvalQuad(a, c, b, s / (float)steps);
+                    var len = Hypot(nx - px, nz - pz);
+                    if (at + len >= arc)
+                    {
+                        t = (s - 1 + (len > 0 ? (arc - at) / len : 0f)) / steps;
+                        break;
+                    }
+                    (px, pz, at) = (nx, nz, at + len);
+                }
+                var (x, z) = EvalQuad(a, c, b, t);
+                var cut = new RoadPoint((int)MathF.Round(x), (int)MathF.Round(z));
+                Add(first, a, Between(a, c, t), cut);
+                Add(rest, cut, Between(c, b, t), b);
+            }
+        }
+        return (first, rest);
+    }
+
+    /// <summary>
+    /// For every column of a road, canal or bridge how far along the line it lies, in cells. Where the line comes by
+    /// twice, the first time counts.
+    /// </summary>
+    public static Dictionary<(int X, int Z), float> AlongOf(PlannedChain road)
+    {
+        var width = road.Profile.MaxOuterCells + 0.5f;
+        var pad = (int)MathF.Ceiling(width);
+        var again = 3f * width + 4f; // further along than this it isn't a bend but another time
+        var near = new Dictionary<(int X, int Z), (float Along, float Dist)>();
+        foreach (var p in PiecesOf(road.Chain))
+        {
+            float dx = p.X1 - p.X0, dz = p.Z1 - p.Z0, len = p.Arc1 - p.Arc0;
+            int x0 = (int)MathF.Floor(MathF.Min(p.X0, p.X1)) - pad, x1 = (int)MathF.Ceiling(MathF.Max(p.X0, p.X1)) + pad;
+            int z0 = (int)MathF.Floor(MathF.Min(p.Z0, p.Z1)) - pad, z1 = (int)MathF.Ceiling(MathF.Max(p.Z0, p.Z1)) + pad;
+            for (var z = z0; z <= z1; z++)
+                for (var x = x0; x <= x1; x++)
+                {
+                    var t = Math.Clamp(((x - p.X0) * dx + (z - p.Z0) * dz) / (len * len), 0f, 1f);
+                    var dist = Hypot(x - p.X0 - dx * t, z - p.Z0 - dz * t);
+                    if (dist > width) continue;
+                    var along = p.Arc0 + len * t;
+                    if (near.TryGetValue((x, z), out var had) && (along - had.Along > again || dist >= had.Dist - 1e-3f)) continue;
+                    near[(x, z)] = (along, dist);
+                }
+        }
+        return near.ToDictionary(n => n.Key, n => n.Value.Along);
     }
 
     /// <summary>
@@ -605,12 +747,22 @@ internal static class RoadGeometry
     private sealed class RoadLine(PlannedChain road)
     {
         public readonly PlannedChain Road = road;
-        public readonly List<(float X0, float Z0, float X1, float Z1, float Arc0, float Arc1)> Pieces = [];
+        public List<(float X0, float Z0, float X1, float Z1, float Arc0, float Arc1)> Pieces = [];
         public readonly List<float> PointArcs = [0f];
         public readonly List<(float Arc, float Y)> Heights = [];
         public readonly List<(float From, float To, float Y)> Meets = []; // where other roads set the height of a raised one
         public float ExtendStart, ExtendEnd;
         public float Length => PointArcs[^1];
+
+        /// <summary>Takes away what lies further along: the part of a built road that isn't there yet.</summary>
+        public void CutAt(float arc)
+        {
+            Pieces.RemoveAll(p => p.Arc0 >= arc);
+            if (Pieces.Count == 0 || Pieces[^1].Arc1 <= arc) return;
+            var last = Pieces[^1];
+            var t = (arc - last.Arc0) / (last.Arc1 - last.Arc0);
+            Pieces[^1] = last with { X1 = last.X0 + (last.X1 - last.X0) * t, Z1 = last.Z0 + (last.Z1 - last.Z0) * t, Arc1 = arc };
+        }
 
         public (int X, int Z) CellAt(float arc)
         {
@@ -681,7 +833,11 @@ internal static class RoadGeometry
             for (var j = 0; j < i; j++)
                 if (lines[j] is { } earlier) MeetRoad(line, earlier, false, sampleSurfaceCellY);
             for (var j = 0; meet is not null && j < meet.Count; j++)
-                if (LineOf(meet[j], sampleSurfaceCellY) is { } there) MeetRoad(line, there, true, sampleSurfaceCellY);
+                if (LineOf(meet[j], sampleSurfaceCellY) is { } there)
+                {
+                    if (meet[j].Reach > 0) there.CutAt(meet[j].Reach);
+                    MeetRoad(line, there, true, sampleSurfaceCellY);
+                }
             if (planned[i].HeightCells != 0) Raise(planned, lines, i, sampleSurfaceCellY);
         }
         return lines;
@@ -872,25 +1028,9 @@ internal static class RoadGeometry
         var pts = road.Chain.Points;
         if (pts.Count < 2 || road.Profile.Boxes.Count == 0 || !IsPlainRoad(road.Profile)) return null;
         var line = new RoadLine(road);
-        var arc = 0f;
+        line.Pieces = PiecesOf(road.Chain, line.PointArcs);
         for (var i = 0; i < pts.Count; i++)
-        {
-            if (sampleSurfaceCellY(pts[i].CellX, pts[i].CellZ) is { } y) line.Heights.Add((arc, y));
-            if (i == pts.Count - 1) break;
-            var control = road.Chain.ControlAt(i);
-            var steps = control is { } c0 ? CurveSubdivisions(pts[i], c0, pts[i + 1]) : 1;
-            float px = pts[i].CellX, pz = pts[i].CellZ;
-            for (var s = 1; s <= steps; s++)
-            {
-                var (nx, nz) = control is { } c ? EvalQuad(pts[i], c, pts[i + 1], s / (float)steps) : (pts[i + 1].CellX, pts[i + 1].CellZ);
-                var len = Hypot(nx - px, nz - pz);
-                if (len > 1e-3f) line.Pieces.Add((px, pz, nx, nz, arc, arc + len));
-                arc += len;
-                px = nx;
-                pz = nz;
-            }
-            line.PointArcs.Add(arc);
-        }
+            if (sampleSurfaceCellY(pts[i].CellX, pts[i].CellZ) is { } y) line.Heights.Add((line.PointArcs[i], y));
         return line;
     }
 

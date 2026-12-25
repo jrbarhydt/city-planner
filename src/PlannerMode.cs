@@ -476,6 +476,7 @@ internal sealed partial class PlannerMode(
         if (!sameBase)
         {
             // The plan of the other base stays with the server.
+            _planToTake = null;
             _clearPlanOnNextFrame = true;
             ResetViewToMap(decoded);
         }
@@ -516,6 +517,7 @@ internal sealed partial class PlannerMode(
         FollowRenames(config.Value, items);
         UseNewStyleNames(config.Value, items);
         _networkItems = items;
+        _builtItemsChanged = true;
     }
 
     public void OnKeptPlan(KeptPlanResult plan) => _keptPlan = plan;
@@ -554,7 +556,11 @@ internal sealed partial class PlannerMode(
 
         if (result.Ok)
         {
-            if (_buildsPlan) _clearPlanOnNextFrame = true;
+            if (_buildsPlan)
+            {
+                _clearPlanOnNextFrame = true;
+                if (result.Rest is { } rest) _planToTake = new PlanToTake(rest, KeepOthers: false);
+            }
             RequestFreshMap();
         }
     }
@@ -571,7 +577,10 @@ internal sealed partial class PlannerMode(
             Hud.Toast(result.Message, result.Ok ? ToastKind.Success : ToastKind.Warning);
 
         if (result.Ok)
+        {
+            if (result.Plan is { } before) _planToTake = new PlanToTake(before, KeepOthers: true);
             RequestFreshMap();
+        }
     }
 
     /// <summary>Something for the server couldn't be sent, so there is no answer to wait for.</summary>
@@ -610,6 +619,7 @@ internal sealed partial class PlannerMode(
             _map = null;
             _basePixels = null;
             _keptPlan = null;
+            _planToTake = null;
             _shopping = null;
             _shopDone = false;
             _clearPlanOnNextFrame = true;
@@ -796,15 +806,6 @@ internal sealed partial class PlannerMode(
         _ => RoadProfile.FromConfig(s),
     };
 
-    private bool HasAnyReplacement()
-    {
-        foreach (var pc in _chains)
-            if (pc.ReplacingEntryId != 0) return true;
-        foreach (var pp in _plots)
-            if (pp.ReplacingEntryId != 0) return true;
-        return false;
-    }
-
     private bool IsEntryBeingEdited(long entryId)
     {
         if (entryId == 0) return false;
@@ -912,7 +913,7 @@ internal sealed partial class PlannerMode(
         {
             DiscardUntouchedLoadedEdit();
             idx = item is PlannedPlot plot ? _plots.IndexOf(plot) : _chains.IndexOf((PlannedChain)item);
-            OnPlanEdited(immediatePreview: true);
+            OnPlanEdited(immediatePreview: true, onlyLooked: true);
         }
         SelectPlanItem(kind, idx);
         _tool = ToolOf(item);
@@ -945,6 +946,7 @@ internal sealed partial class PlannerMode(
         {
             var clone = pc.Clone();
             clone.ReplacingEntryId = built.EntryId;
+            clone.Reach = PlannedChain.Whole;
             _chains.Add(clone);
             _tool = ToolOf(clone.Profile);
             SelectPlanItem(SelectedPlanKind.Chain, _chains.Count - 1);
@@ -954,7 +956,7 @@ internal sealed partial class PlannerMode(
             return;
         }
         _loadedUntouchedEntryId = built.EntryId;
-        OnPlanEdited(immediatePreview: true);
+        OnPlanEdited(immediatePreview: true, onlyLooked: true);
     }
 
     private void RemoveSelectedBuiltItemFromWorld()
@@ -981,6 +983,7 @@ internal sealed partial class PlannerMode(
         if (_loadedUntouchedEntryId == entryId) _loadedUntouchedEntryId = 0;
         CancelNodeDrag();
         ClearPlanSelection();
+        DropFinished();
         OnPlanEdited(immediatePreview: false);
 
         var seq = StartWork(plan: false);
@@ -1010,6 +1013,7 @@ internal sealed partial class PlannerMode(
             _activeChain = null;
             _pendingBend = null;
             ClearPlanSelection();
+            DropFinished();
             OnPlanEdited(immediatePreview: true);
             return;
         }
@@ -1024,6 +1028,7 @@ internal sealed partial class PlannerMode(
             }
             _chains.RemoveAt(_selPlanIdx);
             ClearPlanSelection();
+            DropFinished();
             OnPlanEdited(immediatePreview: true);
         }
         else if (_selPlanKind == SelectedPlanKind.Plot && _selPlanIdx >= 0 && _selPlanIdx < _plots.Count)
@@ -1032,6 +1037,7 @@ internal sealed partial class PlannerMode(
                 _loadedUntouchedEntryId = 0;
             _plots.RemoveAt(_selPlanIdx);
             ClearPlanSelection();
+            DropFinished();
             OnPlanEdited(immediatePreview: true);
         }
     }
@@ -1065,11 +1071,11 @@ internal sealed partial class PlannerMode(
 
     private bool CanBuildNow()
     {
-        if (_building || !HasAnyActivePlan() || IsOnlyUntouchedBuiltEdit()) return false;
+        if (_building || !HasAnyActivePlan() || (IsOnlyUntouchedBuiltEdit() && !_chains.Any(IsPartBuilt))) return false;
         if (_preview is not { Ok: true } p) return false;
         if (p.CellsToPlace == 0 && p.CellsToCarve == 0 && p.WaterCellsToFill == 0) return false;
         if (p.Creative || _state?.Creative == true) return true;
-        return p.AllAffordable;
+        return p.AllAffordable || p.Stage is not null;
     }
 
     private bool WillCraftOnBuild()
@@ -1083,6 +1089,8 @@ internal sealed partial class PlannerMode(
     {
         if (!CanBuildNow()) return;
         var s = config.Value;
+        // The rest of a built one that was clicked is worth building, also if nothing was changed.
+        if (_loadedUntouchedEntryId != 0 && _chains.Any(c => IsOnlyUntouched(c) && IsPartBuilt(c))) _loadedUntouchedEntryId = 0;
         EndEditing(s);
 
         var chainCopy = new List<PlannedChain>(_chains.Count);
@@ -1101,10 +1109,10 @@ internal sealed partial class PlannerMode(
         var hasBridges = chainCopy.Any(c => c.Profile.IsBridge);
         var hasPlots = plotCopy.Count > 0;
         var kinds = (hasRoads ? 1 : 0) + (hasCanals ? 1 : 0) + (hasBridges ? 1 : 0) + (hasPlots ? 1 : 0);
-        var verb = HasAnyReplacement() ? "Rebuilding" : "Building";
+        var verb = _chains.Any(IsChange) || _plots.Any(IsChange) ? "Rebuilding" : "Building";
         SetFeedback(kinds > 1 ? $"{verb} city plan..." : hasBridges ? $"{verb} bridge..." : hasCanals ? $"{verb} canal..." : hasPlots ? $"{verb} plot..." : $"{verb} road...", isError: false);
 
-        var req = new BlueprintBuildRequest(seq, s.GiveBackToChests, chainCopy, plotCopy);
+        var req = new BlueprintBuildRequest(seq, s.GiveBackToChests, chainCopy, plotCopy, Part: StageNow() is not null);
         Client.Post(() => requestBuild(req));
     }
 
@@ -1323,7 +1331,10 @@ internal sealed partial class PlannerMode(
     }
 
     /// <summary>Whether the plan has something to take back. If not, Ctrl+Z undoes the last build.</summary>
-    private bool HasPlanToUndo() => CanUndoClear || (TotalWaypointCount() > 0 && !IsOnlyUntouchedBuiltEdit());
+    private bool HasPlanToUndo() => CanUndoClear || (TotalWaypointCount() > 0 && !IsOnlyUntouchedBuiltEdit() && !UndoesPart);
+
+    /// <summary>The plan is what is left after a part was built, so that part is what there is to take back.</summary>
+    private bool UndoesPart => _asLeft && _undoCount > 0;
 
     private void UndoLastPoint()
     {
@@ -1362,46 +1373,40 @@ internal sealed partial class PlannerMode(
         }
 
         if (IsEditing) EndEditing(config.Value);
-        if (_tool == PlannerTool.Plots && _plots.Count > 0)
+        if ((_tool == PlannerTool.Plots && TakeLastPlot()) || TakeLastPoint() || TakeLastPlot() || _chains.Count + _plots.Count > 0)
         {
-            _plots.RemoveAt(_plots.Count - 1);
-            if (_selPlanKind == SelectedPlanKind.Plot && _selPlanIdx >= _plots.Count)
-                ClearPlanSelection();
+            ClearPlanSelection();
+            DropFinished();
             OnPlanEdited(immediatePreview: true);
-            return;
         }
 
-        while (_chains.Count > 0)
+        // What is finished is only in the plan for the others, and goes with the last of them.
+        bool TakeLastPlot()
         {
-            var last = _chains[^1].Chain;
-            // A built one that is being changed goes back to how it is built.
-            if (_chains[^1].ReplacingEntryId != 0)
-            {
-                _chains.RemoveAt(_chains.Count - 1);
-                OnPlanEdited(immediatePreview: true);
-                return;
-            }
-            if (last.Points.Count > 0)
-            {
-                last.Points.RemoveAt(last.Points.Count - 1);
-                if (last.Controls.Count > 0)
-                    last.Controls.RemoveAt(last.Controls.Count - 1);
-                if (last.Points.Count < 2)
-                    _chains.RemoveAt(_chains.Count - 1);
-                if (_selPlanKind == SelectedPlanKind.Chain && _selPlanIdx >= _chains.Count)
-                    ClearPlanSelection();
-                OnPlanEdited(immediatePreview: true);
-                return;
-            }
-            _chains.RemoveAt(_chains.Count - 1);
+            var i = _plots.FindLastIndex(p => BuiltPart(p) == 0);
+            if (i >= 0) _plots.RemoveAt(i);
+            return i >= 0;
         }
 
-        if (_plots.Count > 0)
+        bool TakeLastPoint()
         {
-            _plots.RemoveAt(_plots.Count - 1);
-            if (_selPlanKind == SelectedPlanKind.Plot && _selPlanIdx >= _plots.Count)
-                ClearPlanSelection();
-            OnPlanEdited(immediatePreview: true);
+            while (_chains.FindLastIndex(c => BuiltPart(c) == 0 || IsPartBuilt(c)) is >= 0 and var i)
+            {
+                var last = _chains[i].Chain;
+                var hadPoints = last.Points.Count > 0;
+                // A built one that is being changed goes back to how it is built.
+                var isBuilt = _chains[i].ReplacingEntryId != 0;
+                if (hadPoints && !isBuilt)
+                {
+                    last.Points.RemoveAt(last.Points.Count - 1);
+                    if (last.Controls.Count > 0)
+                        last.Controls.RemoveAt(last.Controls.Count - 1);
+                }
+                if (isBuilt || last.Points.Count < 2)
+                    _chains.RemoveAt(i);
+                if (isBuilt || hadPoints) return true;
+            }
+            return false;
         }
     }
 
@@ -1459,6 +1464,8 @@ internal sealed partial class PlannerMode(
 
     private void RebuildCombinedFootprint(DecodedMap map)
     {
+        _builtItemsChanged = false;
+        CompareWithBuilt();
         var surface = SurfaceWithoutEdited(map);
         _plotFootprint = _plots.Count > 0 ? PlotGeometry.RasterizeMulti(_plots, surface) : default;
         Func<RoadPoint, bool>? isOpenCanalEnd = null;
@@ -1501,15 +1508,22 @@ internal sealed partial class PlannerMode(
 
         var built = BuiltColumns(map);
         var merged = new Dictionary<(int X, int Z), RoadCell>(totalCols);
+        // What is built already isn't shown as planned.
         if (_plotFootprint.Columns is not null)
         {
+            var there = _plots.Select(BuiltColumnsOf).ToArray();
             foreach (var (key, pcol) in _plotFootprint.Columns)
-                merged[key] = new RoadCell(pcol.SurfaceY, pcol.SignedEdgeDistCells, pcol.Zone, false, OnBuilt: built.Contains(key));
+                if (there[pcol.PlotIndex]?.Invoke(key) != true)
+                    merged[key] = new RoadCell(pcol.SurfaceY, pcol.SignedEdgeDistCells, pcol.Zone, false, OnBuilt: built.Contains(key));
         }
         if (_footprint.Columns is not null)
         {
+            var there = _chains.Select(BuiltColumnsOf).ToArray();
             foreach (var (key, mcol) in _footprint.Columns)
-                merged[key] = mcol.Primary with { OnBuilt = built.Contains(key) };
+            {
+                if (there[mcol.Primary.ChainIndex]?.Invoke(key) == true) merged.Remove(key);
+                else merged[key] = mcol.Primary with { OnBuilt = built.Contains(key) };
+            }
         }
         _combinedOverlay = merged;
     }
@@ -1553,8 +1567,10 @@ internal sealed partial class PlannerMode(
         return _builtColumns;
     }
 
-    private void OnPlanEdited(bool immediatePreview, bool recompositePng = true)
+    /// <param name="onlyLooked">A built item was clicked or let go, and nothing changed.</param>
+    private void OnPlanEdited(bool immediatePreview, bool recompositePng = true, bool onlyLooked = false)
     {
+        if (!onlyLooked) _asLeft = false;
         if (_map is { } map)
         {
             RebuildCombinedFootprint(map);
@@ -1617,7 +1633,14 @@ internal sealed partial class PlannerMode(
             _serverHasPlan = false;
             ClearRoadPlanInternal(rerender: false, allTools: true);
         }
+        TakePlan();
         TakeKeptPlan();
+        if (_builtItemsChanged)
+        {
+            _builtItemsChanged = false;
+            if (_map is { } map && (_chains.Any(c => c.ReplacingEntryId != 0) || _plots.Any(p => p.ReplacingEntryId != 0)))
+                RecomputeFootprintAndComposite(map, logTiming: false);
+        }
 
         if (_previewDueMs != 0 && Environment.TickCount64 >= _previewDueMs) SendPreview();
     }

@@ -54,7 +54,7 @@ public sealed class CityPlannerMod : Mod
         }
 
         // Register in the same order on both sides; raise the version whenever a message changes.
-        _channel = Network.Channel(ChannelName, "22", maxMessageBytes: 512 * 1024)
+        _channel = Network.Channel(ChannelName, "23", maxMessageBytes: 512 * 1024)
             .Register<PlannerState>((m, _) => _mode?.OnState(m), NetDirection.ToClient)
             .Register<MaterialList>((m, _) => _mode?.OnMaterials(m), NetDirection.ToClient)
             .Register<LearnedMaterials>((m, _) => _mode?.OnLearnedMaterials(m), NetDirection.ToClient)
@@ -249,11 +249,13 @@ public sealed class CityPlannerMod : Mod
             SendLearnedIfChanged(player);
 
             var snapshot = await _scanner!.ScanAsync(player, request.Seq);
-            if (snapshot.Ok && _plans!.For(player, request.Seq) is { } plan)
-                _channel!.SendTo(playerId, plan);
-            _channel!.SendTo(playerId, snapshot);
             if (snapshot.Ok)
+            {
+                // The plan is drawn without what is built of it, so that comes first.
                 SendBuiltItems(player);
+                if (_plans!.For(player, request.Seq) is { } plan) _channel!.SendTo(playerId, plan);
+            }
+            _channel!.SendTo(playerId, snapshot);
         }
         catch (Exception e)
         {
@@ -324,10 +326,16 @@ public sealed class CityPlannerMod : Mod
                 return;
             }
             var result = await _planner!.BuildBlueprintAsync(player, request);
-            if (result.Ok) _plans!.Built(player);
-            _channel!.SendTo(playerId, result);
             if (result.Ok)
+            {
+                // The player may have closed the planner, and then doesn't ask what the rest takes.
+                var rest = result.Rest is { } left ? new BlueprintPreviewRequest(request.Seq, [.. left.Chains.Select(c => c.Clone())], [.. left.Plots.Select(p => p.Clone())]) : null;
+                var needs = rest is null ? [] : await NeedsOf(player, rest);
+                _plans!.Built(player);
+                if (rest is not null) _plans.Keep(player, rest, needs, _plans.BuiltCount(playerId));
                 SendBuiltItems(player);
+            }
+            _channel!.SendTo(playerId, result);
         }
         catch (Exception e)
         {
@@ -337,6 +345,19 @@ public sealed class CityPlannerMod : Mod
         finally
         {
             _acting.Remove(playerId);
+        }
+    }
+
+    private async Task<List<(uint Item, int Count)>> NeedsOf(Player player, BlueprintPreviewRequest plan)
+    {
+        try
+        {
+            return (await _planner!.PreviewBlueprintAsync(player, plan)).Needs;
+        }
+        catch (Exception e)
+        {
+            Log.Warn($"player {player.Entity.Value}: what the rest of the plan takes couldn't be worked out: {e}");
+            return [];
         }
     }
 
@@ -385,9 +406,9 @@ public sealed class CityPlannerMod : Mod
                 return;
             }
             var result = await _planner!.UndoAsync(player, request);
-            _channel!.SendTo(playerId, result);
             if (result.Ok)
                 SendBuiltItems(player);
+            _channel!.SendTo(playerId, result);
         }
         catch (Exception e)
         {
