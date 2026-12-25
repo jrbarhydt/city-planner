@@ -32,7 +32,7 @@ An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what t
 - A saved style keeps the variants of the style it was made from, without the one that was changed.
 - Other names for saved styles and variants (the pencil in their lists), also for what is built with them already, and favorite variants.
 - Height for roads, canals and bridges in the main menu, as plots have it, with ramps at the ends of a road.
-- Shopping list: in Survival, what the plan still needs, how many are there and what the missing blocks are crafted from, while the Planner Hammer is in hand or always when it's pinned in the settings. Plans that aren't built yet are kept with the world, one for each base.
+- Shopping list: in Survival, what the plan still needs, how many are there and what the missing blocks are crafted from, while the Planner Hammer is in hand or always when it's pinned, under the plan's materials or in the settings. Plans that aren't built yet are kept with the world, one for each base.
 - Live 3D bird's-eye view (`Kiln.Camera`) with planning, Info Views and the snap grid drawn over the real base.
 
 ## Open Ideas

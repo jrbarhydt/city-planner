@@ -1127,6 +1127,9 @@ internal sealed partial class PlannerMode
         var lastH = LastBuildHeight();
 
         var mats = preview.Materials;
+        // What is missing and can't be crafted either is what the shopping list has.
+        var collect = !free && mats.Any(m => !m.Enough && !m.CanCraftMissing);
+        var pinH = collect ? GameLook.RowHeight + 6 : 0;
         var y = 297f;
         if (mats.Count > 0)
         {
@@ -1152,7 +1155,7 @@ internal sealed partial class PlannerMode
             const float rowH = 32, noteH = 27;
             var need = 0f;
             foreach (var m in mats) need += rowH + (!free && !m.Enough ? noteH : 0);
-            var room = Math.Max(rowH * 2, end - y - warnH - lastH - 8);
+            var room = Math.Max(rowH * 2, end - y - warnH - lastH - pinH - 8);
             var listH = Math.Min(need, room);
             var top = g.BeginScroll("R.materials", x, y, RightW, listH);
             var scrolls = need > room;
@@ -1168,7 +1171,19 @@ internal sealed partial class PlannerMode
                 ry += h;
             }
             g.EndScroll(ry);
-            y += listH + 30;
+            y += listH;
+            if (collect)
+            {
+                y += 6;
+                var pinned = s is { ShowShoppingList: true, PinShoppingList: true };
+                if (SwitchedRow("R.pin", x, ref y, RightW, Icon.Pin, "Pin Shopping List", pinned, "Keeps the list on your screen without the hammer in your hand"))
+                    Flip(pinned, v =>
+                    {
+                        s.PinShoppingList = v;
+                        if (v) s.ShowShoppingList = true;
+                    });
+            }
+            y += 30;
         }
 
         if (warnings.Count > 0)
