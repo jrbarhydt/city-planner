@@ -11,13 +11,32 @@ internal sealed partial class PlannerMode
     private const float ShopWidth = 350, ShopHeight = 590;
     private const float ShopPad = 16, ShopRow = 33, ShopNote = 20, ShopHead = 68;
     private const int ShopRows = 13;
+    private const long ShopDoneMs = 10_000;
 
     private volatile ShoppingList? _shopping;
     private HudPanel? _shopPanel;
     private bool _shopShown;
     private long _pinToldAt;
+    private volatile bool _shopDone; // the last thing was collected: the list says so for a moment, then it goes
+    private long _shopDoneUntil;     // 0 until that was on the screen
+    private long _menuClosedAt = long.MinValue / 2;
 
-    public void OnShoppingList(ShoppingList list) => _shopping = list;
+    public void OnShoppingList(ShoppingList list)
+    {
+        var missed = _shopping is { HasPlan: true, Blocks.Count: > 0 };
+        if (list is not { HasPlan: true, Blocks.Count: 0 })
+        {
+            _shopDone = false;
+        }
+        // When it's the plan that was changed, the planner already showed that nothing is missing.
+        else if (missed && _menu is not { IsOpen: true } && Environment.TickCount64 - Interlocked.Read(ref _menuClosedAt) > 2_000)
+        {
+            Interlocked.Exchange(ref _shopDoneUntil, 0);
+            _shopDone = true;
+            log.Info("shopping list: everything for the plan is there");
+        }
+        _shopping = list;
+    }
 
     /// <summary>The server only counts without the hammer in hand when it knows that the list is pinned.</summary>
     private void TellPinned()
@@ -41,7 +60,7 @@ internal sealed partial class PlannerMode
     }
 
     private bool WantsShoppingList(ShoppingList? list) =>
-        list is { HasPlan: true } && _state is { Creative: false } &&
+        list is { HasPlan: true } && (list.Blocks.Count > 0 || _shopDone) && _state is { Creative: false } &&
         config.Value.ShowShoppingList && (config.Value.PinShoppingList || HoldingHammer);
 
     /// <summary>What lies under the text: only here can the game's pictures of items be drawn outside a menu.</summary>
@@ -55,6 +74,7 @@ internal sealed partial class PlannerMode
             _shopShown = show;
             if (show) log.Info($"shopping list shown: {list!.Blocks.Count} blocks and {list.ToCraft.Count} things to craft them from are missing");
         }
+        if (show && _shopDone) EndDone();
         panel.Visible = show;
         if (panel.IsArranging) list = SampleList();
         else if (!show || !panel.IsVisible) return;
@@ -70,6 +90,15 @@ internal sealed partial class PlannerMode
             float left = x + ShopPad * k, top = y + (cy - 14) * k;
             e.Draw.ImageTrimmed(icon, left, top, left + 28 * k, top + 28 * k);
         }
+    }
+
+    /// <summary>Counts from when it was first seen: the last thing may have been taken out of a chest, with the list hidden.</summary>
+    private void EndDone()
+    {
+        var now = Environment.TickCount64;
+        var until = Interlocked.Read(ref _shopDoneUntil);
+        if (until == 0) Interlocked.Exchange(ref _shopDoneUntil, now + ShopDoneMs);
+        else if (now > until) _shopDone = false;
     }
 
     public void DrawShoppingPanel(UiDraw ui)
@@ -146,6 +175,7 @@ internal sealed partial class PlannerMode
     {
         var g = _g;
         g.BeginHud(ui, k, log);
+        using var font = ui.Font(UiFont.Game); // outside a menu it would be Kiln's own
         float x = px / k + ShopPad, y = py / k, w = ShopWidth - 2 * ShopPad;
         var rows = LayOut(list);
         g.Text("City Planner", x, y + 24, 20, GameLook.Ink, bold: true, maxW: w);

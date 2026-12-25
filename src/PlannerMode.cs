@@ -611,6 +611,7 @@ internal sealed partial class PlannerMode(
             _basePixels = null;
             _keptPlan = null;
             _shopping = null;
+            _shopDone = false;
             _clearPlanOnNextFrame = true;
         }
         _worldSession = session;

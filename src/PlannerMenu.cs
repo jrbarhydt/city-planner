@@ -149,6 +149,7 @@ internal sealed partial class PlannerMode
                 _configDirty = false;
                 onTick(config.Save);
             }
+            Interlocked.Exchange(ref _menuClosedAt, Environment.TickCount64);
             log.Info("planner menu closed");
         };
     }
