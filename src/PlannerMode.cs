@@ -19,6 +19,7 @@ internal sealed partial class PlannerMode(
     Action<NetworkRemoveRequest> requestNetworkRemove,
     Action<RoadUndoRequest> requestUndo,
     Action<ShoppingPin> requestPin,
+    Action<NetworkLockRequest> requestLock,
     Action<Action> onTick) : IDisposable
 {
     private const int PanBitW = 1 << 0;
@@ -888,6 +889,8 @@ internal sealed partial class PlannerMode(
     {
         // Choosing a tool, also the one in hand, means drawing something new.
         if (IsEditing) EndEditing(config.Value);
+        _selectMode = false;
+        _drawTool = null;
         if (_tool == next) return;
         // Finish any open chain or polygon smoothly when switching tools so mixed blueprints flow effortlessly.
         FinishActiveChain();
@@ -916,7 +919,7 @@ internal sealed partial class PlannerMode(
             OnPlanEdited(immediatePreview: true, onlyLooked: true);
         }
         SelectPlanItem(kind, idx);
-        _tool = ToolOf(item);
+        HoldTool(ToolOf(item));
     }
 
     private void ClearPlanSelection()
@@ -928,7 +931,7 @@ internal sealed partial class PlannerMode(
 
     private void LoadBuiltNetworkItemForEdit(BuiltNetworkItem built)
     {
-        if (_building) return;
+        if (_building || built.Locked) return;
         // If the player clicked a previous built edge just to inspect without modifying it, put it back cleanly.
         DiscardUntouchedLoadedEdit();
         FinishActiveChain();
@@ -939,7 +942,7 @@ internal sealed partial class PlannerMode(
             var clone = pp.Clone();
             clone.ReplacingEntryId = built.EntryId;
             _plots.Add(clone);
-            _tool = PlannerTool.Plots;
+            HoldTool(PlannerTool.Plots);
             SelectPlanItem(SelectedPlanKind.Plot, _plots.Count - 1);
         }
         else if (built.Chain is { } pc)
@@ -948,7 +951,7 @@ internal sealed partial class PlannerMode(
             clone.ReplacingEntryId = built.EntryId;
             clone.Reach = PlannedChain.Whole;
             _chains.Add(clone);
-            _tool = ToolOf(clone.Profile);
+            HoldTool(ToolOf(clone.Profile));
             SelectPlanItem(SelectedPlanKind.Chain, _chains.Count - 1);
         }
         else

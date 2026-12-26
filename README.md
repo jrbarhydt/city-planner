@@ -9,6 +9,7 @@ Plan and build roads across your Enshrouded bases from a top-down topographic ma
 - **3D view:** Switch the map to a live bird's-eye camera over your base (`M`, or `3D View` above the map). Plan, drag and build in it just like on the 2D map.
 - **Map navigation & grid:** Zoom (`100%` fit-to-base up to `1200%`), pan with `WASD` or right/middle-drag, and snap to `0.5 m`, `1 m`, `2 m`, `4 m`, or `8 m` grids (`0.5 m` = 1 voxel block).
 - **Interactive road planning:** Place connected road chains (and intersecting branches), click-and-hold any waypoint node to drag it live, adjust width (`1–14 m`), and choose **Graded Slope** (smooth ramps with embankments and 3 m headroom cuts) or **Hug Terrain**.
+- **Select and lock:** The drawing tools always draw, also inside a plot or on a road. The Select tool changes what is there: click anywhere on a road, canal, bridge or plot to select the one on top, and click again for the one below it. A right-click lists all that is there. The padlock on something built locks it: clicks go through it, and it can't be changed, deleted or undone until you unlock it.
 - **Styles and variants:** A style is the shape: 13 roads, 9 canals, 10 bridges, 15 plots and 3 ponds, from a garden path to a royal way, with hedges, flower beds, glowing curbs and walls of roof tiles. A variant is what it's made of: every style has a few of its own, like Cobble or Brick, and one for each of the eight biomes. Pick each from its own list, or go through them with the arrows. The built-in roads, canals and bridges go from narrow to wide, and the plots from low to high, with the ponds last. In Survival they use the blocks you have learned.
 - **Height:** Raise or lower a road, canal, bridge or plot in the main menu. Raised and sunken roads lead down or up to the ground at their ends by themselves, or stay level to go on from there, and roads that cross meet at the same height.
 - **Plots:** Level, raised or lowered building plots with walls, several gates, posts, a moat, and stairs or a ramp inside or outside.
@@ -29,8 +30,11 @@ Plan and build roads across your Enshrouded bases from a top-down topographic ma
   - `Esc`: close the menu (an open list closes first)
   - Left-click map: place waypoint
   - Left-click a waypoint while drawing a line: connect the line to it
-  - Left-click a planned or built road, canal, bridge or plot: edit it · `Del`: delete it
-  - Left-click & hold on a waypoint: drag node (with the Plots tool, hold inside a plot to move all of it)
+  - Left-click & hold on a waypoint: drag node (with the Plots tool, hold inside a planned plot to move all of it)
+  - `T`: Select, and back to the drawing tool
+  - Select: left-click a road, canal, bridge or plot: select it, click again: what is below it · Right-click: list all that is there, to select one or lock it · Hold inside the selected plot to move it
+  - `Alt` + Left-click: select while you draw
+  - `Del`: delete what is selected · Padlock next to it: lock it, or unlock it
   - On a plot's outline: click `+` to add a gate, drag a gate along the wall or to another side, right-click it to remove it
   - Right-click map: finish current road chain; what you drew stays selected, and another right-click lets go of it
   - `Space`: build the plan
@@ -55,9 +59,10 @@ Plan and build roads across your Enshrouded bases from a top-down topographic ma
 - **Controller:**
   - `LT` (while holding Planner Hammer): open the menu
   - `LB` / `RB`: previous / next panel, the buttons above the map included. The D-pad and left stick stay in the panel with the gold frame · `B`: back to the map, or close · `Menu`: build, or save the style on the Details page
-  - `View` (the small button left of the middle): switch between the map and Details · Hold it and point a stick: choose a tool, Details, 3D View, Big Map or the grid size, then let go
+  - `View` (the small button left of the middle): switch between the map and Details · Hold it and point a stick: choose a tool, Select, 3D View, Big Map or the grid size, then let go
   - Map: Left stick / D-pad: move the cursor · Right stick: pan, press it for the 3D view or the 2D map · `LT` / `RT`: zoom · `Y`: toggle grid
-  - Map: `A`: place a point, or edit what is under the cursor; hold it to move a point, a gate or a plot · `B`: finish road / stop editing · `X`: undo, or remove the gate under the cursor
+  - Map: `A`: place a point; hold it to move a point, a gate or a plot · `B`: finish road / stop editing · `X`: undo, or remove the gate under the cursor
+  - Map with Select: `A`: select what is on top, again: what is below it · `Y`: list all that is there, to select one or lock it
   - 3D view: Left stick / D-pad: pan · Right stick: turn and tilt · `A` works at the center of the view
   - Panels: D-pad or left stick: choose, left and right change a value · `A`: press · `Y`: make a style, variant or material a favorite, or open a part's menu · Right stick: scroll
   - Names and the search: `A` opens letters on the screen

@@ -770,16 +770,18 @@ public sealed record BlueprintBuildRequest(
 }
 
 /// <summary>One previously built City Planner item sent to the client for the editable Network map overlay.</summary>
+/// <param name="Locked">Clicks go through it, and it can't be changed, deleted or undone.</param>
 public sealed record BuiltNetworkItem(
     long EntryId,
     PlannedChain? Chain,
-    PlannedPlot? Plot)
+    PlannedPlot? Plot,
+    bool Locked = false)
 {
     public bool IsPlot => Plot is not null;
     public string StyleName => Plot?.StyleName ?? Chain?.StyleName ?? "Built";
 }
 
-/// <summary>Server to player: the items built in the base the player is in, some in each message.</summary>
+/// <summary>Server to player: the items built in the base the player is in, the lowest first, some in each message.</summary>
 /// <param name="First">Whether what came before is an older list.</param>
 /// <param name="Last">Whether the list is complete now.</param>
 public sealed record NetworkSnapshot(List<BuiltNetworkItem> Items, bool First = true, bool Last = true) : INetMessage<NetworkSnapshot>
@@ -806,7 +808,7 @@ public sealed record NetworkSnapshot(List<BuiltNetworkItem> Items, bool First = 
         for (var i = 0; i < count; i++)
         {
             var it = Items[i];
-            w.Int64(it.EntryId).Bool(it.IsPlot);
+            w.Int64(it.EntryId).Bool(it.IsPlot).Bool(it.Locked);
             if (it.Plot is { } pp)
                 BlueprintWire.WritePlannedPlots(w, [pp]);
             else if (it.Chain is { } pc)
@@ -822,16 +824,16 @@ public sealed record NetworkSnapshot(List<BuiltNetworkItem> Items, bool First = 
         for (var i = 0; i < count; i++)
         {
             var id = r.Int64();
-            var isPlot = r.Bool();
+            bool isPlot = r.Bool(), locked = r.Bool();
             if (isPlot)
             {
                 var plots = BlueprintWire.ReadPlannedPlots(ref r);
-                if (plots.Count > 0) items.Add(new BuiltNetworkItem(id, null, plots[0]));
+                if (plots.Count > 0) items.Add(new BuiltNetworkItem(id, null, plots[0], locked));
             }
             else
             {
                 var chains = BlueprintWire.ReadPlannedChains(ref r);
-                if (chains.Count > 0) items.Add(new BuiltNetworkItem(id, chains[0], null));
+                if (chains.Count > 0) items.Add(new BuiltNetworkItem(id, chains[0], null, locked));
             }
         }
         return new NetworkSnapshot(items, first, last);
@@ -846,6 +848,13 @@ public sealed record NetworkRemoveRequest(
 {
     public void Encode(NetWriter w) => w.UInt32(Seq).Int64(EntryId).Bool(GiveBackToChests);
     public static NetworkRemoveRequest Decode(ref NetReader r) => new(r.UInt32(), r.Int64(), r.Bool());
+}
+
+/// <summary>Player to server: lock a built item, or unlock it.</summary>
+public sealed record NetworkLockRequest(long EntryId, bool Locked) : INetMessage<NetworkLockRequest>
+{
+    public void Encode(NetWriter w) => w.Int64(EntryId).Bool(Locked);
+    public static NetworkLockRequest Decode(ref NetReader r) => new(r.Int64(), r.Bool());
 }
 
 /// <summary>Server to player: a short message for the menu or toast.</summary>

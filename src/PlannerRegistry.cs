@@ -100,6 +100,8 @@ internal sealed class PlannerRegistry(Logger log)
         public int DiffSizeY { get; set; }
         public int DiffSizeZ { get; set; }
         public float BuiltSurfaceY { get; set; }
+        /// <summary>It can't be changed, deleted or undone until a player unlocks it.</summary>
+        public bool Locked { get; set; }
 
         public NetworkRecord Copy() => (NetworkRecord)MemberwiseClone();
     }
@@ -217,6 +219,58 @@ internal sealed class PlannerRegistry(Logger log)
         }
         list.Sort((a, b) => a.EntryId.CompareTo(b.EntryId));
         return list;
+    }
+
+    /// <summary>The items from the lowest to the one on top: a later build paves over what was there, and in one build a road goes over
+    /// the plots.</summary>
+    public List<BuiltNetworkItem> InLayers(List<BuiltNetworkItem> items)
+    {
+        EnsureLoaded();
+        var layers = new List<(BuiltNetworkItem Item, int Build, int Kind)>(items.Count);
+        var build = 0;
+        long lastJournal = 0;
+        foreach (var item in items.OrderBy(i => i.EntryId))
+        {
+            var journal = _networkCache.TryGetValue(item.EntryId, out var rec) ? rec.JournalId : 0;
+            if (journal == 0 || journal != lastJournal) build++;
+            lastJournal = journal;
+            layers.Add((item, build, Layers.Rank(item.Chain, item.Plot)));
+        }
+        return [.. layers.OrderBy(l => l.Build).ThenBy(l => l.Kind).Select(l => l.Item)];
+    }
+
+    /// <summary>Locks an item or unlocks it. False if there is no such item.</summary>
+    public bool SetLocked(long entryId, bool locked)
+    {
+        EnsureLoaded();
+        if (!_networkCache.TryGetValue(entryId, out var rec)) return false;
+        if (rec.Locked == locked) return true;
+        rec.Locked = locked;
+        try
+        {
+            var book = WorldData.Get<NetworkBook>(NetworkKey);
+            if (book.Entries.Find(e => e.Id == entryId) is { } kept)
+            {
+                kept.Locked = locked;
+                WorldData.Set(NetworkKey, book);
+            }
+        }
+        catch (Exception e) when (e is KilnUnavailableException or InvalidOperationException or InvalidDataException)
+        {
+            log.Warn($"the lock can't be kept with this world: {e.Message}");
+        }
+        return true;
+    }
+
+    /// <summary>The name of a locked item among these, or null.</summary>
+    public string? LockedIn(IEnumerable<long> entryIds) =>
+        entryIds.Select(id => TryGetRecord(id, out var rec) && rec!.Locked ? rec.StyleName : null).FirstOrDefault(name => name is not null);
+
+    /// <summary>The name of a locked item that a build made, or null.</summary>
+    public string? LockedOf(long journalId)
+    {
+        EnsureLoaded();
+        return journalId == 0 ? null : _networkCache.Values.FirstOrDefault(r => r.JournalId == journalId && r.Locked)?.StyleName;
     }
 
     public bool TryGetRecord(long entryId, out NetworkRecord? record)
@@ -489,7 +543,10 @@ internal sealed class PlannerRegistry(Logger log)
 
         foreach (var (was, now) in changedEntries ?? [])
             if (_networkCache.TryGetValue(now.Id, out var current) && ReferenceEquals(current, now))
+            {
+                was.Locked = now.Locked;
                 Swap(now, was, netBook);
+            }
 
         var gone = _networkCache.Values.Where(r => r.JournalId == journalId).ToList();
         // Another player may have built on it in the meantime.
@@ -672,7 +729,7 @@ internal sealed class PlannerRegistry(Logger log)
             if (!PlotProfile.TryParseData(parts[3], fb, out var prof) || prof is null) return false;
             var pts = ParsePoints(parts[4]);
             if (pts.Count < 3) return false;
-            item = new BuiltNetworkItem(rec.Id, null, new PlannedPlot(prof, new PlotShape(isRect, pts, gates), rec.StyleName));
+            item = new BuiltNetworkItem(rec.Id, null, new PlannedPlot(prof, new PlotShape(isRect, pts, gates), rec.StyleName), rec.Locked);
             return true;
         }
         else
@@ -704,7 +761,7 @@ internal sealed class PlannerRegistry(Logger log)
             var height = parts.Length > 6 && int.TryParse(parts[6], CultureInfo.InvariantCulture, out var cells) ? cells : 0;
             var reach = parts.Length > 7 && int.TryParse(parts[7], CultureInfo.InvariantCulture, out var along) ? Math.Max(0, along) : PlannedChain.Whole;
             item = new BuiltNetworkItem(rec.Id, new PlannedChain(profile, (flags & 4) != 0, new RoadChain(pts, ctrls), rec.StyleName,
-                heightCells: height, levelEnds: (flags & 8) != 0) { Reach = reach }, null);
+                heightCells: height, levelEnds: (flags & 8) != 0) { Reach = reach }, null, rec.Locked);
             return true;
         }
     }

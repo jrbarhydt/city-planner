@@ -278,7 +278,17 @@ internal sealed partial class RoadPlanner(
             baseZone.Center.X + baseZone.Half.X - 0.01,
             baseZone.Center.Y + baseZone.Half.Y - 0.01,
             baseZone.Center.Z + baseZone.Half.Z - 0.01));
-        return registry.GetItemsInBounds(bMin.X, bMax.X, bMin.Z, bMax.Z);
+        return registry.InLayers(registry.GetItemsInBounds(bMin.X, bMax.X, bMin.Z, bMax.Z));
+    }
+
+    /// <summary>Locks a built item or unlocks it. Gives the reason when that can't be.</summary>
+    public string? LockNetworkItem(Player player, NetworkLockRequest req)
+    {
+        if (player.Position is not { } pos || FindBase(pos) is null) return "Stand inside a Flame Altar base to edit built items.";
+        if (Refusal(player.Entity, pos) is { } refusal) return refusal;
+        if (!registry.SetLocked(req.EntryId, req.Locked)) return "That built item is no longer in the registry.";
+        log.Info($"player {player.Entity.Value}: {(req.Locked ? "locked" : "unlocked")} network item #{req.EntryId}");
+        return null;
     }
 
     public async Task<RoadBuildResult> RemoveNetworkItemAsync(Player player, NetworkRemoveRequest req)
@@ -294,6 +304,8 @@ internal sealed partial class RoadPlanner(
             return new RoadBuildResult(req.Seq, false, refusal, 0, 0, 0, UndoCount(player.Entity));
         if (!registry.TryGetRecord(req.EntryId, out var rec) || rec is null)
             return new RoadBuildResult(req.Seq, false, "That built item is no longer in the registry.", 0, 0, 0, UndoCount(player.Entity));
+        if (rec.Locked)
+            return new RoadBuildResult(req.Seq, false, $"{rec.StyleName} is locked. Unlock it to delete it.", 0, 0, 0, UndoCount(player.Entity));
 
         if (!registry.KnowsCells(req.EntryId))
         {
@@ -758,6 +770,8 @@ internal sealed partial class RoadPlanner(
         plots = [.. plots, .. pondIn.Select(p => p.Pond)];
         replacedIds.UnionWith(pondIn.Select(p => p.Pond.ReplacingEntryId));
 
+        if (registry.LockedIn(replacedIds) is { } locked)
+            return Error($"{locked} is locked. Unlock it to change it.", creative);
         if (!replacedIds.All(registry.KnowsCells))
             return Error("This was too large for an earlier version to remember what was there before, so it can't be changed. Delete takes it off the map.", creative);
 
@@ -2065,6 +2079,8 @@ internal sealed partial class RoadPlanner(
             return new RoadUndoResult(req.Seq, false, "No builds to undo.", 0);
 
         var last = list[^1];
+        if (registry.LockedOf(last.JournalId) is { } locked)
+            return new RoadUndoResult(req.Seq, false, $"{locked} is locked. Unlock it to undo.", list.Count);
         var sw = Stopwatch.StartNew();
         // Only what the undo takes out of the world is given back: what was dug out since is in someone's bag already.
         var standing = new Dictionary<PaidCell, Voxel>();

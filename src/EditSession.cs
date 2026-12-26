@@ -122,6 +122,8 @@ internal sealed partial class PlannerMode
     private void SyncEditing(PlannerClientConfig s)
     {
         var item = SelectedItem();
+        if (item is null) TakeDrawToolBack();
+        else HoldTool(ToolOf(item));
         if (!ReferenceEquals(item, _edited))
         {
             if (_placing is { } own)
