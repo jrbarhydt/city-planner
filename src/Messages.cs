@@ -519,7 +519,8 @@ internal static class PlotWire
          .Int32(Math.Clamp(p.ElevationOffsetCells, PlotProfile.MinOffsetCells, PlotProfile.MaxOffsetCells))
          .Int32(Math.Clamp(p.GateWidthCells, 0, PlotProfile.MaxGateCells))
          .Byte((byte)p.Steps)
-         .Byte(p.StepMaterial);
+         .Byte(p.StepMaterial)
+         .Byte((byte)Math.Clamp(p.ShoreCells, 0, PlotProfile.MaxShoreCells));
 
         var count = Math.Min(p.PerimeterBoxes.Count, PlotProfile.MaxPerimeterBoxes);
         w.Byte((byte)count);
@@ -549,6 +550,7 @@ internal static class PlotWire
         var gateW = Math.Clamp(r.Int32(), 0, PlotProfile.MaxGateCells);
         var steps = (GateSteps)Math.Min(r.Byte(), (byte)GateSteps.Ramp);
         var stepMat = r.Byte();
+        var shore = (int)r.Byte();
         var count = Math.Min((int)r.Byte(), PlotProfile.MaxPerimeterBoxes);
         var boxes = new List<CrossSectionBox>(count);
         for (var i = 0; i < count; i++)
@@ -567,7 +569,7 @@ internal static class PlotWire
                 FillToGround: (bf & 2) != 0,
                 CarveAbove: (bf & 4) != 0).Clamped());
         }
-        return new PlotProfile(fallback, padMat, foundMat, padThick, (flags & 1) != 0, (flags & 2) != 0, elevOff, gateW, boxes, steps, stepMat, (flags & 4) != 0, (flags & 8) != 0);
+        return new PlotProfile(fallback, padMat, foundMat, padThick, (flags & 1) != 0, (flags & 2) != 0, elevOff, gateW, boxes, steps, stepMat, (flags & 4) != 0, (flags & 8) != 0, shore);
     }
 }
 

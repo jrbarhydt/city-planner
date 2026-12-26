@@ -83,6 +83,9 @@ public sealed class PlotProfile
     public const int MinOffsetCells = -12;
     public const int MaxOffsetCells = 16;
     public const int MaxGateCells = 12;
+    public const int MinShoreCells = 2;
+    public const int MaxShoreCells = 16;
+    public const int MinPondCells = 2; // how deep its water is
 
     public byte FallbackMaterial { get; }
     public byte PadMaterial { get; set; }
@@ -100,6 +103,9 @@ public sealed class PlotProfile
     public bool Posts { get; set; }
     /// <summary>The stairs or ramp take room inside the plot instead of outside it, and the gate is level with the ground.</summary>
     public bool StepsInside { get; set; }
+    /// <summary>Above 0 it's a pond: how far its shore slopes from the edge to the bed. The pad is its bed, as deep under
+    /// the water as the plot is lowered, and the foundation its shore.</summary>
+    public int ShoreCells { get; set; }
     public List<CrossSectionBox> PerimeterBoxes { get; }
 
     public PlotProfile(
@@ -115,7 +121,8 @@ public sealed class PlotProfile
         GateSteps steps = GateSteps.Stairs,
         byte stepMaterial = 0,
         bool posts = false,
-        bool stepsInside = false)
+        bool stepsInside = false,
+        int shoreCells = 0)
     {
         FallbackMaterial = fallbackMaterial;
         PadMaterial = padMaterial;
@@ -130,7 +137,13 @@ public sealed class PlotProfile
         StepMaterial = stepMaterial;
         Posts = posts;
         StepsInside = stepsInside;
+        ShoreCells = shoreCells <= 0 ? 0 : Math.Clamp(shoreCells, MinShoreCells, MaxShoreCells);
     }
+
+    public bool IsPond => ShoreCells > 0;
+    public int PondDepthCells => Math.Clamp(-ElevationOffsetCells, MinPondCells, -MinOffsetCells);
+    /// <summary>How far down or up the pad can go.</summary>
+    public int ClampOffset(int cells) => Math.Clamp(cells, MinOffsetCells, IsPond ? -MinPondCells : MaxOffsetCells);
 
     public byte EffectivePadMaterial => PadMaterial != 0 ? PadMaterial : FallbackMaterial;
     public byte EffectiveFoundationMaterial => PadFoundationMaterial != 0 ? PadFoundationMaterial : EffectivePadMaterial;
@@ -153,7 +166,7 @@ public sealed class PlotProfile
     }
 
     /// <summary>Outside a lowered plot, stairs would have to come up through the moat.</summary>
-    public bool StepsGoInside => StepsInside || (HasWater && ElevationOffsetCells < 0);
+    public bool StepsGoInside => StepsInside || (HasWater && !IsPond && ElevationOffsetCells < 0);
 
     /// <summary>Cells from one step to the next.</summary>
     public int StepRun => Steps == GateSteps.Ramp ? 3 : 2;
@@ -184,6 +197,7 @@ public sealed class PlotProfile
     {
         get
         {
+            if (IsPond) return true;
             for (var i = 0; i < PerimeterBoxes.Count; i++)
                 if (PerimeterBoxes[i].Kind == RoadBoxKind.Water) return true;
             return false;
@@ -265,7 +279,7 @@ public sealed class PlotProfile
         ElevationOffsetCells,
         GateWidthCells,
         PerimeterBoxes.Select(b => b with { }).ToList(),
-        Steps, StepMaterial, Posts, StepsInside);
+        Steps, StepMaterial, Posts, StepsInside, ShoreCells);
 
     public string FormatData()
     {
@@ -280,7 +294,8 @@ public sealed class PlotProfile
             ((int)Steps).ToString(CultureInfo.InvariantCulture),
             StepMaterial.ToString(CultureInfo.InvariantCulture),
             Posts ? "1" : "0",
-            StepsInside ? "1" : "0");
+            StepsInside ? "1" : "0",
+            ShoreCells.ToString(CultureInfo.InvariantCulture));
         var boxes = string.Join(";", PerimeterBoxes.Take(MaxPerimeterBoxes).Select(b => b.Clamped().Format()));
         return $"{header}##{boxes}";
     }
@@ -321,7 +336,7 @@ public sealed class PlotProfile
         }
 
         profile = new PlotProfile(fallbackMaterial, padMat, foundMat, padThick, fillGround, carveAbove, elevOff, gateW, boxes, steps, stepMat, h.Length >= 10 && h[9] == "1",
-            h.Length >= 11 && h[10] == "1");
+            h.Length >= 11 && h[10] == "1", h.Length >= 12 && int.TryParse(h[11], CultureInfo.InvariantCulture, out var shore) ? shore : 0);
         return true;
     }
 

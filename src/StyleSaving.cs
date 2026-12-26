@@ -119,6 +119,8 @@ internal sealed partial class PlannerMode
         }
         if (d.Plot is { } now && was.Plot is { } before)
         {
+            if (now.IsPond && now.ElevationOffsetCells != before.ElevationOffsetCells) return $"{Size(now.PondDepthCells)} Deep";
+            if (now.ShoreCells != before.ShoreCells) return $"{Size(now.ShoreCells)} Shore";
             if (now.ElevationOffsetCells != before.ElevationOffsetCells)
                 return now.ElevationOffsetCells == 0 ? "Level" : now.ElevationOffsetCells > 0 ? $"Raised {Size(now.ElevationOffsetCells)}" : $"Lowered {Size(-now.ElevationOffsetCells)}";
             for (var i = 0; i < d.Parts.Count; i++)
@@ -167,8 +169,8 @@ internal sealed partial class PlannerMode
         var was = new Draft(d.Tool, from.Road, from.Plot);
         if (d.Plot is { } plot && was.Plot is { } old)
         {
-            if ((plot.PadMaterial | old.PadMaterial) != 0 && plot.EffectivePadMaterial != old.EffectivePadMaterial) return $"{ShortName(plot.EffectivePadMaterial)} Pad";
-            if ((plot.PadFoundationMaterial | old.PadFoundationMaterial) != 0 && plot.EffectiveFoundationMaterial != old.EffectiveFoundationMaterial) return $"{ShortName(plot.EffectiveFoundationMaterial)} Foundation";
+            if ((plot.PadMaterial | old.PadMaterial) != 0 && plot.EffectivePadMaterial != old.EffectivePadMaterial) return $"{ShortName(plot.EffectivePadMaterial)} {(plot.IsPond ? "Bed" : "Pad")}";
+            if ((plot.PadFoundationMaterial | old.PadFoundationMaterial) != 0 && plot.EffectiveFoundationMaterial != old.EffectiveFoundationMaterial) return $"{ShortName(plot.EffectiveFoundationMaterial)} {(plot.IsPond ? "Shore" : "Foundation")}";
         }
         for (var i = 0; i < d.Parts.Count; i++)
         {

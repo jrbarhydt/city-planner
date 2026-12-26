@@ -5,7 +5,7 @@ namespace CityPlanner;
 /// <summary>What a part of a style is for. A variant says which block each of these is made of.</summary>
 internal enum Use : byte
 {
-    Road, Deck, Trim, Walk, Wall, Base, Quay, Bank, Roof, Wood, Beam, Rail, Soil, Grass, Flowers, Field, Hedge, Strip, Metal,
+    Road, Deck, Trim, Walk, Wall, Base, Quay, Bank, Roof, Wood, Beam, Rail, Soil, Grass, Flowers, Field, Hedge, Strip, Metal, Bed,
 }
 
 /// <summary>A part of a style's shape, without a material.</summary>
@@ -65,7 +65,7 @@ internal sealed class StyleVariant(string name, string was = "")
             [Wall] = "Regular Stone Block", [Base] = "Rough Stone Block", [Quay] = "Regular Stone Block", [Roof] = "Stone Shingle Roof Block",
             [Wood] = "Refined Wood Block", [Beam] = "Rough Wood Block",
             [Soil] = "Springlands Dirt", [Grass] = "Fertile Springlands Dirt", [Flowers] = "Flower Soil", [Field] = "Farm Soil", [Hedge] = "Foliage",
-            [Strip] = "Fertile Springlands Dirt", [Metal] = "Copper Block",
+            [Strip] = "Fertile Springlands Dirt", [Metal] = "Copper Block", [Bed] = "Springlands Rubble|Rubble",
         },
         new("Revelwood")
         {
@@ -73,7 +73,7 @@ internal sealed class StyleVariant(string name, string was = "")
             [Wall] = "Fired Bricks Block", [Base] = "Citywall Block", [Roof] = "Roof Tiles Block",
             [Wood] = "Ornate Wood Block|Rough Wood Block", [Beam] = "Refined Wood Block",
             [Soil] = "Revelwood Dirt", [Grass] = "Fertile Revelwood Dirt", [Flowers] = "Flower Soil", [Field] = "Farm Soil", [Hedge] = "Foliage",
-            [Strip] = "Fired Bricks Block", [Metal] = "Copper Block",
+            [Strip] = "Fired Bricks Block", [Metal] = "Copper Block", [Bed] = "Revelwood Rubble|Rubble",
         },
         new("Nomad Highlands")
         {
@@ -82,7 +82,7 @@ internal sealed class StyleVariant(string name, string was = "")
             [Quay] = "Limestone Block", [Roof] = "Shell Limestone Shingles|Roof Tiles Block",
             [Wood] = "Plaited Block|Refined Wood Block", [Beam] = "Rough Wood Block",
             [Soil] = "Nomad Highlands Dirt", [Grass] = "Fertile Nomad Highlands Dirt", [Flowers] = "Flower Soil", [Field] = "Farm Soil", [Hedge] = "Foliage",
-            [Strip] = "Plaited Block", [Metal] = "Bronze Block",
+            [Strip] = "Plaited Block", [Metal] = "Bronze Block", [Bed] = "Nomad Highlands Rubble|Rubble",
         },
         new("Kindlewastes")
         {
@@ -90,7 +90,7 @@ internal sealed class StyleVariant(string name, string was = "")
             [Walk] = "Refined Sandstone Block", [Wall] = "Desert City Wall|Refined Sandstone Block", [Base] = "Rough Sandstone Block",
             [Roof] = "Desert Shingle Roof Block", [Wood] = "Palm Wood Block", [Beam] = "Rough Wood Block",
             [Soil] = "Sand", [Grass] = "Fertile Kindlewastes Sand", [Flowers] = "Flower Soil", [Field] = "Farm Soil", [Hedge] = "Foliage",
-            [Strip] = "Red Marble Block|Fired Bricks Block", [Metal] = "Bronze Block",
+            [Strip] = "Red Marble Block|Fired Bricks Block", [Metal] = "Bronze Block", [Bed] = "Kindlewastes Rubble|Rubble",
         },
         new("Blackmire")
         {
@@ -98,7 +98,7 @@ internal sealed class StyleVariant(string name, string was = "")
             [Walk] = "Weathered Stone Block", [Wall] = "Mycelium Overgrown Block|Roughly Cut Stone Block", [Base] = "Temple Stones|Rough Stone Block",
             [Roof] = "Granite Shingle Roof Block|Tarred Shingle Roof Block", [Wood] = "Shroud Wood Block", [Beam] = "Tarred Wood Block",
             [Soil] = "Blackmire Dirt", [Grass] = "Fertile Blackmire Dirt", [Flowers] = "Flower Soil", [Field] = "Farm Soil", [Hedge] = "Foliage",
-            [Strip] = "Green Luminescent Block", [Metal] = "Copper Block",
+            [Strip] = "Green Luminescent Block", [Metal] = "Copper Block", [Bed] = "Blackmire Rubble|Rubble",
         },
         new("Albaneve Summits")
         {
@@ -107,7 +107,7 @@ internal sealed class StyleVariant(string name, string was = "")
             [Roof] = "Granite Ornamented Roof Block|Granite Shingle Roof Block",
             [Wood] = "Conifer Wood Block", [Beam] = "Tarred Wood Block",
             [Soil] = "Albaneve Summits Dirt", [Grass] = "Moss", [Flowers] = "Flower Soil", [Field] = "Farm Soil", [Hedge] = "Foliage",
-            [Strip] = "Blue Luminescent Block", [Metal] = "Iron Block",
+            [Strip] = "Blue Luminescent Block", [Metal] = "Iron Block", [Bed] = "Granite|Rubble",
         },
         new("Veilwater Basin")
         {
@@ -115,7 +115,7 @@ internal sealed class StyleVariant(string name, string was = "")
             [Wall] = "Castle Block|Shell Limestone Block", [Base] = "Shell Limestone Block", [Roof] = "Castle Roof Block|Shell Limestone Shingles",
             [Wood] = "Bamboo Wood Block", [Beam] = "Palm Wood Block",
             [Soil] = "Veilwater Basin Sand", [Grass] = "Fertile Veilwater Basin Dirt", [Flowers] = "Flower Soil", [Field] = "Farm Soil", [Hedge] = "Foliage",
-            [Strip] = "Red Carpet Block", [Metal] = "Bronze Block",
+            [Strip] = "Red Carpet Block", [Metal] = "Bronze Block", [Bed] = "Veilwater Basin Rubble|Rubble",
         },
         new("Cinder's Cradle")
         {
@@ -123,7 +123,7 @@ internal sealed class StyleVariant(string name, string was = "")
             [Walk] = "Weathered Ancient Stone Block|Ancient Dungeon Block", [Wall] = "Ancient Dungeon Block", [Base] = "Ancient Dungeon Block",
             [Roof] = "Tarred Shingle Roof Block", [Wood] = "Tarred Wood Block", [Beam] = "Metal Block",
             [Soil] = "Cinder's Cradle Dirt", [Grass] = "Fertile Cinder's Cradle Dirt|Fertile Altered Dirt", [Flowers] = "Flower Soil", [Field] = "Basalt Farm Soil|Farm Soil", [Hedge] = "Foliage",
-            [Strip] = "Yellow Luminescent Block", [Metal] = "Copper Block",
+            [Strip] = "Yellow Luminescent Block", [Metal] = "Copper Block", [Bed] = "Cinder's Cradle Rubble|Rubble",
         },
     ];
 }
@@ -194,9 +194,10 @@ internal sealed class RoadStyle(string name, LayoutPart[] parts, StyleVariant[] 
 }
 
 /// <param name="gate">How wide the gate is, in cells of 0.5 m.</param>
-/// <param name="lift">How far the plot is above or below the ground, in cells.</param>
+/// <param name="lift">How far the plot is above or below the ground, in cells. A pond's water is that deep.</param>
+/// <param name="shore">Above 0 it's a pond: how wide its sloping shore is, in cells. Its foundation is the shore.</param>
 internal sealed class PlotStyle(string name, Use pad, Use foundation, int gate, LayoutPart[] parts, StyleVariant[] own, StyleVariant[]? fit = null,
-    int lift = 0, int padThickness = 1, bool posts = false, string was = "") : PlanStyle(name, own, fit, was)
+    int lift = 0, int padThickness = 1, bool posts = false, string was = "", int shore = 0) : PlanStyle(name, own, fit, was)
 {
     public LayoutPart[] Parts => parts;
 
@@ -205,7 +206,7 @@ internal sealed class PlotStyle(string name, Use pad, Use foundation, int gate, 
     public Use Foundation => foundation;
 
     // The ground is at 1 in a plot.
-    public override (float, float) Size => (lift < 0 ? lift : lift + parts.Max(p => p.MaxY) - 1, 0);
+    public override (float, float) Size => shore > 0 ? (100, shore) : (lift < 0 ? lift : lift + parts.Max(p => p.MaxY) - 1, 0);
 
     public PlotProfile Build(Func<Use, byte> block)
     {
@@ -218,6 +219,7 @@ internal sealed class PlotStyle(string name, Use pad, Use foundation, int gate, 
             elevationOffsetCells: lift,
             gateWidthCells: gate,
             perimeterBoxes: boxes,
-            posts: posts);
+            posts: posts,
+            shoreCells: shore);
     }
 }

@@ -11,9 +11,13 @@ public readonly record struct PlotColumnEntry(
     PlotPart Part = PlotPart.None,
     int PartTop = 0,    // the highest cell of a step's side wall or a post
     int PadY = 0,       // the pad's top cell, which the wall's parts are measured from
-    int GroundY = 0);   // the ground's top cell, which a moat is measured from
+    int GroundY = 0,    // the ground's top cell, which a moat is measured from
+    int NaturalY = 0,   // a pond: the top cell of the ground that was there
+    bool AsItWas = false); // a pond: as high as that ground, so that nothing sticks out at its edge
 
-public enum PlotPart : byte { None = 0, Step = 1, StepWall = 2, Post = 3 }
+/// <summary>Pond: a column inside a pond's outline. <see cref="PlotColumnEntry.PadY"/> is its highest cell of ground,
+/// PartTop the lowest one that is made watertight, and the water ends below GroundY.</summary>
+public enum PlotPart : byte { None = 0, Step = 1, StepWall = 2, Post = 3, Pond = 4 }
 
 /// <summary>
 /// Pure 2D/3D building plot geometry shared between client map preview and server builder.
@@ -74,7 +78,7 @@ internal static class PlotGeometry
             var plot = planned[pi].Shape;
             var pts = plot.Points;
             var n = pts.Count;
-            if (n < 3) continue;
+            if (n < 3 || profile.IsPond) continue;
 
             var areaCells = PolygonAreaCells(pts);
             if (areaCells < 1f) continue;
@@ -177,6 +181,15 @@ internal static class PlotGeometry
             }
             AddSteps(cols, pi, plot, profile, gates, padY, groundY, sampleSurfaceY);
             if (profile.Posts) AddPosts(cols, pi, plot, profile, gates, padY, groundY);
+        }
+
+        for (var pi = 0; pi < planned.Count; pi++)
+        {
+            if (planned[pi] is not { Profile.IsPond: true, Shape.Points.Count: >= 3 } pond || PolygonAreaCells(pond.Shape.Points) < 1f) continue;
+            var (area, around) = PondGeometry.Rasterize(cols, pi, pond.Shape, pond.Profile, sampleSurfaceY);
+            validPlots++;
+            totalArea += area * 0.25f;
+            totalPerim += around * 0.5f;
         }
 
         return new PlotFootprint(cols, validPlots, totalArea, totalPerim);

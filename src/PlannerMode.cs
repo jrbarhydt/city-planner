@@ -1547,7 +1547,7 @@ internal sealed partial class PlannerMode(
             if (item.Chain is { HeightCells: not 0 } chain && RoadGeometry.RasterizeMulti([chain], (_, _) => 0f).Columns is { } road)
                 foreach (var (key, col) in road) lift[key] = col.Primary.SurfaceY;
             if (item.Plot is { Profile.ElevationOffsetCells: not 0 } plot && PlotGeometry.RasterizeMulti([plot], (_, _) => 0f).Columns is { } pad)
-                foreach (var key in pad.Keys) lift[key] = plot.Profile.ElevationOffsetCells;
+                foreach (var (key, col) in pad) lift[key] = plot.Profile.IsPond ? col.SurfaceY : plot.Profile.ElevationOffsetCells;
         }
         if (lift.Count == 0) return map.SampleWorldSurfaceCellY;
         return (x, z) => map.SampleWorldSurfaceCellY(x, z) - lift.GetValueOrDefault((x, z));

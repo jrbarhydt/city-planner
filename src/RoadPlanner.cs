@@ -685,6 +685,13 @@ internal sealed partial class RoadPlanner(
             return Error("Part of the plan lies outside the world.", creative);
 
         var drainingMats = new List<string>();
+        void NoteDrain(byte material)
+        {
+            if (Water.BehaviourOf(material) is not (WaterBehaviour.SlowDrain or WaterBehaviour.FastDrain or WaterBehaviour.Boil)) return;
+            var itemId = catalog.ItemIdFor(material);
+            var name = itemId != 0 ? Items.DisplayName(new ItemId(itemId)) ?? $"Mat {material}" : $"Mat {material}";
+            if (!drainingMats.Contains(name)) drainingMats.Add(name);
+        }
         var anyWater = false;
 
         // Validate every planned chain's profile materials.
@@ -706,17 +713,7 @@ internal sealed partial class RoadPlanner(
                 if (!creative && catalog.ItemIdFor(m) == 0)
                     return Error($"Material {m} ({b.Name}) cannot be placed in survival mode.", creative);
 
-                if (chWater && b.Kind is RoadBoxKind.Foundation or RoadBoxKind.Wall or RoadBoxKind.Curb)
-                {
-                    var behav = Water.BehaviourOf(m);
-                    if (behav is WaterBehaviour.SlowDrain or WaterBehaviour.FastDrain or WaterBehaviour.Boil)
-                    {
-                        var itemId = catalog.ItemIdFor(m);
-                        var matName = itemId != 0 ? Items.DisplayName(new ItemId(itemId)) ?? $"Mat {m}" : $"Mat {m}";
-                        if (!drainingMats.Contains(matName))
-                            drainingMats.Add(matName);
-                    }
-                }
+                if (chWater && b.Kind is RoadBoxKind.Foundation or RoadBoxKind.Wall or RoadBoxKind.Curb) NoteDrain(m);
             }
             if (pc.Profile.IsBridge)
             {
@@ -744,25 +741,16 @@ internal sealed partial class RoadPlanner(
                 return Error($"Material {foundMat} (Pad Foundation) cannot be placed in survival mode.", creative);
 
             if (prof.HasWater) anyWater = true;
+            if (prof.IsPond) NoteDrain(prof.EffectivePadMaterial);
             foreach (var b in prof.PerimeterBoxes)
             {
-                if (b.Kind == RoadBoxKind.Carve) continue;
+                if (b.Kind == RoadBoxKind.Carve || (prof.IsPond && b.IsFluidOrAir)) continue;
                 var m = b.IsFluidOrAir ? prof.LiningMaterial(b) : prof.EffectivePerimeterMaterial(b);
                 if (m == 0)
                     return Error($"Pick a material for plot \"{b.Name}\" first.", creative);
                 if (!creative && catalog.ItemIdFor(m) == 0)
                     return Error($"Material {m} ({b.Name}) cannot be placed in survival mode.", creative);
-                if (b.Kind == RoadBoxKind.Water)
-                {
-                    var behav = Water.BehaviourOf(m);
-                    if (behav is WaterBehaviour.SlowDrain or WaterBehaviour.FastDrain or WaterBehaviour.Boil)
-                    {
-                        var itemId = catalog.ItemIdFor(m);
-                        var matName = itemId != 0 ? Items.DisplayName(new ItemId(itemId)) ?? $"Mat {m}" : $"Mat {m}";
-                        if (!drainingMats.Contains(matName))
-                            drainingMats.Add(matName);
-                    }
-                }
+                if (b.Kind == RoadBoxKind.Water) NoteDrain(m);
             }
         }
 
@@ -770,7 +758,7 @@ internal sealed partial class RoadPlanner(
         if (anyWater && !Water.Available)
             waterWarning = "Water filling is unavailable on this server (channels will be carved dry).";
         else if (drainingMats.Count > 0)
-            waterWarning = $"Note: {string.Join(", ", drainingMats)} drains water — use stone blocks for waterproof walls/bed.";
+            waterWarning = $"Water soaks away through {string.Join(" and ", drainingMats)}. Stone, rubble and building blocks hold it.";
 
         // Collect any previously built Network items being updated/replaced in this blueprint.
         var replacedIds = new HashSet<long>();
@@ -1187,6 +1175,38 @@ internal sealed partial class RoadPlanner(
                             voxels[((d.Z - minZ) * sizeY + d.Y - minY) * spanX + d.X - minX] = kept.WorldOld;
                             given.Add((besideIds[other], d));
                         }
+        }
+
+        if (PondMeetsWater())
+            return Error("A pond would meet another pond, a canal or a moat here, and the water would run out. Leave some ground between them.", creative);
+
+        // Ponds have a water level of their own, so they can't share a place with other water, planned or built.
+        bool PondMeetsWater()
+        {
+            var built = registry.GetItemsInBounds(minX, maxX, minZ, maxZ).Where(i => !replacedIds.Contains(i.EntryId)).ToList();
+            if (!plots.Exists(p => p.Profile.IsPond) && !built.Exists(i => i.Plot is { Profile.IsPond: true })) return false;
+
+            var ponds = new HashSet<(int X, int Z)>();
+            var others = new HashSet<(int X, int Z)>();
+            bool Meets(PlannedChain? chain, PlannedPlot? plot, bool isPlanned)
+            {
+                IEnumerable<(int X, int Z)> at = [];
+                if (chain is not null && (chain.Profile.HasWater || chain.Profile.LevelElevation))
+                    at = RoadGeometry.RasterizeMulti([chain], (_, _) => 0f).Columns?.Keys ?? at;
+                else if (plot is { Profile.HasWater: true })
+                    at = PlotGeometry.RasterizeMulti([plot], (_, _) => 0f).Columns?.Where(c => c.Value.Part == PlotPart.Pond || !(c.Value.InsidePlot || plot.Profile.IsPond)).Select(c => c.Key) ?? at;
+                var isPond = plot is { Profile.IsPond: true };
+                foreach (var key in at)
+                {
+                    // Two that are both built already are no matter of this plan.
+                    if (isPlanned && (ponds.Contains(key) || (isPond && others.Contains(key)))) return true;
+                    (isPond ? ponds : others).Add(key);
+                }
+                return false;
+            }
+            foreach (var item in built) Meets(item.Chain, item.Plot, false);
+            // One at a time: each one's own columns must not count against it.
+            return plots.Exists(p => Meets(null, p, true)) || chains.Exists(c => Meets(c, null, true));
         }
 
         // A canal that isn't finished keeps out of what has water: that would run out into it.
@@ -1700,6 +1720,14 @@ internal sealed partial class RoadPlanner(
                 }
 
                 var isBlock = target.Material >= 128;
+                if (!isBlock && patchOld.Material == target.Material && patchOld.Fill > target.Fill && ownerSlot == plotOwnerSlot && plots[-ownerSlot - 1].Profile.IsPond)
+                {
+                    // The slope of a pond that is changed gets lower here: ground is taken away, so it costs nothing.
+                    RecordOwnerVoxel(ownerSlot, cx, wy, cz, recordedOld, target.Material, placedWater: false);
+                    cellsToCarve++;
+                    patches?.Add(new CellPos(cx, wy, cz), target, patchOld);
+                    continue;
+                }
                 if (patchOld.Material == target.Material && (isBlock || patchOld.Fill >= target.Fill))
                 {
                     if (note)

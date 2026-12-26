@@ -724,6 +724,18 @@ internal sealed partial class PlannerMode
                 var shape = Choice("L.shape", s.PolygonPlots ? Icon.Polygon : Icon.Rect, "Shape", ["Rectangle", "Polygon"], s.PolygonPlots ? 1 : 0);
                 if (shape >= 0) SetSecondShape(s, shape == 1);
             }
+            if (plot.IsPond)
+            {
+                var deeper = Step("L.depth", Icon.Offset, "Depth", $"{plot.PondDepthCells * 0.5f:0.#} m", plot.PondDepthCells > PlotProfile.MinPondCells, plot.PondDepthCells < -PlotProfile.MinOffsetCells);
+                var shore = Step("L.shore", Icon.Width, "Shore", $"{plot.ShoreCells * 0.5f:0.#} m", plot.ShoreCells > PlotProfile.MinShoreCells, plot.ShoreCells < PlotProfile.MaxShoreCells);
+                if (deeper != 0 || shore != 0)
+                {
+                    plot.ElevationOffsetCells = plot.ClampOffset(plot.ElevationOffsetCells - deeper);
+                    plot.ShoreCells += shore;
+                    ApplyPlotProfileChange(s, plot, immediatePreview: true, presetName: null);
+                }
+                return y;
+            }
             var raise = Step("L.height", Icon.Offset, "Height", $"{plot.ElevationOffsetMetres:+0.#;-0.#;0} m",
                 plot.ElevationOffsetCells > PlotProfile.MinOffsetCells, plot.ElevationOffsetCells < PlotProfile.MaxOffsetCells);
             var gate = Step("L.gate", Icon.Gate, "Gate width", plot.GateWidthCells > 0 ? $"{plot.GateWidthMetres:0.#} m" : "None",

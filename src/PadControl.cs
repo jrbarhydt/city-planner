@@ -461,11 +461,12 @@ internal sealed partial class PlannerMode
             return;
         }
         if (d.Plot is not { } plot) return;
-        var (inside, height, thick) = (plot.StepsInside, plot.ElevationOffsetCells, plot.PadThicknessCells);
+        var (inside, height, thick, shore) = (plot.StepsInside, plot.ElevationOffsetCells, plot.PadThicknessCells, plot.ShoreCells);
         if (_part == PartSteps && dx != 0 && plot.StepsGoInside != dx < 0) plot.StepsInside = dx < 0;
-        else if (_part == PartPad) plot.ElevationOffsetCells = Math.Clamp(height + dy, PlotProfile.MinOffsetCells, PlotProfile.MaxOffsetCells);
+        else if (_part == PartPad) plot.ElevationOffsetCells = plot.ClampOffset(height + dy);
+        else if (_part == PartFoundation && plot.IsPond) plot.ShoreCells = Math.Clamp(shore - dx, PlotProfile.MinShoreCells, PlotProfile.MaxShoreCells);
         else if (_part == PartFoundation) plot.PadThicknessCells = Math.Clamp(thick - dy, 1, 4);
-        if ((plot.StepsInside, plot.ElevationOffsetCells, plot.PadThicknessCells) != (inside, height, thick)) ApplyDraft(s, d, name: null);
+        if ((plot.StepsInside, plot.ElevationOffsetCells, plot.PadThicknessCells, plot.ShoreCells) != (inside, height, thick, shore)) ApplyDraft(s, d, name: null);
     }
 
     // ---- hints ----

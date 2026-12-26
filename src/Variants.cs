@@ -190,7 +190,7 @@ internal sealed partial class PlannerMode
         {
             var other = to.Plot!;
             var now = new PlotProfile(other.FallbackMaterial, other.PadMaterial, other.PadFoundationMaterial, plot.PadThicknessCells, plot.FillPadToGround,
-                plot.CarvePadAbove, plot.ElevationOffsetCells, plot.GateWidthCells, parts, plot.Steps, other.StepMaterial, plot.Posts, plot.StepsInside);
+                plot.CarvePadAbove, plot.ElevationOffsetCells, plot.GateWidthCells, parts, plot.Steps, other.StepMaterial, plot.Posts, plot.StepsInside, plot.ShoreCells);
             if (NeedsRampMaterial(now)) now.StepMaterial = RampMaterial();
             next = new(tool, null, now);
         }

@@ -186,7 +186,7 @@ internal sealed partial class PlannerMode
         g.Frame(x, y, w, h, IsLit(PadPanel.Middle, x, y, w, h));
         float ix = x + 24, iw = w - 48;
         var tw = g.Text("CROSS-SECTION", ix, y + 41, 27, GameLook.Ink, bold: true);
-        g.Text(_tool == PlannerTool.Plots ? "The edge of the plot" : $"Seen along the {ToolNoun(_tool).ToLowerInvariant()}", ix + tw + 16, y + 42, 17.5f, GameLook.Sub);
+        g.Text(_tool == PlannerTool.Plots ? d.Plot is { IsPond: true } ? "The edge of the pond" : "The edge of the plot" : $"Seen along the {ToolNoun(_tool).ToLowerInvariant()}", ix + tw + 16, y + 42, 17.5f, GameLook.Sub);
         if (g.IconButton("D.fit", ix + iw - 68, y + 24, 68, 36, Icon.Fit, "Fit", size: 17)) FitCrossSection();
         var zoom = g.Stepper("D.zoom", ix + iw - 220, y + 24, 140, 36, $"{_cutZoom * 100:0}%", _cutZoom > 0.51f, _cutZoom < 3.99f);
         if (zoom != 0) _cutZoom = Math.Clamp(_cutZoom * (zoom > 0 ? 1.25f : 0.8f), 0.5f, 4f);
@@ -196,7 +196,7 @@ internal sealed partial class PlannerMode
         DrawCrossSection(s, d, ix, picY, iw, picH);
 
         // ---- adding a part ----
-        var adds = AddableParts(_tool);
+        var adds = d.Plot is { IsPond: true } ? PondParts : AddableParts(_tool);
         var ay = picY + picH + 12;
         var from = ix + g.Text("ADD PART", ix, ay + 20, 16, GameLook.Caption, bold: true) + 14;
         var each = (ix + iw - from - (adds.Length - 1) * 8) / adds.Length;
@@ -221,6 +221,9 @@ internal sealed partial class PlannerMode
         }
         if (g.Pad && _padPanel == PadPanel.Bar) g.Outline(ix - 7, ay - 7, iw + 14, 54, GameLook.Gold, 2);
     }
+
+    private static readonly (string Label, RoadBoxKind? Kind)[] PondParts =
+        [("Edge", RoadBoxKind.Curb), ("Path", RoadBoxKind.Sidewalk), ("Flower Bed", RoadBoxKind.Custom), ("Hedge", RoadBoxKind.Median), ("Wall", RoadBoxKind.Wall)];
 
     private static (string Label, RoadBoxKind? Kind)[] AddableParts(PlannerTool tool) => tool switch
     {
@@ -283,6 +286,18 @@ internal sealed partial class PlannerMode
         if (d.Plot is { } plot)
         {
             var outside = Math.Max(0, (int)MathF.Ceiling(plot.MaxOuterCells));
+            if (plot.IsPond)
+            {
+                var from = plot.PerimeterBoxes.Count == 0 ? 0 : outside;
+                return kind switch
+                {
+                    RoadBoxKind.Curb => Make("Edge", from, from + 1, 0, 1, false, true, true),
+                    RoadBoxKind.Sidewalk => Make("Path", from, from + 3, 0, 1, false, true, true),
+                    RoadBoxKind.Median => Make("Hedge", from, from + 1, 1, 3, false, false, true),
+                    RoadBoxKind.Wall => Make("Wall", from, from + 1, 1, 4, false, false, true),
+                    _ => Make("Flower Bed", from, from + 2, 0, 1, false, true, true),
+                };
+            }
             var wallTop = 5;
             foreach (var b in plot.PerimeterBoxes)
                 if (b.Kind == RoadBoxKind.Wall) wallTop = b.MaxY;
@@ -385,12 +400,27 @@ internal sealed partial class PlannerMode
         float left = x + (w - (x1 - x0) * scale) / 2, bottom = y + 36 + (h - 78 + (z1 - z0) * scale) / 2;
         Vector2 At(float cx, float cz) => new(left + (cx - x0) * scale, bottom - (cz - z0) * scale);
 
-        if (plot.Shape.IsRectangle)
+        var pond = plot.Profile.IsPond;
+        if (pond)
+        {
+            var line = PondGeometry.Outline(points);
+            for (var i = 0; i < line.Count; i++)
+            {
+                Vector2 a = At(line[i].X, line[i].Z), b = At(line[(i + 1) % line.Count].X, line[(i + 1) % line.Count].Z);
+                var dots = Math.Max(1, (int)(Vector2.Distance(a, b) / 2.5f));
+                for (var k = 0; k < dots; k++)
+                {
+                    var p = Vector2.Lerp(a, b, k / (float)dots);
+                    g.Rect(p.X - 2, p.Y - 2, 4, 4, ZoneWaterFill);
+                }
+            }
+        }
+        else if (plot.Shape.IsRectangle)
         {
             var corner = At(x0, z1);
             g.Rect(corner.X, corner.Y, (x1 - x0) * scale, (z1 - z0) * scale, ZonePlotPadFill.WithAlpha(90));
         }
-        for (var i = 0; i < points.Count; i++)
+        for (var i = 0; i < points.Count && !pond; i++)
         {
             Vector2 a = At(points[i].CellX, points[i].CellZ), b = At(points[(i + 1) % points.Count].CellX, points[(i + 1) % points.Count].CellZ);
             var dots = Math.Max(1, (int)(Vector2.Distance(a, b) / 2.5f));
@@ -407,7 +437,7 @@ internal sealed partial class PlannerMode
                 g.Box(p.X - 6, p.Y - 6, 12, 12, GameLook.Info, GameLook.FocusInk);
             }
         g.Text($"{(x1 - x0) * 0.5f:0.#} \u00d7 {(z1 - z0) * 0.5f:0.#} m", x + w / 2, y + 16, 15.5f, GameLook.Ink, align: 0.5f);
-        g.Text("Move gates on the map", x + w / 2, y + h - 17, 14.5f, GameLook.Info, align: 0.5f);
+        g.Text(pond ? "Reshape it on the map" : "Move gates on the map", x + w / 2, y + h - 17, 14.5f, GameLook.Info, align: 0.5f);
     }
 
     // ---- middle: materials ----
@@ -643,8 +673,8 @@ internal sealed partial class PlannerMode
 
     private static string PartName(Draft d, int part) => part switch
     {
-        PartPad => "Pad",
-        PartFoundation => "Foundation",
+        PartPad => d.Plot!.IsPond ? "Pond Bed" : "Pad",
+        PartFoundation => d.Plot!.IsPond ? "Shore" : "Foundation",
         PartSteps => d.Plot!.Steps == GateSteps.Ramp ? "Ramp" : "Stairs",
         PartPiers => "Piers",
         _ => d.Parts[part].Name,
@@ -654,6 +684,7 @@ internal sealed partial class PlannerMode
     {
         switch (part)
         {
+            case PartFoundation when d.Plot!.IsPond: return $"{d.Plot.ShoreCells * 0.5f:0.#} m";
             case PartPad: return d.Plot!.ElevationOffsetCells == 0 ? "Level" : PadHeightText(d.Plot);
             case PartFoundation: return d.Plot!.FillPadToGround ? "To the ground" : "Off";
             case PartSteps: return StepCount(d.Plot!) == 0 ? "Nothing to build" : d.Plot!.StepsGoInside ? "Inside" : "Outside";
@@ -730,7 +761,7 @@ internal sealed partial class PlannerMode
             at += 12;
             var half = (iw - 8) / 2;
             if (g.Button("D.turn", ix, at, half, 44, "Turn 90\u00b0", icon: Icon.Refresh, size: 17)) TurnPlot(plot);
-            g.Tooltip("Turns the plot and its gates a quarter round");
+            g.Tooltip(plot.Profile.IsPond ? "Turns the pond a quarter round" : "Turns the plot and its gates a quarter round");
             if (g.Button("D.again", ix + half + 8, at, half, 44, "Duplicate Plot", icon: Icon.Copy, size: 17)) DuplicatePlot(s, plot);
             g.Tooltip("Puts the same plot beside it, for you to drag where you want it");
             at += 44;
@@ -768,6 +799,12 @@ internal sealed partial class PlannerMode
     private float DrawPadOptions(PlannerClientConfig s, Draft d, float x, float y, float w)
     {
         var p = d.Plot!;
+        if (p.IsPond)
+        {
+            // Its depth and its shore's width are below, with what goes for the whole pond.
+            DrawReset(s, d, x, y + 10, w);
+            return y + 50;
+        }
         if (_part == PartPad)
         {
             var thick = StepRow("D.thick", x, ref y, w, Icon.Layers, "Thickness", $"{p.PadThicknessCells * 0.5f:0.#} m", p.PadThicknessCells > 1, p.PadThicknessCells < 4);

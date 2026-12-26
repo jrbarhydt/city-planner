@@ -22,7 +22,7 @@ internal sealed partial class PlannerMode
         public bool IsIn(string name) => name.Equals(FullName, StringComparison.OrdinalIgnoreCase);
     }
 
-    private enum CutLook : byte { Solid, Water, Lining, Opening, Support, Post }
+    private enum CutLook : byte { Solid, Water, Lining, Opening, Support, Post, Slice }
 
     /// <summary>A rectangle of the picture, in cells. A plot's ground is at 1, since its pad takes the place of the top layer;
     /// a road's is at 0.</summary>
@@ -157,6 +157,7 @@ internal sealed partial class PlannerMode
                 if (b.Kind == RoadBoxKind.Wall) wall = Math.Max(wall, b.MaxY - 1);
                 if (b.Kind == RoadBoxKind.Median) hedge = Math.Max(hedge, b.MaxY - 1);
             }
+            if (plot.IsPond) return $"{plot.PondDepthCells * 0.5f:0.#} m deep, {plot.ShoreCells * 0.5f:0.#} m of shore";
             if (plot.HasWater) return "With a moat around it";
             var lift = plot.ElevationOffsetMetres;
             if (lift < 0) return $"Sunken {-lift:0.#} m";
@@ -234,8 +235,38 @@ internal sealed partial class PlannerMode
         return 0;
     }
 
+    /// <summary>A pond from its shore to the middle, on level ground: its water lies half a metre below that.</summary>
+    private static (float X, float Y) CutPond(List<CutBox> into, PlotProfile p, float reach)
+    {
+        const int ground = 1, level = 0;
+        const float slice = 0.5f;
+        float bed = level - p.PondDepthCells, under = bed - 2;
+        var foot = p.ShoreCells + 1f; // where the bed begins to be level
+        into.Add(new(PartNone, -reach, 0, bed, ground, default, Look: CutLook.Opening));
+        into.Add(new(PartNone, -reach, 0, bed, level, ZoneWaterFill, 0, CutLook.Water));
+        for (var at = foot - slice; at >= 0; at -= slice)
+        {
+            var height = PondGeometry.HeightAt(at + slice / 2, ground, level, p);
+            into.Add(new(height > level ? PartFoundation : PartPad, -at - slice, -at, under, Math.Min(height, level), height > level ? ZonePlotFoundFill : ZonePlotPadFill,
+                p.EffectivePadMaterial, CutLook.Slice, Name: "Pond Bed"));
+            if (height > level)
+                into.Add(new(PartFoundation, -at - slice, -at, level, height, ZonePlotFoundFill, p.EffectiveFoundationMaterial, CutLook.Slice, Name: "Shore"));
+        }
+        into.Add(new(PartPad, -reach, -foot, under, bed, ZonePlotPadFill, p.EffectivePadMaterial, Name: "Pond Bed"));
+        for (var i = 0; i < p.PerimeterBoxes.Count; i++)
+        {
+            var b = p.PerimeterBoxes[i];
+            if (b.IsFluidOrAir) continue;
+            // What stands in the pond stands on its bed.
+            var on = b.MaxX <= 0 ? PondGeometry.TopCell(PondGeometry.HeightAt(-(b.MinX + b.MaxX) / 2f, ground, level, p)) : 0;
+            into.Add(new(i, b.MinX, b.MaxX, b.MinY + on, b.MaxY + on, BoxKindColor(b.Kind), p.EffectivePerimeterMaterial(b), Name: b.Name));
+        }
+        return (Math.Max(p.MaxOuterCells, 0) + 1.5f, ground);
+    }
+
     private static (float X, float Y) CutPlot(List<CutBox> into, PlotProfile p, float padReach)
     {
+        if (p.IsPond) return CutPond(into, p, padReach);
         const float ground = 1;
         var lift = p.ElevationOffsetCells;
         float top = lift + 1, under = top - Math.Max(1, p.PadThicknessCells);
@@ -356,7 +387,7 @@ internal sealed partial class PlannerMode
             float bw = Math.Min(x + w, left + b.X1 * scale) - bx, bh = Math.Min(y + h, bottom - b.Y0 * scale) - by;
             if (bh <= 0 || bw <= 0) continue;
             FillCutBox(b, bx, by, bw, bh);
-            if (b.Look is CutLook.Opening or CutLook.Support or CutLook.Post) continue;
+            if (b.Look is CutLook.Opening or CutLook.Support or CutLook.Post or CutLook.Slice) continue;
             if (b.Part != PartSteps || bw > 5) g.Outline(bx, by, bw, bh, CutLine);
             var icon = Math.Min(22, bh - 2);
             if (b.Material != 0 && b.Look == CutLook.Solid && icon >= 11 && bw >= icon + 4) g.ItemIcon(FindMaterialItemId(b.Material), bx + bw / 2, by + bh / 2, icon);

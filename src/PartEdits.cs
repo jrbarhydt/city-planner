@@ -227,6 +227,7 @@ internal sealed partial class PlannerMode
                 if (part == PartFoundation)
                 {
                     plot.PadFoundationMaterial = old.PadFoundationMaterial;
+                    plot.ShoreCells = old.ShoreCells;
                     continue;
                 }
                 plot.PadMaterial = old.PadMaterial;
@@ -245,7 +246,7 @@ internal sealed partial class PlannerMode
         return part switch
         {
             PartPad => (material, d.Plot!.PadThicknessCells, d.Plot.CarvePadAbove, d.Plot.FillPadToGround, d.Plot.ElevationOffsetCells),
-            PartFoundation => (material, d.Plot!.FillPadToGround),
+            PartFoundation => (material, d.Plot!.FillPadToGround, d.Plot.ShoreCells),
             PartSteps => (material, d.Plot!.Steps, d.Plot.StepsInside),
             PartPiers => (material, d.Road!.Bridge!.PierSpacingCells, d.Road.Bridge.PierWidthCells),
             _ => d.Parts[part] with { MaterialId = material },

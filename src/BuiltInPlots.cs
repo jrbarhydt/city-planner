@@ -219,5 +219,32 @@ internal sealed partial record PlotPreset
             new("Brick") { [Road] = "Rocky Stone Road Block", [Quay] = "Fired Bricks Block", [Trim] = "Granite Block|Roughly Cut Stone Block" },
             new("Obsidian") { [Road] = "Ancient Road Block|Granite Rubble Road Block", [Quay] = "Obsidian Block|Polished Granite Block", [Trim] = "Metal Block" },
         ], fit: [new("Veilwater Basin") { [Quay] = "Castle Block|Shell Limestone Block" }], posts: true),
+
+        // Ponds. The bed has to hold water: rubble, stone, moss and blocks do, dirt and sand don't.
+        new("Natural Pond", Bed, Grass, gate: 0, [],
+        [
+            new("Meadow") { [Bed] = "Field Stones", [Grass] = "Flower Soil" },
+            new("Mossy") { [Bed] = "Stone", [Grass] = "Moss" },
+            new("Sandy") { [Bed] = "Veilwater Basin Sand|Rubble", [Grass] = "Fine Sand|Sand" },
+        ], lift: -4, shore: 8),
+        new("Garden Pond", Bed, Grass, gate: 0,
+        [
+            new("Stone Edge", RoadBoxKind.Curb, 0, 1, 0, 1, Trim, Mirror: false, FillToGround: true, CarveAbove: true),
+            new("Flower Bed", RoadBoxKind.Custom, 1, 3, 0, 1, Flowers, Mirror: false, FillToGround: true, CarveAbove: true),
+        ],
+        [
+            new("Stone") { [Bed] = "Field Stones", [Grass] = "Moss", [Trim] = "Weathered Stone Block", [Flowers] = "Flower Soil" },
+            new("White Stone") { [Bed] = "Limestone", [Grass] = "Fertile Springlands Dirt", [Trim] = "Fancy Stone Block|Refined Stone Block", [Flowers] = "Flower Soil" },
+            new("Timber") { [Bed] = "Rubble", [Grass] = "Fertile Springlands Dirt", [Trim] = "Rough Wood Block", [Flowers] = "Flower Soil" },
+        ], lift: -3, shore: 4),
+        new("Bathing Pool", Deck, Deck, gate: 0,
+        [
+            new("Pool Edge", RoadBoxKind.Curb, 0, 1, 0, 1, Trim, Mirror: false, FillToGround: true, CarveAbove: true),
+            new("Path", RoadBoxKind.Sidewalk, 1, 4, 0, 1, Walk, Mirror: false, FillToGround: true, CarveAbove: true),
+        ],
+        [
+            new("White Stone") { [Deck] = "Highly Polished Stone Block|Fancy Stone Block", [Trim] = "Red Marble Block|Fired Bricks Block", [Walk] = "Fancy Stone Block|Refined Stone Block" },
+            new("Limestone") { [Deck] = "Limestone Block", [Trim] = "Fancy Stone Block", [Walk] = "Shell Limestone Block|Weathered Stone Block" },
+        ], lift: -4, shore: 3),
     ];
 }

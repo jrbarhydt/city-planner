@@ -3,9 +3,8 @@
 An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what the first version does and what has to be found out. When it's built and has been played, it goes to Implemented.
 
 ## To Do
-- **Ponds:** Draw a free shape and get a pond with sloping natural shores and a depth.
+- **Ponds** (built, not played yet): Draw a free shape and get a pond with sloping natural shores and a depth. On a slope the lowest point of the shore sets the water level, and the uphill side becomes a bank. Stone, rubble and building blocks hold water, dirt and sand don't.
   - *Later:* an island, a pond joined to a canal, and a pond as the middle of a cloister garden.
-  - *To find out:* what to do on a slope, where the lowest point of the shore sets the water level, and which soils hold water for good.
 - **Arcades and cloisters:**
   - *First, arcades:* a roof over a sidewalk, quay or bridge, on posts or arches at even distances. The spaced piers of the bridges are a start, and roof tiles would suit it. Where roads cross, the arcade has to stop or go around the corner.
   - *Then, cloisters:* an arcade around the inside of a plot, open to the garden in the middle.
