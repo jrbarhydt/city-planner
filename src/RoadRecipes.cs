@@ -34,12 +34,20 @@ internal sealed class RoadRecipes(MaterialCatalog catalog, Logger log)
     private Dictionary<uint, RecipeEntry>? _byOutput;
     private readonly HashSet<EntityId> _loggedLearned = [];
 
-    public void Forget(EntityId player) => _loggedLearned.Remove(player);
+    // Mined materials that each player had since they joined.
+    private readonly Dictionary<EntityId, HashSet<byte>> _had = [];
+
+    public void Forget(EntityId player)
+    {
+        _loggedLearned.Remove(player);
+        _had.Remove(player);
+    }
 
     /// <summary>
     /// Material IDs from <see cref="MaterialCatalog"/> usable by <paramref name="player"/> in survival mode:
     /// craftable blocks/roads/soils whose recipe the player has learned, plus mined terrain materials (no recipe)
-    /// that the player has in their bag or any accessible base's Magic chests.
+    /// that the player has in their bag or any accessible base's Magic chests, or had since they joined: when the last of
+    /// one is used up, what is planned with it stays as it is.
     /// </summary>
     public List<byte> LearnedMaterialIds(Player player)
     {
@@ -47,6 +55,7 @@ internal sealed class RoadRecipes(MaterialCatalog catalog, Logger log)
         var learned = new List<byte>();
         var total = 0;
         List<EntityId>? chests = null;
+        if (!_had.TryGetValue(player.Entity, out var hadBefore)) _had[player.Entity] = hadBefore = [];
 
         foreach (var m in catalog.All)
         {
@@ -59,11 +68,11 @@ internal sealed class RoadRecipes(MaterialCatalog catalog, Logger log)
             }
 
             // Mined terrain materials (dirt, stone, sand, snow, etc.) have no crafting recipe — show them in survival
-            // whenever the player actually has some in their bag or base Magic chests.
+            // once the player actually has some in their bag or base Magic chests.
             if (!m.IsBuilding && m.ItemId != 0)
             {
                 var item = new ItemId(m.ItemId);
-                var has = ItemLedger.Held(player.Entity, item) > 0;
+                var has = hadBefore.Contains(m.MaterialId) || ItemLedger.Held(player.Entity, item) > 0;
                 if (!has && Bases.Available)
                 {
                     chests ??= AccessibleChests(player);
@@ -77,7 +86,10 @@ internal sealed class RoadRecipes(MaterialCatalog catalog, Logger log)
                     }
                 }
                 if (has)
+                {
+                    hadBefore.Add(m.MaterialId);
                     learned.Add(m.MaterialId);
+                }
             }
         }
 
