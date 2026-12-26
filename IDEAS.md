@@ -4,7 +4,7 @@ An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what t
 
 ## To Do
 - **Arcades and cloisters:**
-  - *Arcades* (built, not played yet): any part of a road, canal or bridge can go on posts or arches at even distances, with a post at each end, corner and crossing. Styles: Pergola Walk, Arcade Street, Arcade Quay and Covered Bridge, and an Arcade button on the Details page.
+  - *Arcades* (built and played): any part of a road, canal or bridge can go on posts or arches at even distances, with a post at each end, corner and crossing. Styles: Pergola Walk, Arcade Street, Arcade Quay and Covered Bridge, and an Arcade button on the Details page.
   - *Then, cloisters:* an arcade around the inside of a plot, open to the garden in the middle.
   - *Then, gardens for plots:* paths in a cross or a ring, flower beds, hedges, and a pond or tree in the middle. Today the inside of a plot is one flat material, so this is a layout of its own that any plot could use.
 - **Find a route:** Click where a road starts and ends, and get a curved road that goes around buildings, water and steep ground, to change by hand afterwards. The map already knows heights, buildings and water.

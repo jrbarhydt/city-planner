@@ -50,8 +50,18 @@ internal sealed partial record RoadPreset
         ],
         [
             new("Brick Posts") { [Road] = "Field Stones|Rocky Stone Road Block", [Soil] = "Springlands Dirt", [Flowers] = "Flower Soil", [Beam] = "Fired Bricks Block", [Wood] = "Refined Wood Block" },
-            new("Stone Posts") { [Road] = "Weathered Stone Block", [Soil] = "Springlands Dirt", [Flowers] = "Flower Soil", [Beam] = "Refined Stone Block", [Wood] = "Refined Wood Block" },
+            new("Stone Posts") { [Road] = "Weathered Stone Block", [Soil] = "Springlands Dirt", [Flowers] = "Flower Soil", [Beam] = "Highly Polished Stone Block|Refined Stone Block", [Wood] = "Ornate Wood Block|Refined Wood Block" },
             new("Green Roof") { [Road] = "Smooth Stone Road Block", [Soil] = "Springlands Dirt", [Flowers] = "Flower Soil", [Beam] = "Tarred Wood Block|Rough Wood Block", [Wood] = "Foliage" },
+        ],
+        [
+            new("Springlands") { [Beam] = "Regular Stone Block", [Wood] = "Rough Wood Block" },
+            new("Revelwood") { [Beam] = "Refined Wood Block", [Wood] = "Roof Tiles Block" },
+            new("Nomad Highlands") { [Beam] = "Limestone Block" },
+            new("Kindlewastes") { [Beam] = "Desert Temple Block|Rough Sandstone Block" },
+            new("Blackmire") { [Beam] = "Temple Stones|Rough Stone Block", [Wood] = "Tarred Wood Block" },
+            new("Albaneve Summits") { [Beam] = "Polished Granite Block|Granite Block" },
+            new("Veilwater Basin") { [Beam] = "Drak Temple Block|Shell Limestone Block" },
+            new("Cinder's Cradle") { [Beam] = "Obsidian Block|Ancient Dungeon Block", [Wood] = "Copper Block|Metal Block" },
         ]),
         new("Arcade Street",
         [
@@ -451,9 +461,19 @@ internal sealed partial record RoadPreset
             new("Ridge", RoadBoxKind.Curb, -2, 2, 9, 10, Roof, Mirror: false, FillToGround: false, CarveAbove: false),
         ],
         [
-            new("Red Roof") { [Wood] = "Refined Wood Block", [Beam] = "Rough Wood Block", [Roof] = "Roof Tiles Block" },
+            new("Red Roof") { [Wood] = "Refined Wood Block", [Beam] = "Rough Wood Block", [Rail] = "Half-Timbered Block|Rough Wood Block", [Roof] = "Roof Tiles Block" },
             new("Dark Timber") { [Wood] = "Ornate Wood Block|Refined Wood Block", [Beam] = "Tarred Wood Block", [Roof] = "Tarred Shingle Roof Block|Granite Shingle Roof Block" },
             new("Stone Posts") { [Wood] = "Weathered Stone Block", [Beam] = "Refined Stone Block", [Rail] = "Refined Stone Block", [Roof] = "Stone Shingle Roof Block" },
+        ],
+        [
+            new("Springlands") { [Rail] = "Regular Stone Block", [Roof] = "Straw Roof Block|Plant Fiber Roof Block" },
+            new("Revelwood") { [Beam] = "Fired Bricks Block", [Rail] = "Brick-Timbered Block|Fired Bricks Block" },
+            new("Nomad Highlands") { [Beam] = "Limestone Block", [Rail] = "Plaited Block|Limestone Block", [Wood] = "Mixed Sandstone Block" },
+            new("Kindlewastes") { [Beam] = "Desert Temple Block|Rough Sandstone Block", [Rail] = "Desert City Wall|Refined Sandstone Block" },
+            new("Blackmire") { [Rail] = "Temple Stones|Rough Stone Block" },
+            new("Albaneve Summits") { [Beam] = "Polished Granite Block|Granite Block", [Rail] = "Conifer Wood Block" },
+            new("Veilwater Basin") { [Beam] = "Drak Temple Block|Shell Limestone Block", [Rail] = "Bamboo Wood Block", [Wood] = "Palm Wood Block" },
+            new("Cinder's Cradle") { [Beam] = "Obsidian Block|Ancient Dungeon Block", [Rail] = "Copper Block|Metal Block", [Roof] = "Tarred Straw Block|Tarred Shingle Roof Block" },
         ], bridge: new(DeckClearanceCells: 1, ArchRiseCells: 1, PierSpacingCells: 12, PierWidthCells: 1, VaultedUnderside: false)),
         new("Masonry Bridge",
         [
