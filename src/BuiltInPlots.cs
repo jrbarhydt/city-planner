@@ -220,13 +220,13 @@ internal sealed partial record PlotPreset
             new("Obsidian") { [Road] = "Ancient Road Block|Granite Rubble Road Block", [Quay] = "Obsidian Block|Polished Granite Block", [Trim] = "Metal Block" },
         ], fit: [new("Veilwater Basin") { [Quay] = "Castle Block|Shell Limestone Block" }], posts: true),
 
-        // Ponds. The bed has to hold water: rubble, stone, moss and blocks do, dirt and sand don't.
+        // Ponds.
         new("Natural Pond", Bed, Grass, gate: 0, [],
         [
             new("Meadow") { [Bed] = "Field Stones", [Grass] = "Flower Soil" },
             new("Mossy") { [Bed] = "Stone", [Grass] = "Moss" },
             new("Sandy") { [Bed] = "Veilwater Basin Sand|Rubble", [Grass] = "Fine Sand|Sand" },
-        ], lift: -4, shore: 8),
+        ], lift: -4, shore: 8, uneven: 4),
         new("Garden Pond", Bed, Grass, gate: 0,
         [
             new("Stone Edge", RoadBoxKind.Curb, 0, 1, 0, 1, Trim, Mirror: false, FillToGround: true, CarveAbove: true),
@@ -236,7 +236,7 @@ internal sealed partial record PlotPreset
             new("Stone") { [Bed] = "Field Stones", [Grass] = "Moss", [Trim] = "Weathered Stone Block", [Flowers] = "Flower Soil" },
             new("White Stone") { [Bed] = "Limestone", [Grass] = "Fertile Springlands Dirt", [Trim] = "Fancy Stone Block|Refined Stone Block", [Flowers] = "Flower Soil" },
             new("Timber") { [Bed] = "Rubble", [Grass] = "Fertile Springlands Dirt", [Trim] = "Rough Wood Block", [Flowers] = "Flower Soil" },
-        ], lift: -3, shore: 4),
+        ], lift: -3, shore: 4, uneven: 3),
         new("Bathing Pool", Deck, Deck, gate: 0,
         [
             new("Pool Edge", RoadBoxKind.Curb, 0, 1, 0, 1, Trim, Mirror: false, FillToGround: true, CarveAbove: true),

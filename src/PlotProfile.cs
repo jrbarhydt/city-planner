@@ -86,6 +86,10 @@ public sealed class PlotProfile
     public const int MinShoreCells = 2;
     public const int MaxShoreCells = 16;
     public const int MinPondCells = 2; // how deep its water is
+    public const int MinWaterCells = -1; // up to the brim
+    public const int MaxWaterCells = 8;
+    public const int MostUneven = 10;
+    public const int UsualUneven = 5;
 
     public byte FallbackMaterial { get; }
     public byte PadMaterial { get; set; }
@@ -106,6 +110,10 @@ public sealed class PlotProfile
     /// <summary>Above 0 it's a pond: how far its shore slopes from the edge to the bed. The pad is its bed, as deep under
     /// the water as the plot is lowered, and the foundation its shore.</summary>
     public int ShoreCells { get; set; }
+    /// <summary>How far a pond's water is lowered. At 0 it lies half a metre below the lowest place of the shore.</summary>
+    public int WaterDownCells { get; private set; }
+    /// <summary>How uneven a pond's edge and shore are, from 0 to <see cref="MostUneven"/>.</summary>
+    public int Uneven { get; set; }
     public List<CrossSectionBox> PerimeterBoxes { get; }
 
     public PlotProfile(
@@ -122,7 +130,9 @@ public sealed class PlotProfile
         byte stepMaterial = 0,
         bool posts = false,
         bool stepsInside = false,
-        int shoreCells = 0)
+        int shoreCells = 0,
+        int waterDownCells = 0,
+        int uneven = UsualUneven)
     {
         FallbackMaterial = fallbackMaterial;
         PadMaterial = padMaterial;
@@ -138,10 +148,20 @@ public sealed class PlotProfile
         Posts = posts;
         StepsInside = stepsInside;
         ShoreCells = shoreCells <= 0 ? 0 : Math.Clamp(shoreCells, MinShoreCells, MaxShoreCells);
+        WaterDownCells = IsPond ? Math.Clamp(waterDownCells, MinWaterCells, MaxWaterCells) : 0;
+        Uneven = IsPond ? Math.Clamp(uneven, 0, MostUneven) : 0;
     }
 
     public bool IsPond => ShoreCells > 0;
     public int PondDepthCells => Math.Clamp(-ElevationOffsetCells, MinPondCells, -MinOffsetCells);
+    public string WaterLevelText => $"{-(WaterDownCells + 1) * 0.5f:0.#} m";
+    /// <summary>Raises or lowers a pond's water. Its bed stays where it is, unless the water would get too shallow or too deep.</summary>
+    public void SetWater(int downCells)
+    {
+        var bed = WaterDownCells + PondDepthCells;
+        WaterDownCells = Math.Clamp(downCells, MinWaterCells, MaxWaterCells);
+        ElevationOffsetCells = ClampOffset(WaterDownCells - bed);
+    }
     /// <summary>How far down or up the pad can go.</summary>
     public int ClampOffset(int cells) => Math.Clamp(cells, MinOffsetCells, IsPond ? -MinPondCells : MaxOffsetCells);
 
@@ -279,7 +299,7 @@ public sealed class PlotProfile
         ElevationOffsetCells,
         GateWidthCells,
         PerimeterBoxes.Select(b => b with { }).ToList(),
-        Steps, StepMaterial, Posts, StepsInside, ShoreCells);
+        Steps, StepMaterial, Posts, StepsInside, ShoreCells, WaterDownCells, Uneven);
 
     public string FormatData()
     {
@@ -295,7 +315,9 @@ public sealed class PlotProfile
             StepMaterial.ToString(CultureInfo.InvariantCulture),
             Posts ? "1" : "0",
             StepsInside ? "1" : "0",
-            ShoreCells.ToString(CultureInfo.InvariantCulture));
+            ShoreCells.ToString(CultureInfo.InvariantCulture),
+            WaterDownCells.ToString(CultureInfo.InvariantCulture),
+            Uneven.ToString(CultureInfo.InvariantCulture));
         var boxes = string.Join(";", PerimeterBoxes.Take(MaxPerimeterBoxes).Select(b => b.Clamped().Format()));
         return $"{header}##{boxes}";
     }
@@ -336,7 +358,9 @@ public sealed class PlotProfile
         }
 
         profile = new PlotProfile(fallbackMaterial, padMat, foundMat, padThick, fillGround, carveAbove, elevOff, gateW, boxes, steps, stepMat, h.Length >= 10 && h[9] == "1",
-            h.Length >= 11 && h[10] == "1", h.Length >= 12 && int.TryParse(h[11], CultureInfo.InvariantCulture, out var shore) ? shore : 0);
+            h.Length >= 11 && h[10] == "1", h.Length >= 12 && int.TryParse(h[11], CultureInfo.InvariantCulture, out var shore) ? shore : 0,
+            h.Length >= 13 && int.TryParse(h[12], CultureInfo.InvariantCulture, out var down) ? down : 0,
+            h.Length >= 14 && int.TryParse(h[13], CultureInfo.InvariantCulture, out var uneven) ? uneven : UsualUneven);
         return true;
     }
 

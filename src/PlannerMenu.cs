@@ -675,8 +675,8 @@ internal sealed partial class PlannerMode
     }
 
     /// <summary>A pond's shore, on whole cells.</summary>
-    private static List<RoadPoint> PondLine(List<RoadPoint> corners) =>
-        [.. PondGeometry.Outline(corners).Select(p => new RoadPoint((int)MathF.Round(p.X), (int)MathF.Round(p.Z))).Distinct()];
+    private static List<RoadPoint> PondLine(List<RoadPoint> corners, PlotProfile p) =>
+        [.. PondGeometry.Outline(corners, p.Uneven).Select(p => new RoadPoint((int)MathF.Round(p.X), (int)MathF.Round(p.Z))).Distinct()];
 
     private void DrawPlannedPlotsOverlay(
         UiDraw ui, PlannerClientConfig s, DecodedMap map,
@@ -691,13 +691,13 @@ internal sealed partial class PlannerMode
         if (!IsDraggingHandle && _activePlotPoints.Count > 0 && cursorCell is { } cur)
         {
             var target = new RoadPoint(cur.WorldX, cur.WorldZ);
-            if (PlotProfile.FromConfig(s).IsPond)
+            if (PlotProfile.FromConfig(s) is { IsPond: true } drawn)
             {
                 List<RoadPoint> corners = s.PolygonPlots ? [.. _activePlotPoints] : PlotShape.FromRectangle(_activePlotPoints[0], target).Points;
                 if (s.PolygonPlots && corners[^1] != target) corners.Add(target);
                 if (corners.Count >= 3 && PlotGeometry.PolygonAreaCells(corners) >= 4f)
                 {
-                    var shore = PondLine(corners);
+                    var shore = PondLine(corners, drawn);
                     for (var i = 0; i < shore.Count; i++)
                         DrawGuideLine(ui, map, shore[i], shore[(i + 1) % shore.Count], drawX, drawY, drawW, drawH, u0, v0, u1, v1, White);
                 }
@@ -765,7 +765,7 @@ internal sealed partial class PlannerMode
                 : isEdgeHov
                     ? White
                     : new Color(184, 242, 192, 210);
-            var line = pp.Profile.IsPond ? PondLine(plot.Points) : plot.Points;
+            var line = pp.Profile.IsPond ? PondLine(plot.Points, pp.Profile) : plot.Points;
             for (var i = 0; i < line.Count; i++)
                 DrawGuideLine(ui, map, line[i], line[(i + 1) % line.Count], drawX, drawY, drawW, drawH, u0, v0, u1, v1, outlineCol);
 

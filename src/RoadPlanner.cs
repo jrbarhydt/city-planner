@@ -39,7 +39,11 @@ internal sealed partial class RoadPlanner(
         WorldPosition At,
         PaidCell[] PaidCells,
         PlannedItems? PlanBefore = null, // when it was a part of a plan
-        PlannedItems? Rest = null);      // what stayed planned then
+        PlannedItems? Rest = null)       // what stayed planned then
+    {
+        /// <summary>Where a canal, moat or pond that was changed or deleted had its water.</summary>
+        public List<CellBox> WaterBefore { get; init; } = [];
+    }
 
     private readonly record struct MaterialDemand(byte MaterialId, uint ItemId, int ItemsNeeded);
 
@@ -75,6 +79,8 @@ internal sealed partial class RoadPlanner(
         public List<PaidCell> PaidCells { get; init; } = [];
         public BuildPatchSet? Patches { get; init; }
         public List<CellBox> WaterRuns { get; init; } = [];
+        /// <summary>Everything that was dug out for the canals, moats and ponds that are being changed.</summary>
+        public List<CellBox> WasDug { get; init; } = [];
         public List<CellBox> OldWater { get; init; } = [];
         public HashSet<long> ReplacedEntryIds { get; init; } = [];
         public List<PlannerRegistry.BuiltItemCapture> NetworkCaptures { get; init; } = [];
@@ -337,6 +343,7 @@ internal sealed partial class RoadPlanner(
             Build.CellOf(new WorldPosition(baseZone.Center.X - baseZone.Half.X, baseZone.Center.Y - baseZone.Half.Y, baseZone.Center.Z - baseZone.Half.Z)),
             Build.CellOf(new WorldPosition(baseZone.Center.X + baseZone.Half.X - 0.01, baseZone.Center.Y + baseZone.Half.Y - 0.01, baseZone.Center.Z + baseZone.Half.Z - 0.01)));
 
+        var waterBefore = await WetIn(oldWater);
         long journalId = 0;
         if (reverted > 0 || oldWater.Count > 0)
         {
@@ -368,12 +375,13 @@ internal sealed partial class RoadPlanner(
             if (abortReason is not null)
             {
                 if (journalId != 0) await Build.UndoEntry(journalId);
+                await PourBack(player.Entity, waterBefore);
                 return new RoadBuildResult(req.Seq, false, abortReason, 0, 0, 0, UndoCount(player.Entity));
             }
         }
 
         if (journalId != 0)
-            RememberBuild(player.Entity, new BuiltRoad(journalId, [], pos, []));
+            RememberBuild(player.Entity, new BuiltRoad(journalId, [], pos, []) { WaterBefore = waterBefore });
         registry.RecordBlueprintBuild(journalId, [req.EntryId], []);
         sw.Stop();
         log.Info($"player {player.Entity.Value}: removed network item #{req.EntryId} ({rec.StyleName}), reverted {reverted} voxels (kept {kept} player edits), journal {journalId} in {sw.Elapsed.TotalMilliseconds:0.0} ms");
@@ -530,9 +538,11 @@ internal sealed partial class RoadPlanner(
                 Label = $"city-planner {buildKindLabel}",
             };
 
+            var waterBefore = await WetIn(eval.WasDug);
             long journalId;
             long totalChanged = 0;
             double totalWaterAdded = 0;
+            var isFull = true;
             var ticks = 1;
             string? abortReason = null;
             using (var tx = Build.BeginTransaction(options))
@@ -567,34 +577,7 @@ internal sealed partial class RoadPlanner(
                             ColumnsPerStep = 32,
                         };
 
-                        var waterRefusedRuns = 0;
-                        string? firstWaterRefusal = null;
-                        foreach (var run in eval.WaterRuns)
-                        {
-                            if (Players.Find(player.Entity) is null)
-                            {
-                                abortReason = "Player left during water fill.";
-                                break;
-                            }
-                            var wr = await Water.Fill(run, waterOpts);
-                            totalWaterAdded += wr.CellsAdded;
-                            if (!wr.Ok)
-                            {
-                                waterRefusedRuns++;
-                                firstWaterRefusal ??= $"{run}: {wr.Reason}";
-                                if (wr.Reason.Contains("server stopped", StringComparison.OrdinalIgnoreCase))
-                                {
-                                    abortReason = wr.Reason;
-                                    break;
-                                }
-                            }
-                        }
-                        if (eval.WaterCellsToFill > 0 && (waterRefusedRuns > 0 || totalWaterAdded < eval.WaterCellsToFill * 0.5))
-                        {
-                            log.Info($"player {player.Entity.Value}: water fill summary: {eval.WaterRuns.Count} run(s), " +
-                                     $"requested {eval.WaterCellsToFill} cells, added {totalWaterAdded:0.#}, refused {waterRefusedRuns}" +
-                                     (firstWaterRefusal is not null ? $" (first: {firstWaterRefusal})" : ""));
-                        }
+                        (abortReason, totalWaterAdded, isFull) = await Pour(eval.WaterRuns, waterOpts, player.Entity, "build");
                     }
                 }
                 catch (Exception e)
@@ -611,6 +594,7 @@ internal sealed partial class RoadPlanner(
             {
                 if (journalId != 0)
                     await Build.UndoEntry(journalId);
+                await PourBack(player.Entity, waterBefore);
                 await ledger.Rollback();
                 return new RoadBuildResult(seq, false, abortReason, 0, 0, 0, UndoCount(player.Entity));
             }
@@ -622,7 +606,7 @@ internal sealed partial class RoadPlanner(
             }
 
             built = true;
-            RememberBuild(player.Entity, new BuiltRoad(journalId, paidItems, eval.At, [.. eval.PaidCells], planBefore));
+            RememberBuild(player.Entity, new BuiltRoad(journalId, paidItems, eval.At, [.. eval.PaidCells], planBefore) { WaterBefore = waterBefore });
             registry.RecordBlueprintBuild(journalId, eval.ReplacedEntryIds, eval.NetworkCaptures, eval.Given);
             sw.Stop();
 
@@ -645,6 +629,7 @@ internal sealed partial class RoadPlanner(
                     ? $"Crafted {totalCrafted} & built {metricLabel} ({totalPaid} items{waterBadge})."
                     : $"Built {metricLabel} ({totalPaid} items{waterBadge}).";
 
+            if (!isFull) summary += " Not all of the water went in yet.";
             return new RoadBuildResult(seq, true, summary, eval.CellsToPlace, eval.CellsToCarve, totalPaid, UndoCount(player.Entity));
         }
         catch (Exception e)
@@ -687,7 +672,8 @@ internal sealed partial class RoadPlanner(
         var drainingMats = new List<string>();
         void NoteDrain(byte material)
         {
-            if (Water.BehaviourOf(material) is not (WaterBehaviour.SlowDrain or WaterBehaviour.FastDrain or WaterBehaviour.Boil)) return;
+            // Soils take up a little of the water that first spreads over them, but what stands on them stays.
+            if (Water.BehaviourOf(material) is not WaterBehaviour.Boil) return;
             var itemId = catalog.ItemIdFor(material);
             var name = itemId != 0 ? Items.DisplayName(new ItemId(itemId)) ?? $"Mat {material}" : $"Mat {material}";
             if (!drainingMats.Contains(name)) drainingMats.Add(name);
@@ -758,7 +744,7 @@ internal sealed partial class RoadPlanner(
         if (anyWater && !Water.Available)
             waterWarning = "Water filling is unavailable on this server (channels will be carved dry).";
         else if (drainingMats.Count > 0)
-            waterWarning = $"Water soaks away through {string.Join(" and ", drainingMats)}. Stone, rubble and building blocks hold it.";
+            waterWarning = $"Water boils away on {string.Join(" and ", drainingMats)}.";
 
         // Collect any previously built Network items being updated/replaced in this blueprint.
         var replacedIds = new HashSet<long>();
@@ -1824,9 +1810,10 @@ internal sealed partial class RoadPlanner(
             networkCaptures.AddRange(chainCaptures.Where(c => RoadGeometry.IsFloatingProfile(c.Chain!.Profile)));
         }
 
-        List<CellBox> oldWater = [];
+        List<CellBox> oldWater = [], wasDug = [];
         if (buildPatches && Water.Available && taken.Wet.Count > 0)
         {
+            wasDug = OldWaterRuns(taken.Wet, [], baseMin, baseMax);
             var stays = new HashSet<(int X, int Y, int Z)>();
             foreach (var (x, z, lo, hi) in waterCols!)
                 for (var y = lo; y < hi; y++) stays.Add((x, y, z));
@@ -1871,6 +1858,7 @@ internal sealed partial class RoadPlanner(
             Patches = patches,
             WaterRuns = waterRuns,
             OldWater = oldWater,
+            WasDug = wasDug,
             ReplacedEntryIds = replacedIds,
             NetworkCaptures = networkCaptures,
             Given = given,
@@ -1929,6 +1917,7 @@ internal sealed partial class RoadPlanner(
 
         list.RemoveAt(list.Count - 1);
         registry.RemoveJournal(last.JournalId);
+        await PourBack(player.Entity, last.WaterBefore);
 
         var takenOut = new HashSet<PaidCell>(standing.Keys);
         if (standing.Count > 0)
@@ -2000,6 +1989,123 @@ internal sealed partial class RoadPlanner(
 
     private static bool HasAnyOf(PlannedItems plan, List<PlannedChain> chains, List<PlannedPlot> plots) =>
         chains.Any(c => plan.Chains.Any(p => PlannerRegistry.IsSame(p, c))) || plots.Any(q => plan.Plots.Any(p => PlannerRegistry.IsSame(p, q)));
+
+    // ---- Water ----
+
+    /// <summary>
+    /// Fills <paramref name="runs"/> until they are full. The game's water sees dug ground a little late, and takes no
+    /// water where it still sees the old ground, one water tile at a time. So what is missing is poured again a moment later.
+    /// </summary>
+    /// <returns>Why the build has to stop, how much was added in cells, and whether it's full.</returns>
+    private async Task<(string? Stopped, double Added, bool Full)> Pour(List<CellBox> runs, WaterOptions options, EntityId player, string what)
+    {
+        const int ticksBetween = 10, most = 40, patience = 4;
+        const double nearly = 0.03; // what the game says about a full cell isn't more exact than this
+        var watch = Stopwatch.StartNew();
+        var room = runs.Sum(r => (double)r.SizeX * r.SizeY * r.SizeZ);
+        double added = 0, missing = 0, firstMissing = 0, least = double.MaxValue;
+        var leastAt = 1;
+        var refusals = 0;
+        string? refusal = null;
+        var toFill = runs;
+        var round = 1;
+        for (; ; round++)
+        {
+            foreach (var run in toFill)
+            {
+                if (Players.Find(player) is null) return ("Player left during water fill.", added, false);
+                var poured = await Water.Fill(run, options);
+                added += poured.CellsAdded;
+                if (poured.Ok) continue;
+                refusals++;
+                refusal ??= $"{run}: {poured.Reason}";
+                if (poured.Reason.Contains("server stopped", StringComparison.OrdinalIgnoreCase)) return (poured.Reason, added, false);
+            }
+            (missing, toFill) = await Missing(runs);
+            if (round == 1) firstMissing = missing;
+            if (missing < least * 0.95) (least, leastAt) = (missing, round);
+            // If it runs out somewhere, more of it doesn't help.
+            if (missing <= 1 || (missing <= room * nearly && round - leastAt >= patience) || round == most || added > room * 2) break;
+            for (var i = 0; i < ticksBetween; i++) await scheduler.NextTick();
+        }
+        var full = missing <= Math.Max(1, room * nearly);
+        if (round > 1 || refusals > 0)
+            log.Info($"player {player.Value}: water for {what}: room for {room:0} cells, added {added:0.#}, missing {firstMissing:0} at first and {missing:0} " +
+                     $"after {round} times in {watch.Elapsed.TotalSeconds:0.0} s, refused {refusals}{(refusal is null ? "" : $" (first: {refusal})")}");
+        return (null, added, full);
+    }
+
+    /// <summary>The water that was there before a build or a deletion: undoing brings back the ground, but often not the water.</summary>
+    private async Task PourBack(EntityId player, List<CellBox> runs)
+    {
+        if (runs.Count == 0 || !Water.Available) return;
+        // The build it belongs to has its own record of this water, so undoing that one takes it out.
+        await Pour(runs, new WaterOptions
+        {
+            Actor = player, Flags = BuildFlags.InBases | BuildFlags.GameSave | BuildFlags.RespectZones, Journal = false, Label = "city-planner undo", ColumnsPerStep = 32,
+        }, player, "undo");
+    }
+
+    /// <summary>How much water <paramref name="runs"/> still lack, in cells, and which of them.</summary>
+    private async Task<(double Cells, List<CellBox> Runs)> Missing(List<CellBox> runs)
+    {
+        long units = 0;
+        var lacking = new List<CellBox>();
+        await EachColumn(runs, (run, x, cells, water) =>
+        {
+            long lacks = 0;
+            for (var y = 0; y < run.SizeY; y++)
+                if (cells[y * run.SizeX + x] is { IsAir: true, IsBuilding: false }) lacks += Math.Max(0, Water.UnitsPerCell - water[y]);
+            units += lacks;
+            if (lacks > 0 && (lacking.Count == 0 || lacking[^1] != run)) lacking.Add(run);
+        });
+        return (units / (double)Water.UnitsPerCell, lacking);
+    }
+
+    /// <summary>Where there is water in <paramref name="runs"/>.</summary>
+    private async Task<List<CellBox>> WetIn(List<CellBox> runs)
+    {
+        if (runs.Count == 0 || !Water.Available) return [];
+        var wet = new List<(int X, int Z, int YMin, int YMax)>();
+        await EachColumn(runs, (run, x, _, water) =>
+        {
+            for (var y = 0; y < run.SizeY; y++)
+            {
+                if (water[y] < Water.UnitsPerCell / 2) continue;
+                var from = y;
+                while (y + 1 < run.SizeY && water[y + 1] >= Water.UnitsPerCell / 2) y++;
+                wet.Add((run.X + x, run.Z, run.Y + from, run.Y + y + 1));
+            }
+        });
+        return CoalesceWaterRuns(wet);
+    }
+
+    /// <summary>Reads the ground and the water of each column. One that can't be read is left out.</summary>
+    private async Task EachColumn(List<CellBox> runs, Action<CellBox, int, Voxel[], IReadOnlyList<ushort>> seen)
+    {
+        var slice = Stopwatch.StartNew();
+        foreach (var run in runs)
+        {
+            if (!Build.TryRead(run, out var cells)) continue;
+            for (var x = 0; x < run.SizeX; x++)
+            {
+                if (slice.Elapsed.TotalMilliseconds >= SliceMs)
+                {
+                    await scheduler.NextTick();
+                    slice.Restart();
+                }
+                var column = Water.Column(run.X + x, run.Z, run.Y, run.Y + run.SizeY);
+                // Only so much water can be read in one tick.
+                for (var i = 0; i < 20 && !column.Ok; i++)
+                {
+                    await scheduler.NextTick();
+                    slice.Restart();
+                    column = Water.Column(run.X + x, run.Z, run.Y, run.Y + run.SizeY);
+                }
+                if (column.Ok) seen(run, x, cells, column.Units);
+            }
+        }
+    }
 
     // ---- Helpers ----
 

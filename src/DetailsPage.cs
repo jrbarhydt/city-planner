@@ -350,7 +350,7 @@ internal sealed partial class PlannerMode
     // ---- the small picture in the corner ----
 
     private (float W, float H) InsetSize(Draft d) =>
-        d.Road is { IsBridge: true } ? (330, 146) : _edited is PlannedPlot ? (226, 172) : default;
+        d.Road is { IsBridge: true } ? (330, 146) : _edited is PlannedPlot || d.Plot is { IsPond: true } ? (226, 172) : default;
 
     private void DrawInset(Draft d, float right, float y)
     {
@@ -359,6 +359,7 @@ internal sealed partial class PlannerMode
         var x = right - w;
         _g.Box(x, y, w, h, GameLook.Page, GameLook.Trim);
         if (d.Road is { } bridge) DrawBridgeFromSide(bridge, x + 1, y + 1, w - 2, h - 2);
+        else if (d.Plot is { IsPond: true } pond) DrawPondFromAbove((_edited as PlannedPlot)?.Shape.Points, pond, x, y, w, h);
         else if (_edited is PlannedPlot plot) DrawPlotFromAbove(plot, x, y, w, h);
     }
 
@@ -390,6 +391,27 @@ internal sealed partial class PlannerMode
         g.Text("From the side", x + 10, y + 15, 15, GameLook.Sub);
     }
 
+    /// <summary>The pond as it gets built on level ground, seen from above. One that isn't drawn yet has a made-up shape.</summary>
+    private void DrawPondFromAbove(IReadOnlyList<RoadPoint>? drawn, PlotProfile p, float x, float y, float w, float h)
+    {
+        var points = drawn is { Count: >= 3 } ? drawn : PondGeometry.Example;
+        var g = _g;
+        const float dot = 2;
+        int x0 = points.Min(c => c.CellX), x1 = points.Max(c => c.CellX), z0 = points.Min(c => c.CellZ), z1 = points.Max(c => c.CellZ);
+        var scale = Math.Min((w - 26) / Math.Max(1, x1 - x0), (h - 66) / Math.Max(1, z1 - z0));
+        int across = Math.Max(1, (int)((x1 - x0) * scale / dot)), rows = Math.Max(1, (int)((z1 - z0) * scale / dot));
+        var key = string.Join(',', points.Select(c => $"{c.CellX - x0} {c.CellZ - z0}")) + $"|{p.ShoreCells} {p.PondDepthCells} {p.WaterDownCells} {p.Uneven}|{across}";
+        if (key != _fromAbove.Key) _fromAbove = (key, PondGeometry.FromAbove(points, p, x0, z1, dot / scale, across, rows));
+
+        float left = x + (w - across * dot) / 2, top = y + 31 + (h - 66 - rows * dot) / 2;
+        foreach (var (row, from, to, water) in _fromAbove.Runs)
+            g.Rect(left + from * dot, top + row * dot, (to - from) * dot, dot, water == 0 ? ZoneFoundFill : WaterByDepth[water - 1]);
+        g.Text($"{(x1 - x0) * 0.5f:0.#} \u00d7 {(z1 - z0) * 0.5f:0.#} m", x + w / 2, y + 16, 15.5f, GameLook.Ink, align: 0.5f);
+        g.Text(drawn is null ? "An example" : "Reshape it on the map", x + w / 2, y + h - 17, 14.5f, GameLook.Info, align: 0.5f);
+    }
+    private (string Key, List<(int Row, int From, int To, int Water)> Runs) _fromAbove = ("", []);
+    private static readonly Color[] WaterByDepth = [new(74, 178, 232, 255), ZoneWaterFill, new(28, 128, 190, 255), new(20, 100, 154, 255)];
+
     private void DrawPlotFromAbove(PlannedPlot plot, float x, float y, float w, float h)
     {
         var points = plot.Shape.Points;
@@ -400,27 +422,12 @@ internal sealed partial class PlannerMode
         float left = x + (w - (x1 - x0) * scale) / 2, bottom = y + 36 + (h - 78 + (z1 - z0) * scale) / 2;
         Vector2 At(float cx, float cz) => new(left + (cx - x0) * scale, bottom - (cz - z0) * scale);
 
-        var pond = plot.Profile.IsPond;
-        if (pond)
-        {
-            var line = PondGeometry.Outline(points);
-            for (var i = 0; i < line.Count; i++)
-            {
-                Vector2 a = At(line[i].X, line[i].Z), b = At(line[(i + 1) % line.Count].X, line[(i + 1) % line.Count].Z);
-                var dots = Math.Max(1, (int)(Vector2.Distance(a, b) / 2.5f));
-                for (var k = 0; k < dots; k++)
-                {
-                    var p = Vector2.Lerp(a, b, k / (float)dots);
-                    g.Rect(p.X - 2, p.Y - 2, 4, 4, ZoneWaterFill);
-                }
-            }
-        }
-        else if (plot.Shape.IsRectangle)
+        if (plot.Shape.IsRectangle)
         {
             var corner = At(x0, z1);
             g.Rect(corner.X, corner.Y, (x1 - x0) * scale, (z1 - z0) * scale, ZonePlotPadFill.WithAlpha(90));
         }
-        for (var i = 0; i < points.Count && !pond; i++)
+        for (var i = 0; i < points.Count; i++)
         {
             Vector2 a = At(points[i].CellX, points[i].CellZ), b = At(points[(i + 1) % points.Count].CellX, points[(i + 1) % points.Count].CellZ);
             var dots = Math.Max(1, (int)(Vector2.Distance(a, b) / 2.5f));
@@ -437,7 +444,7 @@ internal sealed partial class PlannerMode
                 g.Box(p.X - 6, p.Y - 6, 12, 12, GameLook.Info, GameLook.FocusInk);
             }
         g.Text($"{(x1 - x0) * 0.5f:0.#} \u00d7 {(z1 - z0) * 0.5f:0.#} m", x + w / 2, y + 16, 15.5f, GameLook.Ink, align: 0.5f);
-        g.Text(pond ? "Reshape it on the map" : "Move gates on the map", x + w / 2, y + h - 17, 14.5f, GameLook.Info, align: 0.5f);
+        g.Text("Move gates on the map", x + w / 2, y + h - 17, 14.5f, GameLook.Info, align: 0.5f);
     }
 
     // ---- middle: materials ----

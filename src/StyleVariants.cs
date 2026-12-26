@@ -196,8 +196,9 @@ internal sealed class RoadStyle(string name, LayoutPart[] parts, StyleVariant[] 
 /// <param name="gate">How wide the gate is, in cells of 0.5 m.</param>
 /// <param name="lift">How far the plot is above or below the ground, in cells. A pond's water is that deep.</param>
 /// <param name="shore">Above 0 it's a pond: how wide its sloping shore is, in cells. Its foundation is the shore.</param>
+/// <param name="uneven">How uneven a pond's edge is, from 0 to 10.</param>
 internal sealed class PlotStyle(string name, Use pad, Use foundation, int gate, LayoutPart[] parts, StyleVariant[] own, StyleVariant[]? fit = null,
-    int lift = 0, int padThickness = 1, bool posts = false, string was = "", int shore = 0) : PlanStyle(name, own, fit, was)
+    int lift = 0, int padThickness = 1, bool posts = false, string was = "", int shore = 0, int uneven = 0) : PlanStyle(name, own, fit, was)
 {
     public LayoutPart[] Parts => parts;
 
@@ -220,6 +221,7 @@ internal sealed class PlotStyle(string name, Use pad, Use foundation, int gate, 
             gateWidthCells: gate,
             perimeterBoxes: boxes,
             posts: posts,
-            shoreCells: shore);
+            shoreCells: shore,
+            uneven: uneven);
     }
 }

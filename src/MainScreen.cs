@@ -726,13 +726,21 @@ internal sealed partial class PlannerMode
             }
             if (plot.IsPond)
             {
-                var deeper = Step("L.depth", Icon.Offset, "Depth", $"{plot.PondDepthCells * 0.5f:0.#} m", plot.PondDepthCells > PlotProfile.MinPondCells, plot.PondDepthCells < -PlotProfile.MinOffsetCells);
+                var higher = Step("L.water", Icon.Canal, "Water level", plot.WaterLevelText, plot.WaterDownCells < PlotProfile.MaxWaterCells, plot.WaterDownCells > PlotProfile.MinWaterCells);
+                g.Tooltip("How high the water stands, from the lowest point of the shore");
+                var deeper = Step("L.depth", Icon.Depth, "Depth", $"{plot.PondDepthCells * 0.5f:0.#} m", plot.PondDepthCells > PlotProfile.MinPondCells, plot.PondDepthCells < -PlotProfile.MinOffsetCells);
                 var shore = Step("L.shore", Icon.Width, "Shore", $"{plot.ShoreCells * 0.5f:0.#} m", plot.ShoreCells > PlotProfile.MinShoreCells, plot.ShoreCells < PlotProfile.MaxShoreCells);
-                if (deeper != 0 || shore != 0)
+                g.Row("L.uneven", x, y, w, Icon.Polygon, "Uneven edge");
+                var uneven = g.Slider("L.uneven", right - 146, y + 5, 146, 36, plot.Uneven, PlotProfile.MostUneven, $"{plot.Uneven * 100 / PlotProfile.MostUneven}%");
+                y += GameLook.RowHeight;
+                if (higher != 0 || deeper != 0 || shore != 0 || uneven != plot.Uneven)
                 {
+                    var sliding = uneven != plot.Uneven;
+                    if (higher != 0) plot.SetWater(plot.WaterDownCells - higher);
+                    plot.Uneven = uneven;
                     plot.ElevationOffsetCells = plot.ClampOffset(plot.ElevationOffsetCells - deeper);
                     plot.ShoreCells += shore;
-                    ApplyPlotProfileChange(s, plot, immediatePreview: true, presetName: null);
+                    ApplyPlotProfileChange(s, plot, immediatePreview: !sliding, presetName: null);
                 }
                 return y;
             }

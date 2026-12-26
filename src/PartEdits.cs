@@ -228,11 +228,13 @@ internal sealed partial class PlannerMode
                 {
                     plot.PadFoundationMaterial = old.PadFoundationMaterial;
                     plot.ShoreCells = old.ShoreCells;
+                    plot.Uneven = old.Uneven;
                     continue;
                 }
                 plot.PadMaterial = old.PadMaterial;
                 plot.PadThicknessCells = old.PadThicknessCells;
                 plot.CarvePadAbove = old.CarvePadAbove;
+                plot.SetWater(old.WaterDownCells);
                 plot.ElevationOffsetCells = old.ElevationOffsetCells;
             }
         }
@@ -245,8 +247,8 @@ internal sealed partial class PlannerMode
         var material = MaterialOfPart(d, part) ?? 0;
         return part switch
         {
-            PartPad => (material, d.Plot!.PadThicknessCells, d.Plot.CarvePadAbove, d.Plot.FillPadToGround, d.Plot.ElevationOffsetCells),
-            PartFoundation => (material, d.Plot!.FillPadToGround, d.Plot.ShoreCells),
+            PartPad => (material, d.Plot!.PadThicknessCells, d.Plot.CarvePadAbove, d.Plot.FillPadToGround, d.Plot.ElevationOffsetCells, d.Plot.WaterDownCells),
+            PartFoundation => (material, d.Plot!.FillPadToGround, d.Plot.ShoreCells, d.Plot.Uneven),
             PartSteps => (material, d.Plot!.Steps, d.Plot.StepsInside),
             PartPiers => (material, d.Road!.Bridge!.PierSpacingCells, d.Road.Bridge.PierWidthCells),
             _ => d.Parts[part] with { MaterialId = material },

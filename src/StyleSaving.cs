@@ -119,8 +119,10 @@ internal sealed partial class PlannerMode
         }
         if (d.Plot is { } now && was.Plot is { } before)
         {
+            if (now.WaterDownCells != before.WaterDownCells) return now.WaterDownCells < before.WaterDownCells ? "Higher Water" : "Lower Water";
             if (now.IsPond && now.ElevationOffsetCells != before.ElevationOffsetCells) return $"{Size(now.PondDepthCells)} Deep";
             if (now.ShoreCells != before.ShoreCells) return $"{Size(now.ShoreCells)} Shore";
+            if (now.Uneven != before.Uneven) return now.Uneven < before.Uneven ? "Smoother" : "Wilder";
             if (now.ElevationOffsetCells != before.ElevationOffsetCells)
                 return now.ElevationOffsetCells == 0 ? "Level" : now.ElevationOffsetCells > 0 ? $"Raised {Size(now.ElevationOffsetCells)}" : $"Lowered {Size(-now.ElevationOffsetCells)}";
             for (var i = 0; i < d.Parts.Count; i++)

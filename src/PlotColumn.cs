@@ -77,7 +77,7 @@ internal sealed class PlotColumn
         }
     }
 
-    /// <summary>The bed goes up to the waterline, since most soils let water through, and the shore is above it.</summary>
+    /// <summary>The bed goes up to the waterline, and the shore is above it.</summary>
     private void Pond(PlotColumnEntry col, PlotProfile p)
     {
         int top = col.PadY, level = col.GroundY;

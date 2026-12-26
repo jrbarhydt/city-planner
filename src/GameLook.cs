@@ -459,6 +459,23 @@ internal sealed partial class GameLook : IDisposable
         return result;
     }
 
+    /// <summary>A bar to drag, with its value beside it. Returns the value it has then.</summary>
+    public int Slider(string id, float x, float y, float w, float h, int value, int most, string text)
+    {
+        const float textW = 50;
+        var bar = w - textW;
+        var next = Math.Clamp(value + TakeNudge(id), 0, most);
+        if (TakePress(id)) next = value < most ? value + 1 : 0;
+        var hit = Hit($"{id}.bar", x, y, bar, h);
+        if (hit.Held && _ui.Pointer is { } p) next = Math.Clamp((int)MathF.Round((p.X / K - x - 8) / (bar - 16) * most), 0, most);
+        float cy = y + h / 2 - 1, at = x + 8 + (bar - 16) * next / most;
+        Box(x, cy - 4, bar, 8, Field, FieldEdge);
+        Rect(x + 1, cy - 3, at - x - 1, 6, SelBar);
+        Box(at - 7, cy - 12, 14, 24, hit.Held || hit.Hovered ? Gold : Ink, FocusInk);
+        Text(text, x + w, cy, 18, HasFocus(id) ? FocusInk : Ink, align: 1);
+        return next;
+    }
+
     public void Switch(float right, float cy, bool on, bool enabled = true) =>
         Piece(on ? ArtSheet.SwitchOn : ArtSheet.SwitchOff, right - 56, cy - 13, 56, 26, enabled ? Color.White : new Color(255, 255, 255, 110));
 

@@ -3,7 +3,7 @@
 An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what the first version does and what has to be found out. When it's built and has been played, it goes to Implemented.
 
 ## To Do
-- **Ponds** (built, not played yet): Draw a free shape and get a pond with sloping natural shores and a depth. On a slope the lowest point of the shore sets the water level, and the uphill side becomes a bank. Stone, rubble and building blocks hold water, dirt and sand don't.
+- **Ponds** (built, played once): Draw a free shape and get a pond with sloping natural shores, a depth, a water level and an edge from smooth to wild. On a slope the lowest point of the shore sets the water level, and the uphill side becomes a bank. Any ground holds the water, dirt and sand too.
   - *Later:* an island, a pond joined to a canal, and a pond as the middle of a cloister garden.
 - **Arcades and cloisters:**
   - *First, arcades:* a roof over a sidewalk, quay or bridge, on posts or arches at even distances. The spaced piers of the bridges are a start, and roof tiles would suit it. Where roads cross, the arcade has to stop or go around the corner.
@@ -56,7 +56,14 @@ An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what t
 - **Parallel roads & canals:** Draw one spline and automatically lay a parallel road, promenade, or twin canal at a configurable lateral offset.
 - **Marquee select, move, rotate & duplicate (Move It style):** Box-select multiple planned or built roads, canals, bridges, and plots to reposition, rotate, or stamp copies of whole blocks/courtyards.
 - **Align heights tool:** Pick a reference road, canal, or plot and match other selected items to its exact elevation for level terraces and courtyards.
-- **Terrain tools (Extra Landscaping / Surface Painter style):** Top-down map brushes to flatten, level to a sampled height, smooth slopes, and paint ground/surface materials directly onto terrain.
+- **Terrain tool:** A fifth tool next to Roads, Canals, Bridges and Plots that shapes the ground itself, on the map and in the 3D view, with a preview, a cost and undo like everything else.
+  - *Brushes:* raise and lower, level to a height picked from the map, smooth, and an even slope between two points. A size, a strength, and an edge from soft to hard.
+  - *Paint the ground:* grass, gravel, dirt, sand or moss with a brush, without changing its height. Also a mix of two or three that are scattered.
+  - *Fill a hollow:* click a low place, slide the water level up and down while the map shows the shoreline, and fill it. It says where the water would run out.
+  - *Draw a stream:* click points and get a winding bed that follows the ground downhill, with the uneven edge that ponds have. Later with a small fall where it drops.
+  - *While shaping:* contour lines, the height under the pointer, and how much is dug and how much is filled.
+  - *What people use in city builders (December 2026):* Cities: Skylines: Extra Landscaping Tools has 2.4 million subscribers (brushes for terrain, water and trees) and Surface Painter 1.2 million, far more than mods that only do water, tides or rain. In Cities: Skylines II, Water Features (streams and lakes with a chosen water level) is among the well-known ones. Citystate Metropolis: Lake It (fill a hollow, with a preview of the shoreline and a water level) has the most subscribers of its water mods, and contour lines have a mod of their own. So: brushes and painting first, then filling a hollow, then streams.
+  - *To find out:* how large an area can be shaped at once without a pause, whether ground that is taken away should be given to the player, and what happens to trees, buildings and what the planner built there. It could take in the ideas "Align heights tool", "Dry retaining walls" and "Forest & foliage brush".
 - **Forest & foliage brush:** Paint natural clusters of trees, saplings, bushes, and flower beds with configurable density, radius, and mix — plus a brush to clear foliage from build sites.
 - **Building plots snapped along roads or canals:** Snap and/or auto-subdivide rows of equal-sized building plots directly along road or canal edges, with entrance gates automatically placed on the street/quay side.
 - **Auto-staircase for steep roads:** Option to automatically convert steep road segments above walkable slope into stepped grand staircases with side curbs/balustrades.

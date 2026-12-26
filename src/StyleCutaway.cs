@@ -235,18 +235,21 @@ internal sealed partial class PlannerMode
         return 0;
     }
 
-    /// <summary>A pond from its shore to the middle, on level ground: its water lies half a metre below that.</summary>
+    /// <summary>A pond from its shore to the middle, on level ground.</summary>
     private static (float X, float Y) CutPond(List<CutBox> into, PlotProfile p, float reach)
     {
-        const int ground = 1, level = 0;
+        const int ground = 1;
         const float slice = 0.5f;
+        var level = -p.WaterDownCells;
+        float Height(float inside) => PondGeometry.HeightAt(PondGeometry.Sloped(inside, inside, 0, p), ground, level, p);
         float bed = level - p.PondDepthCells, under = bed - 2;
         var foot = p.ShoreCells + 1f; // where the bed begins to be level
+        while (foot < p.ShoreCells + 6 && Height(foot) > bed + 0.01f) foot++;
         into.Add(new(PartNone, -reach, 0, bed, ground, default, Look: CutLook.Opening));
         into.Add(new(PartNone, -reach, 0, bed, level, ZoneWaterFill, 0, CutLook.Water));
         for (var at = foot - slice; at >= 0; at -= slice)
         {
-            var height = PondGeometry.HeightAt(at + slice / 2, ground, level, p);
+            var height = Height(at + slice / 2);
             into.Add(new(height > level ? PartFoundation : PartPad, -at - slice, -at, under, Math.Min(height, level), height > level ? ZonePlotFoundFill : ZonePlotPadFill,
                 p.EffectivePadMaterial, CutLook.Slice, Name: "Pond Bed"));
             if (height > level)
@@ -258,7 +261,7 @@ internal sealed partial class PlannerMode
             var b = p.PerimeterBoxes[i];
             if (b.IsFluidOrAir) continue;
             // What stands in the pond stands on its bed.
-            var on = b.MaxX <= 0 ? PondGeometry.TopCell(PondGeometry.HeightAt(-(b.MinX + b.MaxX) / 2f, ground, level, p)) : 0;
+            var on = b.MaxX <= 0 ? PondGeometry.TopCell(Height(-(b.MinX + b.MaxX) / 2f)) : 0;
             into.Add(new(i, b.MinX, b.MaxX, b.MinY + on, b.MaxY + on, BoxKindColor(b.Kind), p.EffectivePerimeterMaterial(b), Name: b.Name));
         }
         return (Math.Max(p.MaxOuterCells, 0) + 1.5f, ground);

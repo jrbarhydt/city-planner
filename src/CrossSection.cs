@@ -40,6 +40,7 @@ internal sealed partial class PlannerMode
     private Vector2 _cutDragStart; // in cells
     private CrossSectionBox? _cutDragOriginBox;
     private int _padDragFrom;      // the pad's height, or its thickness, when its drag began
+    private PlotProfile? _pondDragFrom;
 
     private readonly List<CutBox> _editBoxes = [];
 
@@ -222,6 +223,7 @@ internal sealed partial class PlannerMode
                 _cutDragMirroredSide = hoverMirrored;
                 _cutDragStart = ToCell(p);
                 _cutDragOriginBox = hover >= 0 ? d.Parts[hover] : null;
+                _pondDragFrom = plot is { IsPond: true } ? plot.Clone() : null;
                 _padDragFrom = plot is null ? 0 : plot.IsPond && hover == PartFoundation ? plot.ShoreCells : hoverMode == CutDragMode.Move ? plot.ElevationOffsetCells : plot.PadThicknessCells;
             }
         }
@@ -376,6 +378,8 @@ internal sealed partial class PlannerMode
         if (b.Part == PartPad)
         {
             Handle(mx, by0, CutDragMode.Move);
+            if (b.Look != CutLook.Slice && _editBoxes.Find(o => o.Look == CutLook.Water) is { X1: > float.MinValue } water && water.X1 > water.X0)
+                Handle(mx, toY(water.Y1), CutDragMode.ResizeTop);
             if (_editBoxes.TrueForAll(o => o.Look != CutLook.Slice)) Handle(mx, by1, CutDragMode.ResizeBottom);
             return;
         }
@@ -449,6 +453,8 @@ internal sealed partial class PlannerMode
         {
             switch (part)
             {
+                case PartPad when p.IsPond && mode == CutDragMode.ResizeTop:
+                    return (p.WaterDownCells < 0 ? "Water up to the brim" : $"Water {(p.WaterDownCells + 1) * 0.5f:0.#} m below the shore") + (dragging ? "" : ", drag up or down");
                 case PartFoundation when p.IsPond:
                     return $"Shore {p.ShoreCells * 0.5f:0.#} m wide" + (dragging ? "" : ", drag left or right");
                 case PartPad when mode == CutDragMode.ResizeBottom:
@@ -478,6 +484,12 @@ internal sealed partial class PlannerMode
     /// <summary>The part under the pointer, and what a drag from there does. The chosen part's edges come first.</summary>
     private (int Part, CutDragMode Mode, bool Mirrored) PartAt(Draft d, Vector2 p, Func<float, float> toX, Func<float, float> toY)
     {
+        // The top of a pond's water.
+        if (d.Plot is { IsPond: true } && _editBoxes.Find(b => b.Look == CutLook.Water) is { X1: > float.MinValue } water && water.X1 > water.X0
+            && p.X >= toX(water.X0) && p.X <= toX(water.X1) && MathF.Abs(p.Y - toY(water.Y1)) <= 7
+            && !_editBoxes.Exists(b => b.Look != CutLook.Water && b.Part != PartNone && p.X >= toX(b.X0) && p.X <= toX(b.X1) && p.Y >= toY(b.Y1) && p.Y <= toY(b.Y0)))
+            return (PartPad, CutDragMode.ResizeTop, false);
+
         foreach (var chosenOnly in (ReadOnlySpan<bool>)[true, false])
         {
             for (var i = _editBoxes.Count - 1; i >= 0; i--)
@@ -554,6 +566,16 @@ internal sealed partial class PlannerMode
             var shore = Math.Clamp(_padDragFrom - dx, PlotProfile.MinShoreCells, PlotProfile.MaxShoreCells);
             if (shore == p.ShoreCells) return;
             p.ShoreCells = shore;
+            ApplyDraft(s, d, immediate: false, name: null);
+            return;
+        }
+        if (_cutDragMode == CutDragMode.ResizeTop && _pondDragFrom is { } was)
+        {
+            var next = was.Clone();
+            next.SetWater(was.WaterDownCells - dy);
+            if (next.WaterDownCells == p.WaterDownCells) return;
+            p.SetWater(next.WaterDownCells);
+            p.ElevationOffsetCells = next.ElevationOffsetCells;
             ApplyDraft(s, d, immediate: false, name: null);
             return;
         }
