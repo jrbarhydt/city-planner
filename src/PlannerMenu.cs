@@ -1035,7 +1035,7 @@ internal sealed partial class PlannerMode
         if (_tool == PlannerTool.Roads && !activeProf.IsBridge && s.AutoBridgeEnabled)
         {
             var pieces = BridgeAutoSplit.Analyze(
-                tail, control, target, map, _footprint,
+                tail, control, target, map, RoadSurface(map), _footprint,
                 s.AutoBridgeEnabled, s.AutoBridgeRavines, s.AutoBridgeRavineDepthMetres,
                 roadHalfWidthCells: (int)MathF.Ceiling(activeProf.MaxOuterCells));
             if (pieces.Count > 1 || (pieces.Count == 1 && pieces[0].IsBridge))
@@ -1219,7 +1219,7 @@ internal sealed partial class PlannerMode
     {
         var mapRight = drawX + drawW;
         var mapBottom = drawY + drawH;
-        var stats = RoadGeometry.MeasureSegment(a, control, b, map.SampleWorldSurfaceCellY);
+        var stats = RoadGeometry.MeasureSegment(a, control, b, RoadSurface(map));
         var segColor = profile.IsBridge
             ? new Color(244, 168, 96, 255)
             : profile.LevelElevation

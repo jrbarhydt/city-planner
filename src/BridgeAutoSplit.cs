@@ -19,11 +19,13 @@ internal static class BridgeAutoSplit
     /// Inspects segment <paramref name="a"/>-&gt;<paramref name="b"/> (with optional Bezier <paramref name="control"/>)
     /// and returns 1 piece (normal road) or multiple alternating Road/Bridge pieces when crossing water or ravines.
     /// </summary>
+    /// <param name="surface">How high the road's ends are. The map shows the roof of a built one, but a road goes below it.</param>
     public static List<SplitPiece> Analyze(
         RoadPoint a,
         RoadPoint? control,
         RoadPoint b,
         DecodedMap map,
+        Func<int, int, float?> surface,
         RoadGeometry.MultiFootprint plannedFootprint,
         bool autoBridgeEnabled,
         bool bridgeRavines,
@@ -49,8 +51,8 @@ internal static class BridgeAutoSplit
             return [new SplitPiece(a, control, b, IsBridge: false)];
 
         var samples = Math.Clamp((int)MathF.Ceiling(approxLenCells * 2f), 12, 320);
-        var yA = map.SampleWorldSurfaceCellY(a.CellX, a.CellZ);
-        var yB = map.SampleWorldSurfaceCellY(b.CellX, b.CellZ);
+        var yA = surface(a.CellX, a.CellZ);
+        var yB = surface(b.CellX, b.CellZ);
         var ravineThresholdCells = MathF.Max(2f, ravineDepthMetres * 2f);
         var checkHalf = Math.Clamp(roadHalfWidthCells, 1, 10);
 

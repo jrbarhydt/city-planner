@@ -1186,7 +1186,7 @@ internal sealed partial class PlannerMode(
         {
             var tail = active.Points[^1];
             var pieces = BridgeAutoSplit.Analyze(
-                tail, segControl, pt, map, _footprint,
+                tail, segControl, pt, map, RoadSurface(map), _footprint,
                 s.AutoBridgeEnabled, s.AutoBridgeRavines, s.AutoBridgeRavineDepthMetres,
                 roadHalfWidthCells: (int)MathF.Ceiling(_activeChain.Profile.MaxOuterCells));
 
@@ -1545,10 +1545,7 @@ internal sealed partial class PlannerMode(
         {
             if (!IsEntryBeingEdited(item.EntryId))
             {
-                if (item.Chain is { } roofed && roofed.Profile.Boxes.Exists(roofed.Profile.StandsOnRoad) &&
-                    PartSpans.Lay(RoadGeometry.RasterizeMulti([roofed], (_, _) => 0f), [roofed]).Columns is { } under)
-                    foreach (var (key, col) in under)
-                        if (PartSpans.RoofOver(roofed.Profile, col.Primary) is > 0 and var above) lift[key] = above;
+                AddRoof(lift, item);
                 continue;
             }
             if (item.Chain is { HeightCells: not 0 } chain && RoadGeometry.RasterizeMulti([chain], (_, _) => 0f).Columns is { } road)
@@ -1556,8 +1553,34 @@ internal sealed partial class PlannerMode(
             if (item.Plot is { Profile.ElevationOffsetCells: not 0 } plot && PlotGeometry.RasterizeMulti([plot], (_, _) => 0f).Columns is { } pad)
                 foreach (var (key, col) in pad) lift[key] = plot.Profile.IsPond ? col.SurfaceY : plot.Profile.ElevationOffsetCells;
         }
-        if (lift.Count == 0) return map.SampleWorldSurfaceCellY;
-        return (x, z) => map.SampleWorldSurfaceCellY(x, z) - lift.GetValueOrDefault((x, z));
+        return Lowered(map, lift);
+    }
+
+    private static Func<int, int, float?> Lowered(DecodedMap map, Dictionary<(int X, int Z), float> by) =>
+        by.Count == 0 ? map.SampleWorldSurfaceCellY : (x, z) => map.SampleWorldSurfaceCellY(x, z) - by.GetValueOrDefault((x, z));
+
+    /// <summary>Adds how high the posts, arches and roof of a built road stand above the road itself.</summary>
+    private static void AddRoof(Dictionary<(int X, int Z), float> lift, BuiltNetworkItem item)
+    {
+        if (item.Chain is not { } road || !road.Profile.Boxes.Exists(road.Profile.StandsOnRoad) ||
+            PartSpans.Lay(RoadGeometry.RasterizeMulti([road], (_, _) => 0f), [road]).Columns is not { } columns) return;
+        foreach (var (key, col) in columns)
+            if (PartSpans.RoofOver(road.Profile, col.Primary) is > 0 and var above) lift[key] = above;
+    }
+
+    private (DecodedMap Map, object Items, Func<int, int, float?> At)? _roadSurface;
+
+    /// <summary>The surface on the map without the roofs of built roads: where a road that ends at one meets it. Kept, as it
+    /// is asked for in every frame while a road is drawn.</summary>
+    private Func<int, int, float?> RoadSurface(DecodedMap map)
+    {
+        var items = _networkItems;
+        if (_roadSurface is { } kept && ReferenceEquals(kept.Map, map) && ReferenceEquals(kept.Items, items)) return kept.At;
+        var lift = new Dictionary<(int X, int Z), float>();
+        foreach (var item in items) AddRoof(lift, item);
+        var surface = Lowered(map, lift);
+        _roadSurface = (map, items, surface);
+        return surface;
     }
 
     private HashSet<(int X, int Z)> _builtColumns = [];
