@@ -17,6 +17,7 @@ public sealed class CityPlannerMod : Mod
     private BaseScanner? _scanner;
     private PlannerRegistry? _registry;
     private RoadPlanner? _planner;
+    private PlanKeeper? _plans;
     private PlannerMode? _mode;
     private ModConfig<PlannerServerConfig>? _serverConfig;
     private ModConfig<PlannerClientConfig>? _clientConfig;
@@ -27,9 +28,10 @@ public sealed class CityPlannerMod : Mod
     private readonly HashSet<EntityId> _catalogSent = [];
     private readonly HashSet<EntityId> _scanning = [];
     private readonly HashSet<EntityId> _previewing = [];
-    private readonly Dictionary<EntityId, object> _queuedPreview = [];
+    private readonly Dictionary<EntityId, BlueprintPreviewRequest> _queuedPreview = [];
     private readonly HashSet<EntityId> _acting = [];
     private readonly Dictionary<EntityId, long> _swapHintAt = [];
+    private readonly HashSet<EntityId> _pinned = []; // the shopping list stays on their screen without the hammer
     private const long SwapHintCooldownMs = 4_000;
 
     private static bool RunsWorld => !(Client.Available && Client.IsRemote) && World.Available;
@@ -43,15 +45,16 @@ public sealed class CityPlannerMod : Mod
         _registry = new PlannerRegistry(Log);
         _serverConfig = Config.Register<PlannerServerConfig>(ConfigKind.Server);
         _planner = new RoadPlanner(_catalog, _recipes, _registry, () => _serverConfig.Value, Context.Scheduler, Log);
+        _plans = new PlanKeeper(_planner, _recipes, _registry, Log);
 
         if (Ui.Available)
         {
             _clientConfig = Config.Register<PlannerClientConfig>(ConfigKind.Client);
-            _mode = new PlannerMode(Log, _clientConfig, SendToServer, SendToServer, SendToServer, SendToServer, SendToServer, Context.Scheduler.Post);
+            _mode = new PlannerMode(Log, _clientConfig, SendToServer, SendToServer, SendToServer, SendToServer, SendToServer, SendToServer, Context.Scheduler.Post);
         }
 
         // Register in the same order on both sides; raise the version whenever a message changes.
-        _channel = Network.Channel(ChannelName, "20", maxMessageBytes: 512 * 1024)
+        _channel = Network.Channel(ChannelName, "24", maxMessageBytes: 512 * 1024)
             .Register<PlannerState>((m, _) => _mode?.OnState(m), NetDirection.ToClient)
             .Register<MaterialList>((m, _) => _mode?.OnMaterials(m), NetDirection.ToClient)
             .Register<LearnedMaterials>((m, _) => _mode?.OnLearnedMaterials(m), NetDirection.ToClient)
@@ -65,7 +68,10 @@ public sealed class CityPlannerMod : Mod
             .Register<RoadBuildResult>((m, _) => _mode?.OnRoadBuild(m), NetDirection.ToClient)
             .Register<RoadUndoRequest>((m, ctx) => Context.Scheduler.Post(() => _ = HandleRoadUndoRequest(ctx.Player, m)), NetDirection.ToServer)
             .Register<RoadUndoResult>((m, _) => _mode?.OnRoadUndo(m), NetDirection.ToClient)
-            .Register<Notice>((m, _) => _mode?.OnNotice(m), NetDirection.ToClient);
+            .Register<Notice>((m, _) => _mode?.OnNotice(m), NetDirection.ToClient)
+            .Register<KeptPlanResult>((m, _) => _mode?.OnKeptPlan(m), NetDirection.ToClient)
+            .Register<ShoppingList>((m, _) => _mode?.OnShoppingList(m), NetDirection.ToClient)
+            .Register<ShoppingPin>((m, ctx) => Context.Scheduler.Post(() => Pin(ctx.Player, m.Pinned)), NetDirection.ToServer);
 
         Commands.Register("cityplanner", ctx =>
         {
@@ -84,6 +90,8 @@ public sealed class CityPlannerMod : Mod
             _mode.Load(Context.DataDirectory);
             Events.On<RenderFrameEvent>(_ => _mode.Follow());
             Events.On<RenderFrameEvent>(_mode.OnRenderFrame);
+            Events.On<RenderFrameEvent>(_mode.DrawUnderShoppingList);
+            Ui.Frame += _mode.DrawShoppingPanel;
         }
 
         Log.Info($"{Context.Info.Version} loaded (client {Client.IsClient}, data in {Context.DataDirectory})");
@@ -91,6 +99,7 @@ public sealed class CityPlannerMod : Mod
 
     public override void OnUnload()
     {
+        if (_mode is not null) Ui.Frame -= _mode.DrawShoppingPanel;
         _mode?.Dispose();
         _mode = null;
     }
@@ -106,7 +115,9 @@ public sealed class CityPlannerMod : Mod
         _queuedPreview.Remove(e.Player.Entity);
         _acting.Remove(e.Player.Entity);
         _swapHintAt.Remove(e.Player.Entity);
+        _pinned.Remove(e.Player.Entity);
         _planner?.Forget(e.Player.Entity);
+        _plans?.Forget(e.Player.Entity);
         _recipes?.Forget(e.Player.Entity);
     }
 
@@ -163,6 +174,13 @@ public sealed class CityPlannerMod : Mod
 
     // ---- Server tick ----
 
+    private void Pin(EntityId player, bool pinned)
+    {
+        if (pinned && Players.Find(player) is not null) _pinned.Add(player);
+        else _pinned.Remove(player);
+        Log.Info($"player {player.Value}: shopping list {(pinned ? "pinned" : "only with the hammer in hand")}");
+    }
+
     private void TellStates(bool refreshLearned)
     {
         foreach (var player in Players.All)
@@ -171,10 +189,15 @@ public sealed class CityPlannerMod : Mod
                 player.HeldItem.Id,
                 PlannerHammer.Id,
                 Creative.IsOn(player.Entity),
-                _planner!.UndoCount(player.Entity));
+                _planner!.UndoCount(player.Entity),
+                _pinned.Contains(player.Entity));
 
             if (!_told.TryGetValue(player.Entity, out var had) || had != state)
                 if (_channel!.SendTo(player.Entity, state)) _told[player.Entity] = state;
+
+            var inHand = PlannerHammer.Is(state.Held);
+            if (!state.Creative && (inHand || state.Pinned))
+                _plans!.Follow(player, list => _channel!.SendTo(player.Entity, list), inHand);
 
             if (!_catalogSent.Contains(player.Entity))
             {
@@ -226,9 +249,13 @@ public sealed class CityPlannerMod : Mod
             SendLearnedIfChanged(player);
 
             var snapshot = await _scanner!.ScanAsync(player, request.Seq);
-            _channel!.SendTo(playerId, snapshot);
             if (snapshot.Ok)
+            {
+                // The plan is drawn without what is built of it, so that comes first.
                 SendBuiltItems(player);
+                if (_plans!.For(player, request.Seq) is { } plan) _channel!.SendTo(playerId, plan);
+            }
+            _channel!.SendTo(playerId, snapshot);
         }
         catch (Exception e)
         {
@@ -241,25 +268,30 @@ public sealed class CityPlannerMod : Mod
         }
     }
 
-    private async Task HandlePreviewRequest(EntityId playerId, object request)
+    private async Task HandlePreviewRequest(EntityId playerId, BlueprintPreviewRequest request)
     {
         if (!_previewing.Add(playerId))
         {
             _queuedPreview[playerId] = request;
             return;
         }
+        var current = request;
         try
         {
-            var current = request;
             while (true)
             {
                 if (Players.Find(playerId) is not { } player) return;
-                RoadPreviewResult result = current switch
+                var built = _plans!.BuiltCount(playerId);
+                if (current.Chains.Count + current.Plots.Count == 0)
                 {
-                    BlueprintPreviewRequest br => await _planner!.PreviewBlueprintAsync(player, br),
-                    _ => new RoadPreviewResult(0, false, "Unknown preview request.", false, 0, 0, 0, 0, 0, 0, 0f, 0f, false, false, "", []),
-                };
-                _channel!.SendTo(playerId, result);
+                    _plans.Keep(player, current, [], built);
+                }
+                else
+                {
+                    var (result, needs) = await _planner!.PreviewBlueprintAsync(player, current);
+                    _channel!.SendTo(playerId, result);
+                    _plans.Keep(player, current, needs, built);
+                }
 
                 if (_queuedPreview.Remove(playerId, out var next))
                     current = next;
@@ -269,9 +301,8 @@ public sealed class CityPlannerMod : Mod
         }
         catch (Exception e)
         {
-            var seq = request is BlueprintPreviewRequest br ? br.Seq : 0u;
             Log.Warn($"preview failed for player {playerId.Value}: {e}");
-            _channel!.SendTo(playerId, new RoadPreviewResult(seq, false, "Preview failed. See kiln.log.", false, 0, 0, 0, 0, 0, 0, 0f, 0f, false, false, "", []));
+            _channel!.SendTo(playerId, new RoadPreviewResult(current.Seq, false, "Preview failed. See kiln.log.", false, 0, 0, 0, 0, 0, 0, 0f, 0f, false, false, "", []));
         }
         finally
         {
@@ -295,9 +326,16 @@ public sealed class CityPlannerMod : Mod
                 return;
             }
             var result = await _planner!.BuildBlueprintAsync(player, request);
-            _channel!.SendTo(playerId, result);
             if (result.Ok)
+            {
+                // The player may have closed the planner, and then doesn't ask what the rest takes.
+                var rest = result.Rest is { } left ? new BlueprintPreviewRequest(request.Seq, [.. left.Chains.Select(c => c.Clone())], [.. left.Plots.Select(p => p.Clone())]) : null;
+                var needs = rest is null ? [] : await NeedsOf(player, rest);
+                _plans!.Built(player);
+                if (rest is not null) _plans.Keep(player, rest, needs, _plans.BuiltCount(playerId));
                 SendBuiltItems(player);
+            }
+            _channel!.SendTo(playerId, result);
         }
         catch (Exception e)
         {
@@ -307,6 +345,19 @@ public sealed class CityPlannerMod : Mod
         finally
         {
             _acting.Remove(playerId);
+        }
+    }
+
+    private async Task<List<(uint Item, int Count)>> NeedsOf(Player player, BlueprintPreviewRequest plan)
+    {
+        try
+        {
+            return (await _planner!.PreviewBlueprintAsync(player, plan)).Needs;
+        }
+        catch (Exception e)
+        {
+            Log.Warn($"player {player.Entity.Value}: what the rest of the plan takes couldn't be worked out: {e}");
+            return [];
         }
     }
 
@@ -355,9 +406,11 @@ public sealed class CityPlannerMod : Mod
                 return;
             }
             var result = await _planner!.UndoAsync(player, request);
-            _channel!.SendTo(playerId, result);
+            if (result.Elsewhere is { } plan)
+                _plans!.Restore(player, plan);
             if (result.Ok)
                 SendBuiltItems(player);
+            _channel!.SendTo(playerId, result);
         }
         catch (Exception e)
         {

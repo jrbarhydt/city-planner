@@ -14,7 +14,10 @@ Plan and build roads across your Enshrouded bases from a top-down topographic ma
 - **Plots:** Level, raised or lowered building plots with walls, several gates, posts, a moat, and stairs or a ramp inside or outside.
 - **Details page:** Change the parts, sizes and materials of a road, canal, bridge or plot in a cross-section, and save it. When only materials are changed it becomes a variant of that style, otherwise a style of your own, which keeps the other variants of the style you made it from. The materials you used last and your favorites are one click away, also by right-clicking a part.
 - **Materials & crafting:** Supports both terrain road blocks and building blocks, with a search box and Survival recipe filtering (only learned recipes in Survival; all blocks in Creative). Automatically checks Bag → Base Magic Chests → other bases' Magic Chests (`OtherBases`), and can **Craft & Build** missing road blocks on the spot from raw ingredients.
-- **Safe building & Undo:** Existing player buildings are highlighted and preserved automatically. Every road build is one atomic session undo entry. Undo gives the materials back (`GiveBackToChests`), but not for blocks that were dug out or changed since.
+- **Shopping list:** In Survival, while you hold the Planner Hammer, a list on the screen shows which materials your plan still needs, how many you have, and what the missing blocks are crafted from. It goes with you when you leave the base to find them, and goes away once you have everything. Turn on **Pin Shopping List** under the plan's materials (or in the settings) to keep it on the screen without the hammer too.
+- **Building in parts:** When your materials don't reach for the whole plan, you can build as far as they do: the button says how much that is, like "Build 40 of 120 m", and a mark on the map shows where it ends. Roads, canals and bridges are built from their first point on, plots whole. The rest stays planned, and the shopping list then shows what is still missing for it. A canal gets its water with its last part.
+- **Plans are kept:** A plan that isn't built yet is saved with the world, one for each base, and is back on the map when you open the planner there again.
+- **Safe building & Undo:** Existing player buildings are highlighted and preserved automatically. Every build is one atomic session undo entry, each part of a plan too. Undo gives the materials back (`GiveBackToChests`), but not for blocks that were dug out or changed since. Without room for them in your bag and chests it waits until there is, so nothing gets lost.
 - **Controller support:** Everything works with a controller: step through the panels, choose tools on a wheel, draw and move roads with the stick, with the buttons shown at the bottom.
 
 ## Controls
@@ -31,7 +34,7 @@ Plan and build roads across your Enshrouded bases from a top-down topographic ma
   - `Space`: build the plan
   - `WASD` or Right/Middle-drag: pan map
   - Mouse wheel: zoom around cursor
-  - `Z` / `Backspace`: undo last waypoint · `C`: clear plan (`Z` brings it back) · `Ctrl` + `Z`: the same, and with nothing left to take back it undoes the last build · `G`: toggle grid · `R`: refresh map
+  - `Z` / `Backspace`: undo last waypoint · `C`: clear plan (`Z` brings it back) · `Ctrl` + `Z`: the same, and with nothing left to take back, or right after a part of a plan was built, it undoes the last build · `G`: toggle grid · `R`: refresh map
   - `H`: hide or show the side panels · `O`: Map Options · `E`: Details · `V`: straight or curved lines
 - **Details page (keyboard & mouse):**
   - Drag a part, or its edge, to move or resize it · Right-drag: move the picture · Mouse wheel: zoom
@@ -60,7 +63,8 @@ Plan and build roads across your Enshrouded bases from a top-down topographic ma
 
 ## Configuration
 
-- `city-planner-client.json` (also editable in Kiln's Settings menu): grid enabled/size, contours, default road width, grade mode, selected material, and `GiveBackToChests`.
+- `city-planner-client.json` (also editable in Kiln's Settings menu): grid enabled/size, contours, default road width, grade mode, selected material, `ShowShoppingList`, `PinShoppingList`, and `GiveBackToChests`.
+- The shopping list can be moved, resized or hidden in Kiln's HUD editor.
 - `city-planner-server.json`: `OtherBases` (pull survival materials from Magic Chests in your other bases).
 
 ## Requirements

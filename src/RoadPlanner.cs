@@ -10,7 +10,7 @@ namespace CityPlanner;
 /// <see cref="BuildPatchSet"/> + <see cref="BuildTransaction"/> building, shared-stock on-the-spot crafting, and
 /// complete per-material refunds on session undo. Tick thread.
 /// </summary>
-internal sealed class RoadPlanner(
+internal sealed partial class RoadPlanner(
     MaterialCatalog catalog,
     RoadRecipes recipes,
     PlannerRegistry registry,
@@ -22,6 +22,7 @@ internal sealed class RoadPlanner(
 
     private const int TileCells = 64;
     private const int MaxHeightCells = 192;
+    private const int MaxSpanCells = 360;
     private const double SliceMs = 4.0;
     private const int MaxFootprintColumns = 32_768;
     private const int PatchBlocksPerTick = 16;
@@ -36,7 +37,9 @@ internal sealed class RoadPlanner(
         long JournalId,
         List<PaidMaterial> PaidItems,
         WorldPosition At,
-        PaidCell[] PaidCells);
+        PaidCell[] PaidCells,
+        PlannedItems? PlanBefore = null, // when it was a part of a plan
+        PlannedItems? Rest = null);      // what stayed planned then
 
     private readonly record struct MaterialDemand(byte MaterialId, uint ItemId, int ItemsNeeded);
 
@@ -67,6 +70,8 @@ internal sealed class RoadPlanner(
         public float MaxSlopePercent { get; init; }
         public string WaterWarning { get; init; } = "";
         public List<MaterialDemand> Demands { get; init; } = [];
+        /// <summary>What it takes in Survival, also while the player is in Creative.</summary>
+        public List<(uint Item, int Count)> Needs { get; init; } = [];
         public List<PaidCell> PaidCells { get; init; } = [];
         public BuildPatchSet? Patches { get; init; }
         public List<CellBox> WaterRuns { get; init; } = [];
@@ -74,6 +79,8 @@ internal sealed class RoadPlanner(
         public HashSet<long> ReplacedEntryIds { get; init; } = [];
         public List<PlannerRegistry.BuiltItemCapture> NetworkCaptures { get; init; } = [];
         public List<(long EntryId, PlannerRegistry.StoredVoxelDiff Cell)> Given { get; init; } = [];
+        /// <summary>What has to be paid for, by item (a plot is -1 less its place) and how far along it, in steps.</summary>
+        public Dictionary<(int Owner, int Step, byte Material), (int Blocks, long Fill)> Costs { get; init; } = [];
     }
 
     /// <summary>Where a built canal or moat had its water: what was dug out for it, but for <paramref name="keep"/>.</summary>
@@ -128,11 +135,17 @@ internal sealed class RoadPlanner(
 
     // ---- Preview ----
 
-    public async Task<RoadPreviewResult> PreviewBlueprintAsync(Player player, BlueprintPreviewRequest req)
+    /// <returns>What the player sees, and the items the plan takes in Survival.</returns>
+    public async Task<(RoadPreviewResult Result, List<(uint Item, int Count)> Needs)> PreviewBlueprintAsync(Player player, BlueprintPreviewRequest req)
     {
         var sw = Stopwatch.StartNew();
-        var eval = await EvaluateBlueprintAsync(player, req.Chains, req.Plots, buildPatches: false);
-        return PreviewEvaluated(player, req.Seq, eval, "blueprint", sw);
+        foreach (var chain in req.Chains) chain.Reach = PlannedChain.Whole;
+        var parts = PartsOf(player, req.Chains, req.Plots);
+        var eval = await EvaluateBlueprintAsync(player, req.Chains, req.Plots, buildPatches: false, parts?.Along);
+        var result = PreviewEvaluated(player, req.Seq, eval, "blueprint", sw);
+        if (parts is null || !result.Ok || result.AllAffordable) return (result, eval.Needs);
+        var stage = await FindStageAsync(player, parts, eval, buildPatches: false);
+        return (result with { Stage = stage?.Told }, eval.Needs);
     }
 
     private RoadPreviewResult PreviewEvaluated(Player player, uint seq, EvaluatedPlan eval, string kindLabel, Stopwatch sw)
@@ -217,7 +230,18 @@ internal sealed class RoadPlanner(
     public async Task<RoadBuildResult> BuildBlueprintAsync(Player player, BlueprintBuildRequest req)
     {
         var sw = Stopwatch.StartNew();
-        var eval = await EvaluateBlueprintAsync(player, req.Chains, req.Plots, buildPatches: true);
+        foreach (var chain in req.Chains) chain.Reach = PlannedChain.Whole;
+        var parts = PartsOf(player, req.Chains, req.Plots);
+        var eval = await EvaluateBlueprintAsync(player, req.Chains, req.Plots, buildPatches: true, req.Part ? parts?.Along : null);
+        if (req.Part && parts is not null && eval.Error is null && !CanPay(player, eval.Demands, HaveOf(player, eval.At)) &&
+            await FindStageAsync(player, parts, eval, buildPatches: true) is { } stage)
+        {
+            var said = await BuildEvaluatedAsync(player, req.Seq, req.GiveBackToChests, stage.Eval, "part of a plan", stage.Told.InWords(), sw, PlanOf(req));
+            if (!said.Ok) return said;
+            var rest = RestAfter(parts, stage);
+            if (_history.TryGetValue(player.Entity, out var builds)) builds[^1] = builds[^1] with { Rest = rest };
+            return said with { Rest = rest, Message = said.Message + " The rest stays planned." };
+        }
         var hasRoads = req.Chains.Any(c => !c.Profile.HasWater && !c.Profile.LevelElevation && !c.Profile.IsBridge && c.Chain.Points.Count >= 2);
         var hasCanals = req.Chains.Any(c => (c.Profile.HasWater || c.Profile.LevelElevation) && c.Chain.Points.Count >= 2);
         var hasBridges = req.Chains.Any(c => c.Profile.IsBridge && c.Chain.Points.Count >= 2);
@@ -229,7 +253,10 @@ internal sealed class RoadPlanner(
             : hasPlots
                 ? $"{eval.TotalLengthMetres:0.#} m² plot"
                 : $"{eval.TotalLengthMetres:0.#} m {kind}";
-        return await BuildEvaluatedAsync(player, req.Seq, req.GiveBackToChests, eval, kind, metric, sw);
+        // The last part of a plan: undone, the plan is back as it was before it.
+        var goesOn = req.Chains.Any(c => registry.IsBuilt(c, out _)) || req.Plots.Any(registry.IsBuilt) ||
+            _history.TryGetValue(player.Entity, out var before) && before.Any(b => b.Rest is { } rest && HasAnyOf(rest, req.Chains, req.Plots));
+        return await BuildEvaluatedAsync(player, req.Seq, req.GiveBackToChests, eval, kind, metric, sw, goesOn ? PlanOf(req) : null);
     }
 
     public List<BuiltNetworkItem> GetNetworkForPlayer(Player player)
@@ -379,7 +406,8 @@ internal sealed class RoadPlanner(
         EvaluatedPlan eval,
         string buildKindLabel,
         string metricLabel,
-        Stopwatch sw)
+        Stopwatch sw,
+        PlannedItems? planBefore = null)
     {
         if (eval.Error is not null)
             return new RoadBuildResult(seq, false, eval.Error, 0, 0, 0, UndoCount(player.Entity));
@@ -594,7 +622,7 @@ internal sealed class RoadPlanner(
             }
 
             built = true;
-            RememberBuild(player.Entity, new BuiltRoad(journalId, paidItems, eval.At, [.. eval.PaidCells]));
+            RememberBuild(player.Entity, new BuiltRoad(journalId, paidItems, eval.At, [.. eval.PaidCells], planBefore));
             registry.RecordBlueprintBuild(journalId, eval.ReplacedEntryIds, eval.NetworkCaptures, eval.Given);
             sw.Stop();
 
@@ -630,11 +658,13 @@ internal sealed class RoadPlanner(
 
     // ---- Unified Multi-Style Blueprint evaluation (mixed roads, canals, floating bridges, and plots in one pass) ----
 
+    /// <param name="along">For each chain how far along it its columns are, if the costs are to be told apart by that.</param>
     private async Task<EvaluatedPlan> EvaluateBlueprintAsync(
         Player player,
         List<PlannedChain> chains,
         List<PlannedPlot> plots,
-        bool buildPatches)
+        bool buildPatches,
+        IReadOnlyList<Dictionary<(int X, int Z), float>>? along = null)
     {
         if (!Build.Available || Build.Grid is not { } grid)
             return Error("World building data is unavailable.");
@@ -651,9 +681,7 @@ internal sealed class RoadPlanner(
             return Error(refusal, creative);
 
         // A plan as the game's own screens make it lies on the map. This also keeps the sums below within bounds.
-        bool OffMap(RoadPoint p) => p.CellX < 0 || p.CellZ < 0 || p.CellX >= grid.CellsX || p.CellZ >= grid.CellsZ;
-        if (chains.Any(c => c.Chain.Points.Any(OffMap) || c.Chain.Controls.Any(p => p is { } at && OffMap(at))) ||
-            plots.Any(p => p.Shape.Points.Any(OffMap)))
+        if (PointsOf(chains, plots).Any(p => p.CellX < 0 || p.CellZ < 0 || p.CellX >= grid.CellsX || p.CellZ >= grid.CellsZ))
             return Error("Part of the plan lies outside the world.", creative);
 
         var drainingMats = new List<string>();
@@ -782,7 +810,7 @@ internal sealed class RoadPlanner(
 
         var spanX = maxX - minX + 1;
         var spanZ = maxZ - minZ + 1;
-        if (spanX > 360 || spanZ > 360)
+        if (spanX > MaxSpanCells || spanZ > MaxSpanCells)
             return Error("Planned blueprint spans too large an area for a single build.", creative);
 
         var playerCell = Build.CellOf(pos);
@@ -914,7 +942,8 @@ internal sealed class RoadPlanner(
         // existing canal's exact waterline, open their connecting ends, and never dam existing canal channels.
         float? lockedCanalSurfaceY = null;
         var openCanalEnds = new HashSet<RoadPoint>();
-        var builtCanalCols = new Dictionary<(int X, int Z), (float SurfaceY, RoadZone Zone)>();
+        // Open: it is finished, so there is water in it. One that isn't keeps its walls, or water would run out into it.
+        var builtCanalCols = new Dictionary<(int X, int Z), (float SurfaceY, RoadZone Zone, bool Open)>();
         var anyPlannedCanal = chains.Any(c => c.Profile.LevelElevation || c.Profile.HasWater);
 
         static int CanalWaterMaxY(RoadProfile p)
@@ -984,23 +1013,24 @@ internal sealed class RoadPlanner(
                 foreach (var (k, mCol) in bcFp.Columns)
                 {
                     var z = mCol.Primary.Zone;
-                    if (!builtCanalCols.TryGetValue(k, out var prev) || (int)z < (int)prev.Zone)
-                        builtCanalCols[k] = (surfY, z);
+                    var open = bc.Reach == PlannedChain.Whole;
+                    if (!builtCanalCols.TryGetValue(k, out var prev) || (int)z < (int)prev.Zone || z == prev.Zone && open)
+                        builtCanalCols[k] = (surfY, z, open);
                 }
             }
         }
 
-        float? SampleBuiltCanalSurfNear(int cx, int cz, int radius)
+        (float SurfaceY, bool Open)? SampleBuiltCanalNear(int cx, int cz, int radius)
         {
             if (builtCanalCols.Count == 0) return null;
             if (builtCanalCols.TryGetValue((cx, cz), out var direct) && direct.Zone is RoadZone.Water or RoadZone.Wall or RoadZone.Curb)
-                return direct.SurfaceY;
+                return (direct.SurfaceY, direct.Open);
             for (var r = 2; r <= radius; r += 2)
             {
-                if (builtCanalCols.TryGetValue((cx + r, cz), out var a) && a.Zone == RoadZone.Water) return a.SurfaceY;
-                if (builtCanalCols.TryGetValue((cx - r, cz), out var b) && b.Zone == RoadZone.Water) return b.SurfaceY;
-                if (builtCanalCols.TryGetValue((cx, cz + r), out var c) && c.Zone == RoadZone.Water) return c.SurfaceY;
-                if (builtCanalCols.TryGetValue((cx, cz - r), out var d) && d.Zone == RoadZone.Water) return d.SurfaceY;
+                if (builtCanalCols.TryGetValue((cx + r, cz), out var a) && a.Zone == RoadZone.Water) return (a.SurfaceY, a.Open);
+                if (builtCanalCols.TryGetValue((cx - r, cz), out var b) && b.Zone == RoadZone.Water) return (b.SurfaceY, b.Open);
+                if (builtCanalCols.TryGetValue((cx, cz + r), out var c) && c.Zone == RoadZone.Water) return (c.SurfaceY, c.Open);
+                if (builtCanalCols.TryGetValue((cx, cz - r), out var d) && d.Zone == RoadZone.Water) return (d.SurfaceY, d.Open);
             }
             return null;
         }
@@ -1034,11 +1064,11 @@ internal sealed class RoadPlanner(
                     var lx = pt.CellX - minX;
                     var lz = pt.CellZ - minZ;
 
-                    if (isCanal && SampleBuiltCanalSurfNear(pt.CellX, pt.CellZ, 6) is { } regSurf)
+                    if (isCanal && SampleBuiltCanalNear(pt.CellX, pt.CellZ, 6) is var (regSurf, isOpen))
                     {
                         if (!lockedCanalSurfaceY.HasValue || regSurf < lockedCanalSurfaceY.Value)
                             lockedCanalSurfaceY = regSurf;
-                        if (pi == 0 || pi == pts.Count - 1)
+                        if (isOpen && (pi == 0 || pi == pts.Count - 1))
                             openCanalEnds.Add(pt);
                         continue;
                     }
@@ -1159,6 +1189,23 @@ internal sealed class RoadPlanner(
                         }
         }
 
+        // A canal that isn't finished keeps out of what has water: that would run out into it.
+        var watery = new HashSet<(int X, int Z)>();
+        if (hasChainBounds && chains.Any(IsOpenCanal))
+        {
+            foreach (var item in registry.GetItemsInBounds(minX, maxX, minZ, maxZ))
+            {
+                if (replacedIds.Contains(item.EntryId)) continue;
+                if (item.Chain is { Reach: PlannedChain.Whole, Profile.HasWater: true } canal && RoadGeometry.RasterizeMulti([canal], (_, _) => 0f).Columns is { } wet)
+                    watery.UnionWith(wet.Keys);
+                if (item.Plot is { Profile.HasWater: true } moat && PlotGeometry.RasterizeMulti([moat], (_, _) => 0f).Columns is { } around)
+                    watery.UnionWith(around.Keys);
+            }
+            if (plotFp.Columns is not null)
+                watery.UnionWith(plotFp.Columns.Where(c => plots[c.Value.PlotIndex].Profile.HasWater).Select(c => c.Key));
+        }
+        static bool IsOpenCanal(PlannedChain c) => c.Reach > 0 && (c.Profile.HasWater || c.Profile.LevelElevation);
+
         // Collect all unique (cx, cz) touched by plots and/or chains.
         var allKeys = new HashSet<(int X, int Z)>();
         if (plotFp.Columns is not null)
@@ -1179,6 +1226,7 @@ internal sealed class RoadPlanner(
         var matOrder = new List<byte>(12);
         var matBlockCells = new Dictionary<byte, int>();
         var matTerrainFill = new Dictionary<byte, long>();
+        var costs = new Dictionary<(int Owner, int Step, byte Material), (int Blocks, long Fill)>();
         var paidCells = buildPatches && !creative ? new List<PaidCell>() : null;
         var patches = buildPatches ? new BuildPatchSet(grid) : null;
         var colWrites = new Dictionary<int, (Voxel Voxel, int OwnerSlot)>(32);
@@ -1285,7 +1333,7 @@ internal sealed class RoadPlanner(
                 bool ColumnHasExistingOpenWater(int wx, int wz)
                 {
                     if (builtCanalCols.TryGetValue((wx, wz), out var regCol) && regCol.Zone == RoadZone.Water)
-                        return true;
+                        return regCol.Open;
                     if (!Queries.WaterAvailable) return false;
                     var slx = wx - minX;
                     var slz = wz - minZ;
@@ -1567,7 +1615,8 @@ internal sealed class RoadPlanner(
             var isBridgePrimary = false;
             Dictionary<int, Voxel>? underpassByY = null;
             int underCarveLo = int.MaxValue, underCarveHi = int.MinValue;
-            if (roadFp.Columns is not null && roadFp.Columns.TryGetValue((cx, cz), out var mCol))
+            if (roadFp.Columns is not null && roadFp.Columns.TryGetValue((cx, cz), out var mCol) &&
+                !(watery.Contains((cx, cz)) && IsOpenCanal(chains[mCol.Primary.ChainIndex])))
             {
                 if (mCol.Underpass is { } under)
                 {
@@ -1659,12 +1708,20 @@ internal sealed class RoadPlanner(
                 }
 
                 Tally(target.Material, target.Fill);
+                if (along is not null)
+                {
+                    var part = (ownerSlot, ownerSlot < 0 ? 0 : StepAt(along[ownerSlot].GetValueOrDefault((cx, cz))), target.Material);
+                    var (blocks, ground) = costs.GetValueOrDefault(part);
+                    costs[part] = isBlock ? (blocks + 1, ground) : (blocks, ground + target.Fill);
+                }
                 paidCells?.Add(new PaidCell(cx, (short)wy, cz, target.Material));
                 patches?.Add(new CellPos(cx, wy, cz), target, patchOld);
                 RecordOwnerVoxel(ownerSlot, cx, wy, cz, recordedOld, target.Material, placedWater: false);
             }
 
-            if (waterHi > waterLo && cx > baseMin.X && cx < baseMax.X && cz > baseMin.Z && cz < baseMax.Z)
+            // A canal gets its water with its last part: it would run out where the canal ends for now.
+            var staysDry = waterOwner >= 0 && chains[waterOwner].Reach != PlannedChain.Whole;
+            if (waterHi > waterLo && !staysDry && cx > baseMin.X && cx < baseMax.X && cz > baseMin.Z && cz < baseMax.Z)
             {
                 var wStart = -1;
                 for (var wy = waterLo; wy <= waterHi; wy++)
@@ -1733,9 +1790,10 @@ internal sealed class RoadPlanner(
                 (chain >= 0 ? chainCaptures[chain] : plotCaptures[plots.FindIndex(p => p.ReplacingEntryId == rid)]).Add(d);
             }
             // What passes over another item comes after it: it stands on what the other one made.
-            networkCaptures.AddRange(chainCaptures.Where(c => c.Chain is { } road && !RoadGeometry.IsFloatingProfile(road.Profile)));
+            chainCaptures.RemoveAll(c => c.Chain is not { } road || road.Reach == PlannedChain.NotYet);
+            networkCaptures.AddRange(chainCaptures.Where(c => !RoadGeometry.IsFloatingProfile(c.Chain!.Profile)));
             networkCaptures.AddRange(plotCaptures.Where(p => p.Plot is not null));
-            networkCaptures.AddRange(chainCaptures.Where(c => c.Chain is { } road && RoadGeometry.IsFloatingProfile(road.Profile)));
+            networkCaptures.AddRange(chainCaptures.Where(c => RoadGeometry.IsFloatingProfile(c.Chain!.Profile)));
         }
 
         List<CellBox> oldWater = [];
@@ -1748,20 +1806,16 @@ internal sealed class RoadPlanner(
         }
         var waterRuns = waterCols is { Count: > 0 } ? CoalesceWaterRuns(waterCols) : [];
         var demands = new List<MaterialDemand>(matOrder.Count);
+        var needs = new List<(uint Item, int Count)>(matOrder.Count);
         foreach (var matId in matOrder)
         {
             var itemId = catalog.ItemIdFor(matId);
             if (!creative && itemId == 0)
                 return Error($"Material {matId} cannot be placed in survival mode.", creative);
 
-            var needed = 0;
-            if (!creative)
-            {
-                if (matId >= 128)
-                    needed = matBlockCells[matId];
-                else if (matTerrainFill[matId] > 0)
-                    needed = (int)Math.Max(1, (matTerrainFill[matId] + 255L * RoadGeometry.TerrainCellsPerItem - 1) / (255L * RoadGeometry.TerrainCellsPerItem));
-            }
+            var needed = ItemsFor(matId, matBlockCells[matId], matTerrainFill[matId]);
+            if (needed > 0 && itemId != 0) needs.Add((itemId, needed));
+            if (creative) needed = 0;
             if (needed > 0 || (creative && (matBlockCells[matId] > 0 || matTerrainFill[matId] > 0)))
                 demands.Add(new MaterialDemand(matId, itemId, needed));
         }
@@ -1784,6 +1838,7 @@ internal sealed class RoadPlanner(
             MaxSlopePercent = metricSecondary,
             WaterWarning = waterWarning,
             Demands = demands,
+            Needs = needs,
             PaidCells = paidCells ?? [],
             Patches = patches,
             WaterRuns = waterRuns,
@@ -1791,6 +1846,7 @@ internal sealed class RoadPlanner(
             ReplacedEntryIds = replacedIds,
             NetworkCaptures = networkCaptures,
             Given = given,
+            Costs = costs,
         };
     }
 
@@ -1807,9 +1863,37 @@ internal sealed class RoadPlanner(
         var standing = new Dictionary<PaidCell, Voxel>();
         if (!await ReadCells(last.PaidCells, (cell, now) => { if (now.Material == cell.Material) standing[cell] = now; }))
             return new RoadUndoResult(req.Seq, false, "Base terrain is still loading. Try again in a moment.", list.Count);
-        var undone = await Build.UndoEntry(last.JournalId);
+        // What comes back is put away first: without room for all of it the build stays, or the rest would be lost.
+        var ledger = new ItemLedger(log);
+        var chests = ChestsFor(player.Entity, last.At, deposit: true);
+        var expected = DueOf(last, [.. standing.Keys], standing, out _);
+        int noRoom = 0, dueInAll = 0;
+        UndoResult? undone;
+        try
+        {
+            for (var i = 0; i < last.PaidItems.Count; i++)
+            {
+                dueInAll += expected[i];
+                if (expected[i] > 0)
+                    noRoom += await ledger.Put(player.Entity, chests, new ItemId(last.PaidItems[i].ItemId), expected[i], req.GiveBackToChests, notify: false);
+            }
+            if (noRoom > 0)
+            {
+                await ledger.Rollback();
+                log.Info($"player {player.Entity.Value}: journal {last.JournalId} not undone, no room for {noRoom} of {dueInAll} items");
+                return new RoadUndoResult(req.Seq, false,
+                    $"No room for {noRoom:N0} of the {dueInAll:N0} items you would get back. Make room in your bag or in this base's chests first.", list.Count);
+            }
+            undone = await Build.UndoEntry(last.JournalId);
+        }
+        catch
+        {
+            await ledger.Rollback();
+            throw;
+        }
         if (undone is null)
         {
+            await ledger.Rollback();
             list.RemoveAt(list.Count - 1);
             registry.RemoveJournal(last.JournalId);
             return new RoadUndoResult(req.Seq, false, "That build is no longer in the session undo journal.", list.Count);
@@ -1818,58 +1902,33 @@ internal sealed class RoadPlanner(
         list.RemoveAt(list.Count - 1);
         registry.RemoveJournal(last.JournalId);
 
-        var stayed = 0; // blocks that were paid for and that the undo didn't take out
-        var amounts = new Dictionary<byte, (long TakenOut, int CellsLeft)>();
-        if (last.PaidCells.Length > 0)
-        {
-            var takenOut = new HashSet<PaidCell>(standing.Keys);
+        var takenOut = new HashSet<PaidCell>(standing.Keys);
+        if (standing.Count > 0)
             await ReadCells([.. standing.Keys], (cell, now) => { if (now == standing[cell]) takenOut.Remove(cell); });
-            foreach (var cell in last.PaidCells)
-            {
-                var a = amounts.GetValueOrDefault(cell.Material);
-                amounts[cell.Material] = takenOut.Contains(cell)
-                    ? a with { TakenOut = a.TakenOut + AmountIn(standing[cell]) }
-                    : a with { CellsLeft = a.CellsLeft + 1 };
-            }
-            stayed = amounts.Values.Sum(a => a.CellsLeft);
-        }
+        var due = DueOf(last, takenOut, standing, out var stayed); // stayed: paid for, and the undo didn't take it out
 
         var totalReturned = 0;
         var totalPaid = 0;
-        var totalLeftover = 0;
         var refundParts = new List<string>(last.PaidItems.Count);
-        if (last.PaidItems.Count > 0)
+        for (var i = 0; i < last.PaidItems.Count; i++)
         {
-            var ledger = new ItemLedger(log);
-            var chests = ChestsFor(player.Entity, last.At, deposit: true);
-            foreach (var p in last.PaidItems)
-            {
-                if (p.Count <= 0 || p.ItemId == 0) continue;
-                totalPaid += p.Count;
-                var (takenOut, cellsLeft) = amounts.GetValueOrDefault(p.MaterialId);
-                var due = cellsLeft == 0 ? p.Count
-                    : (int)Math.Min(p.Count, p.MaterialId >= 128 ? takenOut : takenOut / (255L * RoadGeometry.TerrainCellsPerItem));
-                if (due == 0) continue;
-                var leftover = await ledger.Put(player.Entity, chests, new ItemId(p.ItemId), due, req.GiveBackToChests);
-                var returned = due - leftover;
-                totalReturned += returned;
-                totalLeftover += leftover;
-                var matName = Items.DisplayName(new ItemId(p.ItemId)) ?? $"Material {p.MaterialId}";
-                refundParts.Add($"{returned} {matName}");
-            }
+            var p = last.PaidItems[i];
+            if (p.Count <= 0 || p.ItemId == 0) continue;
+            totalPaid += p.Count;
+            var tooMany = expected[i] - due[i];
+            if (tooMany > 0 && await ledger.Take(player.Entity, chests, new ItemId(p.ItemId), tooMany) != 0)
+                log.Warn($"player {player.Entity.Value}: {tooMany} x item {p.ItemId:x8} given back too many");
+            if (due[i] == 0) continue;
+            totalReturned += due[i];
+            refundParts.Add($"{due[i]} {Items.DisplayName(new ItemId(p.ItemId)) ?? $"Material {p.MaterialId}"}");
         }
 
-        var refundNote = "";
-        if (refundParts.Count > 0)
+        var refundNote = refundParts.Count switch
         {
-            refundNote = refundParts.Count == 1
-                ? (totalLeftover > 0
-                    ? $" Returned {refundParts[0]} ({totalLeftover} did not fit)."
-                    : $" Returned {refundParts[0]}.")
-                : (totalLeftover > 0
-                    ? $" Returned {totalReturned}/{totalReturned + totalLeftover} items ({totalLeftover} did not fit)."
-                    : $" Returned {totalReturned} items ({refundParts.Count} materials).");
-        }
+            0 => "",
+            1 => $" Returned {refundParts[0]}.",
+            _ => $" Returned {totalReturned} items ({refundParts.Count} materials).",
+        };
         if (stayed > 0)
             refundNote += $" Nothing back for {stayed} {(stayed == 1 ? "block" : "blocks")} dug out or changed since.";
 
@@ -1880,8 +1939,39 @@ internal sealed class RoadPlanner(
         var msg = undone.CellsKept > 0 && stayed == 0
             ? $"Undid last build (kept {undone.CellsKept} blocks you edited since).{refundNote}"
             : $"Undid last build.{refundNote}";
-        return new RoadUndoResult(req.Seq, true, msg, list.Count);
+        // The plan is for the base it was made in.
+        var isHere = player.Position is { } here && FindBase(here) is { } zone && zone.Contains(last.At);
+        var goesOn = last.PlanBefore is { } plan && list.LastOrDefault()?.Rest is { } rest && HasAnyOf(rest, plan.Chains, plan.Plots);
+        return new RoadUndoResult(req.Seq, true, msg, list.Count, isHere ? last.PlanBefore : null, goesOn)
+        {
+            Elsewhere = !isHere && last.PlanBefore is { } gone ? new UndonePlan(gone, last.At, [.. last.PaidItems.Where(p => p.ItemId != 0).Select(p => (p.ItemId, p.Count))]) : null,
+        };
     }
+
+    /// <summary>How much of each paid material comes back when <paramref name="takenOut"/> is taken out of the world.</summary>
+    /// <param name="stayed">How many cells that were paid for aren't among those.</param>
+    private static int[] DueOf(BuiltRoad built, HashSet<PaidCell> takenOut, Dictionary<PaidCell, Voxel> standing, out int stayed)
+    {
+        var amounts = new Dictionary<byte, (long TakenOut, int CellsLeft)>();
+        foreach (var cell in built.PaidCells)
+        {
+            var a = amounts.GetValueOrDefault(cell.Material);
+            amounts[cell.Material] = takenOut.Contains(cell)
+                ? a with { TakenOut = a.TakenOut + AmountIn(standing[cell]) }
+                : a with { CellsLeft = a.CellsLeft + 1 };
+        }
+        stayed = amounts.Values.Sum(a => a.CellsLeft);
+        return [.. built.PaidItems.Select(p =>
+        {
+            if (p.Count <= 0 || p.ItemId == 0) return 0;
+            var (amount, cellsLeft) = amounts.GetValueOrDefault(p.MaterialId);
+            return cellsLeft == 0 ? p.Count
+                : (int)Math.Min(p.Count, p.MaterialId >= 128 ? amount : amount / (255L * RoadGeometry.TerrainCellsPerItem));
+        })];
+    }
+
+    private static bool HasAnyOf(PlannedItems plan, List<PlannedChain> chains, List<PlannedPlot> plots) =>
+        chains.Any(c => plan.Chains.Any(p => PlannerRegistry.IsSame(p, c))) || plots.Any(q => plan.Plots.Any(p => PlannerRegistry.IsSame(p, q)));
 
     // ---- Helpers ----
 
@@ -1915,7 +2005,7 @@ internal sealed class RoadPlanner(
             list.RemoveAt(0);
     }
 
-    private List<EntityId> ChestsFor(EntityId player, WorldPosition at, bool deposit)
+    public List<EntityId> ChestsFor(EntityId player, WorldPosition at, bool deposit)
     {
         var chests = new List<EntityId>();
         if (!Bases.Available) return chests;
@@ -1989,7 +2079,7 @@ internal sealed class RoadPlanner(
         return null;
     }
 
-    private static PlayerBase? FindBase(WorldPosition pos)
+    public static PlayerBase? FindBase(WorldPosition pos)
     {
         foreach (var b in Build.Bases)
             if (!b.Abandoned && b.Contains(pos)) return b;

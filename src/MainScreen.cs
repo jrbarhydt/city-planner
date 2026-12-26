@@ -319,7 +319,7 @@ internal sealed partial class PlannerMode
         }
         else if (padX)
         {
-            if (TotalWaypointCount() > 0 || CanUndoClear) UndoLastPoint();
+            if (CanUndoClear || (TotalWaypointCount() > 0 && !UndoesPart)) UndoLastPoint();
             else if (_undoCount > 0) TriggerUndoBuild();
             else if (!_scanning) RequestFreshMap();
         }
@@ -1018,7 +1018,7 @@ internal sealed partial class PlannerMode
         foreach (var pc in _chains)
         {
             if (pc.Chain.Points.Count < 2) continue;
-            if (pc.ReplacingEntryId != 0) changed++;
+            if (IsChange(pc)) changed++;
             switch (ToolOf(pc.Profile))
             {
                 case PlannerTool.Canals: canals++; break;
@@ -1029,7 +1029,7 @@ internal sealed partial class PlannerMode
         foreach (var pp in _plots)
         {
             if (pp.Shape.Points.Count < 3) continue;
-            if (pp.ReplacingEntryId != 0) changed++;
+            if (IsChange(pp)) changed++;
             plots++;
         }
         return (roads, canals, bridges, plots, changed);
@@ -1053,11 +1053,12 @@ internal sealed partial class PlannerMode
         var undos = _undoCount;
         if (g.Button("R.unbuild", x + 129, row, 175, 39, undos > 0 ? $"Undo Build ({undos})" : "Undo Build", key: "Ctrl+Z", enabled: !_building && undos > 0, size: 15.5f))
             TriggerUndoBuild();
-        g.Tooltip("Puts the world back to before the last build. While a plan is on the map, Ctrl+Z takes back its points first.");
+        g.Tooltip("Puts the world back to before the last build. While a plan is on the map, Ctrl+Z takes back its points first, but not right after a part of it was built.");
         if (g.Button("R.clear", x + 310, row, 82, 39, "Clear", key: "C", enabled: !_building && points > 0, size: 15.5f))
             ClearRoadPlan();
         g.Tooltip("Empties the plan. What is built stays.");
-        if (g.Button("R.build", x, _bottom - 75, RightW, 52, BuildLabel(total, changed), GameLook.Look.Main, Icon.Hammer, "Space", UiPadButton.Menu, CanBuildNow(), 22))
+        var label = BuildLabel(total, changed);
+        if (g.Button("R.build", x, _bottom - 75, RightW, 52, label, GameLook.Look.Main, Icon.Hammer, "Space", UiPadButton.Menu, CanBuildNow(), label.Length > 23 ? 18 : 22))
             TriggerBuildRoad();
 
         var end = row - 14;
@@ -1075,7 +1076,9 @@ internal sealed partial class PlannerMode
         string counted;
         if (IsOnlyUntouchedBuiltEdit())
         {
-            counted = _edited is { } item ? $"{ItemName(item)}, not changed yet" : "Nothing changed yet";
+            counted = _edited is not { } item ? "Nothing changed yet"
+                : item is PlannedChain c && PartInWords(c, BuiltPart(c)) is { } part ? $"{ItemName(item)}, {part} built"
+                : $"{ItemName(item)}, not changed yet";
         }
         else
         {
@@ -1089,7 +1092,8 @@ internal sealed partial class PlannerMode
             Count(bridges, "bridge");
             Count(plots, "plot");
             counted = string.Join(", ", parts);
-            if (changed > 0) counted += changed == total ? (total == 1 ? ", changing a built one" : ", changing built ones") : $", {changed} already built";
+            if (BuiltInWords() is { Length: > 0 } built) counted += $", {built} built";
+            else if (changed > 0) counted += changed == total ? (total == 1 ? ", changing a built one" : ", changing built ones") : $", {changed} already built";
         }
         g.Text(counted, x, 191, 19, GameLook.Ink, maxW: RightW);
 
@@ -1127,6 +1131,9 @@ internal sealed partial class PlannerMode
         var lastH = LastBuildHeight();
 
         var mats = preview.Materials;
+        // What is missing and can't be crafted either is what the shopping list has.
+        var collect = !free && mats.Any(m => !m.Enough && !m.CanCraftMissing);
+        var pinH = collect ? GameLook.RowHeight + 6 : 0;
         var y = 297f;
         if (mats.Count > 0)
         {
@@ -1152,7 +1159,7 @@ internal sealed partial class PlannerMode
             const float rowH = 32, noteH = 27;
             var need = 0f;
             foreach (var m in mats) need += rowH + (!free && !m.Enough ? noteH : 0);
-            var room = Math.Max(rowH * 2, end - y - warnH - lastH - 8);
+            var room = Math.Max(rowH * 2, end - y - warnH - lastH - pinH - 8);
             var listH = Math.Min(need, room);
             var top = g.BeginScroll("R.materials", x, y, RightW, listH);
             var scrolls = need > room;
@@ -1168,7 +1175,19 @@ internal sealed partial class PlannerMode
                 ry += h;
             }
             g.EndScroll(ry);
-            y += listH + 30;
+            y += listH;
+            if (collect)
+            {
+                y += 6;
+                var pinned = s is { ShowShoppingList: true, PinShoppingList: true };
+                if (SwitchedRow("R.pin", x, ref y, RightW, Icon.Pin, "Pin Shopping List", pinned, "Keeps the list on your screen without the hammer in your hand"))
+                    Flip(pinned, v =>
+                    {
+                        s.PinShoppingList = v;
+                        if (v) s.ShowShoppingList = true;
+                    });
+            }
+            y += 30;
         }
 
         if (warnings.Count > 0)
@@ -1226,9 +1245,11 @@ internal sealed partial class PlannerMode
     private string BuildLabel(int total, int changed)
     {
         if (_building) return changed > 0 ? "Rebuilding..." : "Working...";
-        if (IsOnlyUntouchedBuiltEdit()) return "Nothing to rebuild";
+        if (IsOnlyUntouchedBuiltEdit() && !_chains.Any(IsPartBuilt)) return "Nothing to rebuild";
         var verb = changed > 0 ? "Rebuild" : "Build";
+        if (StageNow() is { } stage) return $"{verb} {StageLabel(stage)}";
         if (WillCraftOnBuild()) return $"Craft & {verb}";
+        if (changed == 0 && BuiltInWords().Length > 0) return "Build the Rest";
         if (total != 1) return total == 0 ? "Build" : $"{verb} Plan";
         foreach (var pc in _chains)
             if (pc.Chain.Points.Count >= 2) return $"{verb} {ToolNoun(ToolOf(pc.Profile))}";
@@ -1542,6 +1563,7 @@ internal sealed partial class PlannerMode
     private void DrawHoverCard(float x, float y, float w, float h)
     {
         if (IsDraggingHandle || _hoverKind != DragKind.None || (PadOnMap ? _padAt : _g.Ui.Pointer) is not { } p) return;
+        var part = 0f;
         object? item = _hoverPlanEdgeKind switch
         {
             SelectedPlanKind.Chain when _hoverPlanEdgeIdx < _chains.Count => _chains[_hoverPlanEdgeIdx],
@@ -1549,12 +1571,19 @@ internal sealed partial class PlannerMode
             _ => null,
         };
         var built = false;
-        if (item is null && FindNetworkItem(_hoverNetworkEntryId) is { } entry)
+        if (item is not null)
+        {
+            part = BuiltPart(item);
+        }
+        else if (FindNetworkItem(_hoverNetworkEntryId) is { } entry)
         {
             item = (object?)entry.Chain ?? entry.Plot;
+            part = entry.Chain?.Reach ?? 0;
             built = true;
         }
         if (item is null || ReferenceEquals(item, _edited)) return;
+        var partWords = item is PlannedChain line ? PartInWords(line, part) : null;
+        var act = built && partWords is not null ? "Click to build the rest" : "Click to change it";
         built |= ReplacingId(item) != 0;
 
         var g = _g;
@@ -1570,12 +1599,13 @@ internal sealed partial class PlannerMode
         cy = Math.Max(cy, y + 8);
         g.Note(cx, cy, cw, ch);
         g.Icon(ToolIcons[(int)tool], cx + 22, cy + 21, 21, ToolColors[(int)tool]);
-        g.Text(ItemName(item), cx + 40, cy + 21, 18, GameLook.Ink, bold: true);
-        g.Text(built ? "Built" : "Planned", cx + cw - 12, cy + 21, 16, built ? GameLook.Ok : GameLook.Gold, align: 1);
+        var state = partWords is not null ? $"{partWords} built" : built ? "Built" : "Planned";
+        g.Text(ItemName(item), cx + 40, cy + 21, 18, GameLook.Ink, bold: true, maxW: cw - 60 - g.Measure(state, 16));
+        g.Text(state, cx + cw - 12, cy + 21, 16, built && partWords is null ? GameLook.Ok : GameLook.Gold, align: 1);
         DrawCutaway(cx + 11, cy + 40, cw - 22, 84, road, plot, lift: item is PlannedChain raised ? raised.HeightCells : 0);
         g.Outline(cx + 11, cy + 40, cw - 22, 84, GameLook.Divider);
         g.Text(style, cx + 12, cy + 141, 17, GameLook.Ink, maxW: cw - 24);
-        g.Text(Tell("Click to change it"), cx + 12, cy + 165, 15.5f, GameLook.Sub);
+        g.Text(Tell(act), cx + 12, cy + 165, 15.5f, GameLook.Sub);
         g.Text(road is not null ? $"{road.TotalWidthMetres:0.#} m across" : "", cx + cw - 12, cy + 165, 15.5f, GameLook.Muted, align: 1);
     }
 

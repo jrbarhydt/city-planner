@@ -3,11 +3,6 @@
 An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what the first version does and what has to be found out. When it's built and has been played, it goes to Implemented.
 
 ## To Do
-- **Shopping list:** In Survival, while the Planner Hammer is in hand, a small list on the screen shows which materials the current plan still needs and how many are missing. It goes down as they are collected, so a player can go out and find them.
-  - *Needed first:* the plan has to be kept with the world. Today it is only remembered while the game runs, and opening the planner in another base clears it.
-  - *Needed first:* the count has to work away from the base. Today the cost is only worked out inside one. So keep what the plan needs, and count the bag live and the base's chests as they were last seen.
-  - *Also:* show what a missing block is crafted from, since that is often what has to be found. The cost sent to the menu stops at 16 materials.
-  - *Later:* **building in stages**, as far as the materials reach, with the rest staying a plan.
 - **Ponds:** Draw a free shape and get a pond with sloping natural shores and a depth.
   - *Later:* an island, a pond joined to a canal, and a pond as the middle of a cloister garden.
   - *To find out:* what to do on a slope, where the lowest point of the shore sets the water level, and which soils hold water for good.
@@ -36,9 +31,12 @@ An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what t
 - A saved style keeps the variants of the style it was made from, without the one that was changed.
 - Other names for saved styles and variants (the pencil in their lists), also for what is built with them already, and favorite variants.
 - Height for roads, canals and bridges in the main menu, as plots have it, with ramps at the ends of a road.
+- Shopping list: in Survival, what the plan still needs, how many are there and what the missing blocks are crafted from, while the Planner Hammer is in hand or always when it's pinned, under the plan's materials or in the settings. Plans that aren't built yet are kept with the world, one for each base.
+- Building in parts: a plan is built as far as the materials reach, and the rest stays a plan. Roads, canals and bridges from their first point on, plots whole or not at all. Each part has its own undo, which brings its plan back.
 - Live 3D bird's-eye view (`Kiln.Camera`) with planning, Info Views and the snap grid drawn over the real base.
 
 ## Open Ideas
+- **More for building in parts:** Choose what is built first, and an undo that brings the plan back after any build, not only after a part.
 - **Closing a crossing:** When one of two crossing roads is deleted, the other keeps the opening in its curbs and sidewalks until it is changed and built again. Offer to close it, or close it at once.
 - **Height for a single point:** Raise or lower one point of a road, so that a road can climb where the player wants it to.
 - **3D preview under roofs:** The map only knows the highest surface, so the 3D preview of a road under a roof is drawn on top of the roof and in red, even though it builds correctly on the ground. Send the ground height to the preview too.

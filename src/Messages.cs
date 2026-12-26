@@ -6,10 +6,18 @@ namespace CityPlanner;
 // CityPlannerMod.OnLoad; raise the channel version whenever a field changes.
 
 /// <summary>Server to player, when it changes: held item, Planner Hammer id, creative state, and session undo count.</summary>
-public sealed record PlannerState(uint Held, uint PlannerHammerId, bool Creative, int UndoCount) : INetMessage<PlannerState>
+/// <param name="Pinned">The server counts for the shopping list without the hammer in hand too.</param>
+public sealed record PlannerState(uint Held, uint PlannerHammerId, bool Creative, int UndoCount, bool Pinned = false) : INetMessage<PlannerState>
 {
-    public void Encode(NetWriter w) => w.UInt32(Held).UInt32(PlannerHammerId).Bool(Creative).Int32(UndoCount);
-    public static PlannerState Decode(ref NetReader r) => new(r.UInt32(), r.UInt32(), r.Bool(), r.Int32());
+    public void Encode(NetWriter w) => w.UInt32(Held).UInt32(PlannerHammerId).Bool(Creative).Int32(UndoCount).Bool(Pinned);
+    public static PlannerState Decode(ref NetReader r) => new(r.UInt32(), r.UInt32(), r.Bool(), r.Int32(), r.Bool());
+}
+
+/// <summary>Player to server, when it isn't what the server's <see cref="PlannerState"/> says: whether the shopping list stays on the screen without the hammer.</summary>
+public sealed record ShoppingPin(bool Pinned) : INetMessage<ShoppingPin>
+{
+    public void Encode(NetWriter w) => w.Bool(Pinned);
+    public static ShoppingPin Decode(ref NetReader r) => new(r.Bool());
 }
 
 /// <summary>One selectable road material (terrain road block or building block).</summary>
@@ -315,9 +323,10 @@ public sealed record RoadPreviewResult(
     bool AllAffordable,
     bool AnyNeedsCraft,
     string WaterWarning,
-    List<MaterialCostLine> Materials) : INetMessage<RoadPreviewResult>
+    List<MaterialCostLine> Materials,
+    PlanStage? Stage = null) : INetMessage<RoadPreviewResult>
 {
-    private const int MaxCostLines = 16;
+    private const int MaxCostLines = 64;
 
     public void Encode(NetWriter w)
     {
@@ -352,6 +361,8 @@ public sealed record RoadPreviewResult(
              .Int32(m.CraftOutputCount)
              .Text(m.CraftSummary, Names.MaxTextSent);
         }
+        w.Bool(Stage is not null);
+        Stage?.Write(w);
     }
 
     public static RoadPreviewResult Decode(ref NetReader r)
@@ -386,11 +397,62 @@ public sealed record RoadPreviewResult(
                 r.Int32(),
                 r.String(Names.MaxTextSent)));
         }
-        return new RoadPreviewResult(seq, ok, msg, creative, fp, place, carve, water, bldg, outside, len, slope, afford, craft, waterWarn, mats);
+        return new RoadPreviewResult(seq, ok, msg, creative, fp, place, carve, water, bldg, outside, len, slope, afford, craft, waterWarn, mats,
+            r.Bool() ? PlanStage.Read(ref r) : null);
     }
 }
 
+/// <summary>The part of a plan that there are materials for, while they don't reach for all of it.</summary>
+/// <param name="Metres">How much of the roads, canals and bridges it is, of <paramref name="OfMetres"/> that aren't built yet.</param>
+/// <param name="Plots">How many plots it has, of <paramref name="OfPlots"/> that aren't built yet.</param>
+/// <param name="Reaches">How far each of the plan's roads, canals and bridges is built then, as <see cref="PlannedChain.Reach"/> has it.</param>
+public sealed record PlanStage(float Metres, float OfMetres, int Plots, int OfPlots, List<int> Reaches)
+{
+    /// <summary>"40 of 120 m", "1 of 3 plots", or both.</summary>
+    public string InWords()
+    {
+        var length = Metres > 0 ? $"{MathF.Floor(Metres):0} of {MathF.Ceiling(OfMetres):0} m" : "";
+        if (Plots == 0) return length;
+        var plots = OfPlots == 1 ? "1 plot" : $"{Plots} of {OfPlots} plots";
+        return length.Length > 0 ? $"{length} and {plots}" : plots;
+    }
+
+    internal void Write(NetWriter w)
+    {
+        w.Single(Metres).Single(OfMetres).Int32(Plots).Int32(OfPlots);
+        var count = Math.Min(Reaches.Count, RoadWire.MaxChains);
+        w.UInt16((ushort)count);
+        for (var i = 0; i < count; i++) w.Int32(Reaches[i]);
+    }
+
+    internal static PlanStage Read(ref NetReader r)
+    {
+        float metres = r.Single(), of = r.Single();
+        int plots = r.Int32(), ofPlots = r.Int32();
+        var count = Math.Min((int)r.UInt16(), RoadWire.MaxChains);
+        var reaches = new List<int>(count);
+        for (var i = 0; i < count; i++) reaches.Add(r.Int32());
+        return new PlanStage(metres, of, plots, ofPlots, reaches);
+    }
+}
+
+/// <summary>A plan on its way to a player.</summary>
+public sealed record PlannedItems(List<PlannedChain> Chains, List<PlannedPlot> Plots)
+{
+    internal static void Write(NetWriter w, PlannedItems? items)
+    {
+        w.Bool(items is not null);
+        if (items is null) return;
+        BlueprintWire.WritePlannedChains(w, items.Chains);
+        BlueprintWire.WritePlannedPlots(w, items.Plots);
+    }
+
+    internal static PlannedItems? Read(ref NetReader r) =>
+        r.Bool() ? new PlannedItems(BlueprintWire.ReadPlannedChains(ref r), BlueprintWire.ReadPlannedPlots(ref r)) : null;
+}
+
 /// <summary>Server to player: outcome of a road build.</summary>
+/// <param name="Rest">What is still planned, if only a part was built: with what is built of it, unless that is done with.</param>
 public sealed record RoadBuildResult(
     uint Seq,
     bool Ok,
@@ -398,13 +460,17 @@ public sealed record RoadBuildResult(
     int CellsPlaced,
     int CellsCarved,
     int ItemsSpent,
-    int UndoCount) : INetMessage<RoadBuildResult>
+    int UndoCount,
+    PlannedItems? Rest = null) : INetMessage<RoadBuildResult>
 {
-    public void Encode(NetWriter w) =>
+    public void Encode(NetWriter w)
+    {
         w.UInt32(Seq).Bool(Ok).Text(Message, Names.MaxTextSent).Int32(CellsPlaced).Int32(CellsCarved).Int32(ItemsSpent).Int32(UndoCount);
+        PlannedItems.Write(w, Rest);
+    }
 
     public static RoadBuildResult Decode(ref NetReader r) =>
-        new(r.UInt32(), r.Bool(), r.String(Names.MaxTextSent), r.Int32(), r.Int32(), r.Int32(), r.Int32());
+        new(r.UInt32(), r.Bool(), r.String(Names.MaxTextSent), r.Int32(), r.Int32(), r.Int32(), r.Int32(), PlannedItems.Read(ref r));
 }
 
 /// <summary>Player to server: undo the player's most recent build and refund paid materials.</summary>
@@ -415,11 +481,27 @@ public sealed record RoadUndoRequest(uint Seq, bool GiveBackToChests) : INetMess
 }
 
 /// <summary>Server to player: outcome of a road/canal/plot undo.</summary>
-public sealed record RoadUndoResult(uint Seq, bool Ok, string Message, int UndoCount) : INetMessage<RoadUndoResult>
+/// <param name="Plan">The plan as it was before, if a part of it was undone.</param>
+/// <param name="GoesOn">The build before that one was a part of the same plan.</param>
+public sealed record RoadUndoResult(uint Seq, bool Ok, string Message, int UndoCount, PlannedItems? Plan = null, bool GoesOn = false) : INetMessage<RoadUndoResult>
 {
-    public void Encode(NetWriter w) => w.UInt32(Seq).Bool(Ok).Text(Message, Names.MaxTextSent).Int32(UndoCount);
-    public static RoadUndoResult Decode(ref NetReader r) => new(r.UInt32(), r.Bool(), r.String(Names.MaxTextSent), r.Int32());
+    /// <summary>For the server only: the plan, when the player isn't in its base.</summary>
+    internal UndonePlan? Elsewhere { get; init; }
+
+    public void Encode(NetWriter w)
+    {
+        w.UInt32(Seq).Bool(Ok).Text(Message, Names.MaxTextSent).Int32(UndoCount);
+        PlannedItems.Write(w, Plan);
+        w.Bool(GoesOn);
+    }
+
+    public static RoadUndoResult Decode(ref NetReader r) => new(r.UInt32(), r.Bool(), r.String(Names.MaxTextSent), r.Int32(), PlannedItems.Read(ref r), r.Bool());
 }
+
+/// <summary>A plan whose last part was undone from outside its base.</summary>
+/// <param name="At">A place in its base.</param>
+/// <param name="Paid">What that part had taken, which the plan needs again.</param>
+internal sealed record UndonePlan(PlannedItems Plan, WorldPosition At, List<(uint Item, int Count)> Paid);
 
 internal static class PlotWire
 {
@@ -499,7 +581,7 @@ internal static class BlueprintWire
         {
             var pc = list[i];
             RoadWire.WriteProfile(w, pc.Profile);
-            w.Bool(pc.HugTerrain).Text(pc.StyleName, Names.MaxStyleSent).Int64(pc.ReplacingEntryId).Int32(pc.HeightCells).Bool(pc.LevelEnds);
+            w.Bool(pc.HugTerrain).Text(pc.StyleName, Names.MaxStyleSent).Int64(pc.ReplacingEntryId).Int32(pc.HeightCells).Bool(pc.LevelEnds).Int32(pc.Reach);
             var ptCount = Math.Min(pc.Chain.Points.Count, RoadWire.MaxPointsPerChain);
             w.UInt16((ushort)ptCount);
             for (var j = 0; j < ptCount; j++)
@@ -527,6 +609,7 @@ internal static class BlueprintWire
             var replacingId = r.Int64();
             var height = r.Int32();
             var levelEnds = r.Bool();
+            var reach = Math.Max(PlannedChain.NotYet, r.Int32());
             var ptCount = Math.Min((int)r.UInt16(), RoadWire.MaxPointsPerChain);
             var pts = new List<RoadPoint>(ptCount);
             for (var j = 0; j < ptCount; j++)
@@ -535,7 +618,7 @@ internal static class BlueprintWire
             var ctrls = new List<RoadPoint?>(segCount);
             for (var j = 0; j < segCount; j++)
                 ctrls.Add(r.Bool() ? new RoadPoint(r.Int32(), r.Int32()) : null);
-            list.Add(new PlannedChain(prof, hug, new RoadChain(pts, ctrls), style, replacingId, prof.IsBridge ? 0 : height, levelEnds));
+            list.Add(new PlannedChain(prof, hug, new RoadChain(pts, ctrls), style, replacingId, prof.IsBridge ? 0 : height, levelEnds) { Reach = reach });
         }
         return list;
     }
@@ -577,11 +660,29 @@ internal static class BlueprintWire
     }
 }
 
-/// <summary>Player to server: preview a mixed-style blueprint containing any combination of roads, canals, and plots.</summary>
+/// <summary>Player to server: preview a mixed-style blueprint containing any combination of roads, canals, and plots. The
+/// server keeps it as the player's plan for this base; an empty one takes that away.</summary>
+/// <param name="Untouched">The built item in it that was only clicked, not changed. It isn't part of the plan.</param>
 public sealed record BlueprintPreviewRequest(
     uint Seq,
     List<PlannedChain> Chains,
-    List<PlannedPlot> Plots) : INetMessage<BlueprintPreviewRequest>
+    List<PlannedPlot> Plots,
+    long Untouched = 0) : INetMessage<BlueprintPreviewRequest>
+{
+    public void Encode(NetWriter w)
+    {
+        w.UInt32(Seq);
+        BlueprintWire.WritePlannedChains(w, Chains);
+        BlueprintWire.WritePlannedPlots(w, Plots);
+        w.Int64(Untouched);
+    }
+
+    public static BlueprintPreviewRequest Decode(ref NetReader r) =>
+        new(r.UInt32(), BlueprintWire.ReadPlannedChains(ref r), BlueprintWire.ReadPlannedPlots(ref r), r.Int64());
+}
+
+/// <summary>Server to player: the plan kept for this base. Comes before the map that was asked for with this number.</summary>
+public sealed record KeptPlanResult(uint Seq, List<PlannedChain> Chains, List<PlannedPlot> Plots) : INetMessage<KeptPlanResult>
 {
     public void Encode(NetWriter w)
     {
@@ -590,26 +691,71 @@ public sealed record BlueprintPreviewRequest(
         BlueprintWire.WritePlannedPlots(w, Plots);
     }
 
-    public static BlueprintPreviewRequest Decode(ref NetReader r) =>
+    public static KeptPlanResult Decode(ref NetReader r) =>
         new(r.UInt32(), BlueprintWire.ReadPlannedChains(ref r), BlueprintWire.ReadPlannedPlots(ref r));
 }
 
+/// <summary>An item there isn't enough of for the plan.</summary>
+/// <param name="NotLearned">It can be crafted, but the player doesn't know how yet.</param>
+public readonly record struct ShoppingLine(uint ItemId, int Need, int Have, bool NotLearned = false);
+
+/// <summary>Server to player, when it changes, while the Planner Hammer is in hand or the list is pinned: what the plan still needs.</summary>
+/// <param name="HasPlan">Whether there is a plan that needs anything at all.</param>
+/// <param name="AsLastSeen">The chests can't be read from here, so what was in them last counts.</param>
+/// <param name="Blocks">What is missing and can't be crafted from what there is.</param>
+/// <param name="ToCraft">What is missing to craft those.</param>
+public sealed record ShoppingList(bool HasPlan, bool AsLastSeen, List<ShoppingLine> Blocks, List<ShoppingLine> ToCraft) : INetMessage<ShoppingList>
+{
+    public const int MaxLines = 64;
+
+    public bool SameAs(ShoppingList? other) =>
+        other is not null && HasPlan == other.HasPlan && AsLastSeen == other.AsLastSeen && Blocks.SequenceEqual(other.Blocks) && ToCraft.SequenceEqual(other.ToCraft);
+
+    public void Encode(NetWriter w)
+    {
+        w.Bool(HasPlan).Bool(AsLastSeen);
+        WriteLines(w, Blocks);
+        WriteLines(w, ToCraft);
+    }
+
+    public static ShoppingList Decode(ref NetReader r) => new(r.Bool(), r.Bool(), ReadLines(ref r), ReadLines(ref r));
+
+    private static void WriteLines(NetWriter w, List<ShoppingLine> lines)
+    {
+        var count = Math.Min(lines.Count, MaxLines);
+        w.Byte((byte)count);
+        for (var i = 0; i < count; i++)
+            w.UInt32(lines[i].ItemId).Int32(lines[i].Need).Int32(lines[i].Have).Bool(lines[i].NotLearned);
+    }
+
+    private static List<ShoppingLine> ReadLines(ref NetReader r)
+    {
+        var count = Math.Min((int)r.Byte(), MaxLines);
+        var lines = new List<ShoppingLine>(count);
+        for (var i = 0; i < count; i++) lines.Add(new ShoppingLine(r.UInt32(), r.Int32(), r.Int32(), r.Bool()));
+        return lines;
+    }
+}
+
 /// <summary>Player to server: build a mixed-style blueprint (roads, canals, plots) in one atomic transaction.</summary>
+/// <param name="Part">Whether as much as there are materials for is enough.</param>
 public sealed record BlueprintBuildRequest(
     uint Seq,
     bool GiveBackToChests,
     List<PlannedChain> Chains,
-    List<PlannedPlot> Plots) : INetMessage<BlueprintBuildRequest>
+    List<PlannedPlot> Plots,
+    bool Part = false) : INetMessage<BlueprintBuildRequest>
 {
     public void Encode(NetWriter w)
     {
         w.UInt32(Seq).Bool(GiveBackToChests);
         BlueprintWire.WritePlannedChains(w, Chains);
         BlueprintWire.WritePlannedPlots(w, Plots);
+        w.Bool(Part);
     }
 
     public static BlueprintBuildRequest Decode(ref NetReader r) =>
-        new(r.UInt32(), r.Bool(), BlueprintWire.ReadPlannedChains(ref r), BlueprintWire.ReadPlannedPlots(ref r));
+        new(r.UInt32(), r.Bool(), BlueprintWire.ReadPlannedChains(ref r), BlueprintWire.ReadPlannedPlots(ref r), r.Bool());
 }
 
 /// <summary>One previously built City Planner item sent to the client for the editable Network map overlay.</summary>

@@ -492,7 +492,7 @@ internal sealed partial class PlannerMode
             list.Add(Pad(UiPadButton.TriggerLeft, "Zoom", 6, UiPadButton.TriggerRight));
             list.Add(Pad(UiPadButton.FaceBottom, _connectNode is not null ? "Join" : over ? "Edit, hold to move" : "Place", 0));
             list.Add(Pad(UiPadButton.FaceRight, drawing ? "Finish" : IsEditing ? "Done" : "Close", 0));
-            list.Add(Pad(UiPadButton.FaceLeft, _hoverKind == DragKind.PlotGate ? "Remove gate" : TotalWaypointCount() > 0 ? "Undo point" : _undoCount > 0 ? "Undo build" : "Refresh", 3));
+            list.Add(Pad(UiPadButton.FaceLeft, _hoverKind == DragKind.PlotGate ? "Remove gate" : TotalWaypointCount() > 0 && !UndoesPart ? "Undo point" : _undoCount > 0 ? "Undo build" : "Refresh", 3));
             list.Add(Pad(UiPadButton.FaceTop, "Grid", 8));
             if (BirdsEyeCamera.Available) list.Add(Pad(UiPadButton.RightStickPress, config.Value.View3D ? "2D map" : "3D view", 2));
         }

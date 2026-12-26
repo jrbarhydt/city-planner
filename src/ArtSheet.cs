@@ -114,4 +114,5 @@ internal static class Icon
     public static readonly ArtPiece Ground = new(328, 640, 48, 48);
     public static readonly ArtPiece Stairs = new(380, 640, 48, 48);
     public static readonly ArtPiece Variant = new(432, 640, 48, 48);
+    public static readonly ArtPiece Pin = new(484, 640, 48, 48);
 }
