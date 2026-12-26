@@ -50,6 +50,17 @@ public sealed record CrossSectionBox(
     public const int MaxCoordX = 24;
     public const int MinCoordY = -12;
     public const int MaxCoordY = 18;
+    public const int MinEveryCells = 3;
+    public const int MaxEveryCells = 24;
+    public const int MaxPostCells = 6;
+
+    public PartRun Run { get; init; }
+    /// <summary>From one post to the next. It gives a little, so that they come out even.</summary>
+    public int EveryCells { get; init; } = 8;
+    public int PostCells { get; init; } = 2;
+
+    /// <summary>Lanes, water and what carries them are always solid.</summary>
+    public bool CanHaveSpans => Kind is not (RoadBoxKind.Roadway or RoadBoxKind.Water or RoadBoxKind.Carve or RoadBoxKind.Foundation);
 
     public int WidthCells => Math.Max(1, MaxX - MinX);
     public int HeightCells => Math.Max(1, MaxY - MinY);
@@ -65,7 +76,40 @@ public sealed record CrossSectionBox(
         var y0 = Math.Clamp(Math.Min(MinY, MaxY), MinCoordY, MaxCoordY - 1);
         var y1 = Math.Clamp(Math.Max(MinY, MaxY), y0 + 1, MaxCoordY);
         var safeName = string.IsNullOrWhiteSpace(Name) ? DefaultName(Kind) : Name.Trim();
-        return this with { Name = safeName, MinX = x0, MaxX = x1, MinY = y0, MaxY = y1 };
+        var every = Math.Clamp(EveryCells, MinEveryCells, MaxEveryCells);
+        var spans = CanHaveSpans && Run is PartRun.Posts or PartRun.Arches;
+        return this with
+        {
+            Name = safeName, MinX = x0, MaxX = x1, MinY = y0, MaxY = y1,
+            Run = spans ? Run : PartRun.Solid, EveryCells = spans ? every : 8, PostCells = spans ? Math.Clamp(PostCells, 1, Math.Min(MaxPostCells, every - 2)) : 2,
+        };
+    }
+
+    /// <summary>Where the part begins at a place along the road: at its foot in a post, higher up in an arch. Null: nothing is there.</summary>
+    /// <param name="along">How far the place is from where the stretch begins.</param>
+    /// <param name="length">The length of the stretch, with a post at both ends.</param>
+    /// <param name="slant">See <see cref="PartPlace"/>. A thin beam across the road is a little thicker there, or its blocks would only touch at their corners.</param>
+    public int? BottomAt(float along, float length, float slant = 1)
+    {
+        if (Run == PartRun.Solid) return MinY;
+        var free = length - PostCells; // the last post is at the end of it
+        var bays = Math.Max(1, (int)MathF.Round(free / EveryCells));
+        var bay = free / bays;
+        var open = bay - PostCells;
+        var thicker = PostCells == 1 && MaxX - MinX > 2 ? slant - 1 : 0;
+        if (open < 1.9f || along >= free - thicker) return MinY;
+        // The bays differ by one cell where the length doesn't divide evenly. That way each arch is the same left and right.
+        var nr = Math.Clamp((int)(along / bay), 0, bays - 1);
+        if (along < MathF.Round(nr * bay)) nr--;
+        else if (nr < bays - 1 && along >= MathF.Round((nr + 1) * bay)) nr++;
+        float from = MathF.Round(nr * bay), into = along - from - PostCells;
+        open = MathF.Round((nr + 1) * bay) - from - PostCells;
+        if (into < thicker) return MinY;
+        if (Run == PartRun.Posts) return null;
+        var crown = HeightCells - 1f;
+        var rise = MathF.Min(open / 2, crown);
+        var u = into / open * 2 - 1;
+        return MinY + Math.Clamp((int)MathF.Round(crown - rise + rise * MathF.Sqrt(MathF.Max(0, 1 - u * u))), 0, HeightCells - 1);
     }
 
     public bool CoversLateral(float signedLateralCells)
@@ -135,7 +179,7 @@ public sealed record CrossSectionBox(
             MaterialId.ToString(CultureInfo.InvariantCulture),
             Mirror ? "1" : "0",
             FillToGround ? "1" : "0",
-            CarveAbove ? "1" : "0");
+            CarveAbove ? "1" : "0") + (Run == PartRun.Solid ? "" : string.Create(CultureInfo.InvariantCulture, $"|{(int)Run}|{EveryCells}|{PostCells}"));
     }
 
     public static bool TryParse(string raw, out CrossSectionBox? box)
@@ -157,7 +201,12 @@ public sealed record CrossSectionBox(
             x0, x1, y0, y1, mat,
             p[7] == "1",
             p[8] == "1",
-            p[9] == "1").Clamped();
+            p[9] == "1")
+        {
+            Run = p.Length > 10 && int.TryParse(p[10], CultureInfo.InvariantCulture, out var run) ? (PartRun)run : PartRun.Solid,
+            EveryCells = p.Length > 11 && int.TryParse(p[11], CultureInfo.InvariantCulture, out var every) ? every : 8,
+            PostCells = p.Length > 12 && int.TryParse(p[12], CultureInfo.InvariantCulture, out var post) ? post : 2,
+        }.Clamped();
         return true;
     }
 }
@@ -478,7 +527,7 @@ public sealed class RoadProfile
         return Boxes.Count > 0 ? 0 : -1;
     }
 
-    private bool IsCanal => LevelElevation || HasWater;
+    internal bool IsCanal => LevelElevation || HasWater;
 
     /// <summary>
     /// Whether a part is in the column this far from the centre line. The column on the line between two parts belongs to the
@@ -494,6 +543,33 @@ public sealed class RoadProfile
         Covers(box, cell.SignedLateralCells) &&
         (!cell.IntersectedByRoadway || box.Kind is RoadBoxKind.Roadway or RoadBoxKind.Water or RoadBoxKind.Carve or RoadBoxKind.Foundation);
 
+    /// <summary>Whether a part gets built in a column, and where it begins there. Under an arch that is higher than at a post.</summary>
+    internal bool Builds(CrossSectionBox box, RoadCell cell, out int minY)
+    {
+        minY = box.MinY;
+        if (!Builds(box, cell)) return false;
+        if (cell.OpenAbove && (box.Run != PartRun.Solid || IsOverhead(box))) return false;
+        if (box.Run == PartRun.Solid || cell.Places is not { } places) return true;
+        foreach (var place in places)
+        {
+            if (!ReferenceEquals(place.Box, box)) continue;
+            if (box.BottomAt(place.Along, place.Length, place.Slant) is not { } bottom) return false;
+            minY = bottom;
+            break;
+        }
+        return true;
+    }
+
+    /// <summary>A roof over something to walk or drive on. What is below it counts, as for a street without a roof.</summary>
+    public bool IsOverhead(CrossSectionBox box)
+    {
+        if (box.MinY < 4 || box.FillToGround || !box.CanHaveSpans) return false;
+        foreach (var b in Boxes)
+            if (b.Kind is RoadBoxKind.Roadway or RoadBoxKind.Sidewalk or RoadBoxKind.Water && b.MaxY <= box.MinY - 3 && Math.Max(b.MinX, box.MinX) < Math.Min(b.MaxX, box.MaxX))
+                return true;
+        return false;
+    }
+
     /// <summary>Classifies a column's signed lateral distance for map preview coloring and intersection priority.</summary>
     public bool TryClassifyPreview(float signedLateralCells, out RoadZone zone)
     {
@@ -501,11 +577,17 @@ public sealed class RoadProfile
         var bestZone = RoadZone.Foundation;
         var bestTop = int.MinValue;
         var canal = IsCanal;
+        var roofed = false;
 
         for (var i = 0; i < Boxes.Count; i++)
         {
             var b = Boxes[i];
             if (!Covers(b, signedLateralCells, canal)) continue;
+            if (IsOverhead(b))
+            {
+                roofed = true;
+                continue;
+            }
             var z = b.ToPreviewZone();
             if (!found)
             {
@@ -529,8 +611,8 @@ public sealed class RoadProfile
             }
         }
 
-        zone = bestZone;
-        return found;
+        zone = found ? bestZone : RoadZone.Wall;
+        return found || roofed;
     }
 
     public string ShortSummary()

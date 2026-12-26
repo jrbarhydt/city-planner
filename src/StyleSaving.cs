@@ -147,6 +147,12 @@ internal sealed partial class PlannerMode
             }
         }
         for (var i = 0; i < d.Parts.Count; i++)
+        {
+            var (part, old) = (d.Parts[i], was.Parts[i]);
+            if (part.Run != old.Run) return part.Run == PartRun.Solid ? $"Solid {part.Name}" : $"with {part.Run}";
+            if (part.EveryCells != old.EveryCells || part.PostCells != old.PostCells) return $"{part.Run} {Size(part.EveryCells)}";
+        }
+        for (var i = 0; i < d.Parts.Count; i++)
             if (d.Parts[i] with { MaterialId = 0, Name = "" } != was.Parts[i] with { MaterialId = 0, Name = "" }) return $"New {d.Parts[i].Name}";
         return RenamedPart(d, from) is { } renamed ? $"with {renamed}" : null;
     }

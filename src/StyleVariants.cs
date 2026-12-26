@@ -11,8 +11,15 @@ internal enum Use : byte
 /// <summary>A part of a style's shape, without a material.</summary>
 internal sealed record LayoutPart(string Name, RoadBoxKind Kind, int MinX, int MaxX, int MinY, int MaxY, Use Use, bool Mirror, bool FillToGround, bool CarveAbove)
 {
+    public PartRun Run { get; init; }
+    public int Every { get; init; } = 8;
+    public int Post { get; init; } = 2;
+
     public CrossSectionBox Box(Func<Use, byte> block) =>
-        new(Name, Kind, MinX, MaxX, MinY, MaxY, Kind is RoadBoxKind.Water or RoadBoxKind.Carve ? (byte)0 : block(Use), Mirror, FillToGround, CarveAbove);
+        new CrossSectionBox(Name, Kind, MinX, MaxX, MinY, MaxY, Kind is RoadBoxKind.Water or RoadBoxKind.Carve ? (byte)0 : block(Use), Mirror, FillToGround, CarveAbove)
+        {
+            Run = Run, EveryCells = Every, PostCells = Post,
+        }.Clamped();
 }
 
 /// <summary>A set of materials for a style: "Cobble", or a biome. Every style has the biomes.</summary>

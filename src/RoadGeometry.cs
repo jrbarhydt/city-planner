@@ -71,7 +71,14 @@ public readonly record struct RoadCell(
     bool IsBridgeAbutment = false,
     int BridgeVaultDrop = 0,
     bool IsBridgeDeck = false,
-    bool OnBuilt = false); // lies on something City Planner built, which may be cut or replaced
+    bool OnBuilt = false) // lies on something City Planner built, which may be cut or replaced
+{
+    /// <summary>Its place in the parts that have posts or arches.</summary>
+    internal PartPlace[]? Places { get; init; }
+
+    /// <summary>Another road of the plan will come through here: no roof, posts or arches.</summary>
+    internal bool OpenAbove { get; init; }
+}
 
 /// <summary>A column in a multi-style blueprint that can hold both a surface/overpass layer and an underpass channel (e.g. bridge over canal).</summary>
 public readonly record struct MultiRoadCell(
@@ -578,7 +585,7 @@ internal static class RoadGeometry
 
     /// <summary>The line of a road, canal or bridge as straight pieces, each with how far along the line it starts and ends.</summary>
     /// <param name="pointArcs">Gets how far along each point after the first is.</param>
-    private static List<(float X0, float Z0, float X1, float Z1, float Arc0, float Arc1)> PiecesOf(RoadChain chain, List<float>? pointArcs = null)
+    internal static List<(float X0, float Z0, float X1, float Z1, float Arc0, float Arc1)> PiecesOf(RoadChain chain, List<float>? pointArcs = null)
     {
         var pieces = new List<(float X0, float Z0, float X1, float Z1, float Arc0, float Arc1)>();
         var arc = 0f;
@@ -719,7 +726,7 @@ internal static class RoadGeometry
                                  x0 <= maxX && x1 >= minX && z0 <= maxZ && z1 >= minZ).ToList();
         // Only where the built roads run matters here. Their heights are read below, column by column: their ends can lie
         // outside the ground that is loaded for this build.
-        if (built.Count == 0 || RasterizeMulti(built, (_, _) => 0f, meet: chains).Columns is not { Count: > 0 } there) return planned;
+        if (built.Count == 0 || PartSpans.Lay(RasterizeMulti(built, (_, _) => 0f, meet: chains), built).Columns is not { Count: > 0 } there) return planned;
 
         var cols = new Dictionary<(int X, int Z), MultiRoadCell>(planned.Columns.Count);
         foreach (var (key, col) in planned.Columns)
@@ -1113,11 +1120,11 @@ internal static class RoadGeometry
     public static bool IsPlainRoad(RoadProfile p) => !p.IsBridge && !p.HasWater && !p.LevelElevation;
 
     /// <summary>How far the highest part in a column stands above the road surface.</summary>
-    private static int TopCells(RoadProfile profile, RoadCell cell)
+    internal static int TopCells(RoadProfile profile, RoadCell cell)
     {
         var top = int.MinValue;
         foreach (var box in profile.Boxes)
-            if (!box.IsFluidOrAir && profile.Builds(box, cell)) top = Math.Max(top, box.MaxY);
+            if (!box.IsFluidOrAir && profile.Builds(box, cell, out _)) top = Math.Max(top, box.MaxY);
         return top == int.MinValue ? 0 : top - 1;
     }
 
@@ -1205,8 +1212,9 @@ internal static class RoadGeometry
                 var apx = cx - ax;
                 var apz = cz - az;
                 var rawT = (apx * abx + apz * abz) / lenSq;
-                if (clipStart && rawT < tStart - 1e-4f) continue;
-                if (clipEnd && rawT > tEnd + 1e-4f) continue;
+                // The last piece of a curve isn't quite square to its end: there the planes above decide.
+                if (clipStart && startPlane is null && rawT < tStart - 1e-4f) continue;
+                if (clipEnd && endPlane is null && rawT > tEnd + 1e-4f) continue;
 
                 var t = Math.Clamp(rawT, tStart, tEnd);
                 var projX = ax + abx * t;
@@ -1297,8 +1305,17 @@ internal static class RoadGeometry
         var cOuter = cz2 is RoadZone.Curb or RoadZone.Sidewalk or RoadZone.Wall or RoadZone.Foundation or RoadZone.Carve;
         if (eOuter != cOuter)
             return cOuter ? existing : candidate;
-        if (MathF.Abs(candidate.AbsDist - existing.AbsDist) > 0.05f)
-            return candidate.AbsDist < existing.AbsDist ? candidate : existing;
-        return cCell.SurfaceY > eCell.SurfaceY ? candidate : existing;
+        var closer = candidate.AbsDist < existing.AbsDist ? candidate : existing;
+        if (MathF.Abs(candidate.AbsDist - existing.AbsDist) > 0.05f) return closer;
+        // About as close to both: the higher of the two, but at the smaller distance. Otherwise a thin wall gets holes in a curve.
+        var pickHigher = cCell.SurfaceY > eCell.SurfaceY ? candidate : existing;
+        return pickHigher with
+        {
+            AbsDist = closer.AbsDist,
+            Multi = pickHigher.Multi with
+            {
+                Primary = pickHigher.Multi.Primary with { SignedLateralCells = closer.Multi.Primary.SignedLateralCells, Zone = closer.Multi.Primary.Zone },
+            },
+        };
     }
 }

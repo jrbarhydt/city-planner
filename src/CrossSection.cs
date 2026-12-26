@@ -154,15 +154,15 @@ internal sealed partial class PlannerMode
                 _cutPan = Vector2.Clamp(_cutPan, new(-w, -h), new(w, h));
                 _cutPanLast = now;
             }
-            var fit = ViewOf(stand, plot, x, y, w, h);
+            var fit = ViewOf(stand, plot, x, y, w, h, InsetSize(d));
             if (wheel != 0 && over)
             {
                 // The spot under the pointer stays there.
                 var (cx, cy) = ((ptr!.Value.X - fit.X) / fit.Scale, (fit.Y - ptr.Value.Y) / fit.Scale);
                 _cutZoom = Math.Clamp(_cutZoom * MathF.Pow(1.16f, wheel), 0.5f, 4f);
-                fit = ViewOf(stand, plot, x, y, w, h);
+                fit = ViewOf(stand, plot, x, y, w, h, InsetSize(d));
                 _cutPan += new Vector2(ptr.Value.X - (fit.X + cx * fit.Scale), ptr.Value.Y - (fit.Y - cy * fit.Scale));
-                fit = ViewOf(stand, plot, x, y, w, h);
+                fit = ViewOf(stand, plot, x, y, w, h, InsetSize(d));
             }
             _cutView = fit;
         }
@@ -324,7 +324,7 @@ internal sealed partial class PlannerMode
         return _g.Text(text, x, cy, size, color, bold, align);
     }
 
-    private (float Scale, float X, float Y) ViewOf((float X, float Y) stand, PlotProfile? plot, float x, float y, float w, float h)
+    private (float Scale, float X, float Y) ViewOf((float X, float Y) stand, PlotProfile? plot, float x, float y, float w, float h, (float W, float H) inset)
     {
         float x0 = plot is null ? stand.X - 1 : -10, x1 = stand.X + 1, y0 = -2, y1 = stand.Y + 4.2f;
         foreach (var b in _editBoxes)
@@ -339,7 +339,14 @@ internal sealed partial class PlannerMode
         y0 -= 2.6f; // room for the numbers below
         y1 += 1.2f;
         // Not so large that a plain road fills the picture.
-        var scale = Math.Clamp(Math.Min(w / (x1 - x0), h / (y1 - y0)), 7, 46) * _cutZoom;
+        var fits = Math.Clamp(Math.Min(w / (x1 - x0), h / (y1 - y0)), 7, 46);
+        // What is tall goes beside the small picture in the corner, not behind it.
+        if (inset.W > 0 && _editBoxes.Exists(b => w / 2 + (b.X1 - (x0 + x1) / 2) * fits > w - inset.W - 6 && h / 2 - (b.Y1 - (y0 + y1) / 2) * fits < inset.H + 6))
+        {
+            w -= inset.W;
+            fits = Math.Clamp(Math.Min(w / (x1 - x0), h / (y1 - y0)), 7, 46);
+        }
+        var scale = fits * _cutZoom;
         return (scale, x + w / 2 - (x0 + x1) / 2 * scale + _cutPan.X, y + h / 2 + (y0 + y1) / 2 * scale + _cutPan.Y);
     }
 

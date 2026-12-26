@@ -3,10 +3,8 @@
 An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what the first version does and what has to be found out. When it's built and has been played, it goes to Implemented.
 
 ## To Do
-- **Ponds** (built, played once): Draw a free shape and get a pond with sloping natural shores, a depth, a water level and an edge from smooth to wild. On a slope the lowest point of the shore sets the water level, and the uphill side becomes a bank. Any ground holds the water, dirt and sand too.
-  - *Later:* an island, a pond joined to a canal, and a pond as the middle of a cloister garden.
 - **Arcades and cloisters:**
-  - *First, arcades:* a roof over a sidewalk, quay or bridge, on posts or arches at even distances. The spaced piers of the bridges are a start, and roof tiles would suit it. Where roads cross, the arcade has to stop or go around the corner.
+  - *Arcades* (built, not played yet): any part of a road, canal or bridge can go on posts or arches at even distances, with a post at each end, corner and crossing. Styles: Pergola Walk, Arcade Street, Arcade Quay and Covered Bridge, and an Arcade button on the Details page.
   - *Then, cloisters:* an arcade around the inside of a plot, open to the garden in the middle.
   - *Then, gardens for plots:* paths in a cross or a ring, flower beds, hedges, and a pond or tree in the middle. Today the inside of a plot is one flat material, so this is a layout of its own that any plot could use.
 - **Find a route:** Click where a road starts and ends, and get a curved road that goes around buildings, water and steep ground, to change by hand afterwards. The map already knows heights, buildings and water.
@@ -32,6 +30,7 @@ An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what t
 - Height for roads, canals and bridges in the main menu, as plots have it, with ramps at the ends of a road.
 - Shopping list: in Survival, what the plan still needs, how many are there and what the missing blocks are crafted from, while the Planner Hammer is in hand or always when it's pinned, under the plan's materials or in the settings. Plans that aren't built yet are kept with the world, one for each base.
 - Building in parts: a plan is built as far as the materials reach, and the rest stays a plan. Roads, canals and bridges from their first point on, plots whole or not at all. Each part has its own undo, which brings its plan back.
+- Ponds: a free shape becomes a pond with sloping shores, a depth, a water level and an edge from smooth to wild. On a slope the lowest point of the shore sets the water level. Any ground holds the water.
 - Live 3D bird's-eye view (`Kiln.Camera`) with planning, Info Views and the snap grid drawn over the real base.
 
 ## Open Ideas
@@ -61,6 +60,7 @@ An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what t
   - *Paint the ground:* grass, gravel, dirt, sand or moss with a brush, without changing its height. Also a mix of two or three that are scattered.
   - *Fill a hollow:* click a low place, slide the water level up and down while the map shows the shoreline, and fill it. It says where the water would run out.
   - *Draw a stream:* click points and get a winding bed that follows the ground downhill, with the uneven edge that ponds have. Later with a small fall where it drops.
+  - *More for ponds:* an island, a pond joined to a canal, and a pond as the middle of a cloister garden.
   - *While shaping:* contour lines, the height under the pointer, and how much is dug and how much is filled.
   - *What people use in city builders (December 2026):* Cities: Skylines: Extra Landscaping Tools has 2.4 million subscribers (brushes for terrain, water and trees) and Surface Painter 1.2 million, far more than mods that only do water, tides or rain. In Cities: Skylines II, Water Features (streams and lakes with a chosen water level) is among the well-known ones. Citystate Metropolis: Lake It (fill a hollow, with a preview of the shoreline and a water level) has the most subscribers of its water mods, and contour lines have a mod of their own. So: brushes and painting first, then filling a hollow, then streams.
   - *To find out:* how large an area can be shaped at once without a pause, whether ground that is taken away should be given to the player, and what happens to trees, buildings and what the planner built there. It could take in the ideas "Align heights tool", "Dry retaining walls" and "Forest & foliage brush".

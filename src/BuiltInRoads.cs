@@ -39,6 +39,46 @@ internal sealed partial record RoadPreset
         [
             new("Nomad Highlands", was: "Sandstone Street|Street, Sandstone") { [Trim] = "Desert City Wall|Limestone Block" },
         ]),
+        new("Pergola Walk",
+        [
+            new("Foundation", RoadBoxKind.Foundation, -6, 6, -2, 0, Soil, Mirror: false, FillToGround: true, CarveAbove: false),
+            new("Path", RoadBoxKind.Roadway, -4, 4, 0, 1, Road, Mirror: false, FillToGround: false, CarveAbove: true),
+            new("Flower Bed", RoadBoxKind.Custom, 4, 6, 0, 1, Flowers, Mirror: true, FillToGround: false, CarveAbove: true),
+            new("Posts", RoadBoxKind.Wall, 4, 5, 1, 6, Beam, Mirror: true, FillToGround: false, CarveAbove: false) { Run = PartRun.Posts, Every = 6, Post = 1 },
+            new("Beam", RoadBoxKind.Curb, 4, 6, 6, 7, Beam, Mirror: true, FillToGround: false, CarveAbove: false),
+            new("Rafters", RoadBoxKind.Median, -6, 6, 7, 8, Wood, Mirror: false, FillToGround: false, CarveAbove: false) { Run = PartRun.Posts, Every = 3, Post = 1 },
+        ],
+        [
+            new("Brick Posts") { [Road] = "Field Stones|Rocky Stone Road Block", [Soil] = "Springlands Dirt", [Flowers] = "Flower Soil", [Beam] = "Fired Bricks Block", [Wood] = "Refined Wood Block" },
+            new("Stone Posts") { [Road] = "Weathered Stone Block", [Soil] = "Springlands Dirt", [Flowers] = "Flower Soil", [Beam] = "Refined Stone Block", [Wood] = "Refined Wood Block" },
+            new("Green Roof") { [Road] = "Smooth Stone Road Block", [Soil] = "Springlands Dirt", [Flowers] = "Flower Soil", [Beam] = "Tarred Wood Block|Rough Wood Block", [Wood] = "Foliage" },
+        ]),
+        new("Arcade Street",
+        [
+            new("Foundation", RoadBoxKind.Foundation, -11, 11, -2, 0, Base, Mirror: false, FillToGround: true, CarveAbove: false),
+            new("Roadway", RoadBoxKind.Roadway, -5, 5, 0, 1, Road, Mirror: false, FillToGround: false, CarveAbove: true),
+            new("Curb", RoadBoxKind.Curb, 5, 6, 0, 1, Trim, Mirror: true, FillToGround: false, CarveAbove: true),
+            new("Sidewalk", RoadBoxKind.Sidewalk, 6, 11, 0, 1, Walk, Mirror: true, FillToGround: false, CarveAbove: true),
+            new("Arcade", RoadBoxKind.Wall, 5, 6, 1, 8, Wall, Mirror: true, FillToGround: false, CarveAbove: false) { Run = PartRun.Arches, Every = 8, Post = 2 },
+            new("Arcade Roof", RoadBoxKind.Curb, 5, 11, 8, 9, Roof, Mirror: true, FillToGround: false, CarveAbove: false),
+        ],
+        [
+            new("Stone")
+            {
+                [Road] = "Rocky Stone Road Block", [Trim] = "Refined Stone Block", [Walk] = "Weathered Stone Block", [Base] = "Rough Stone Block",
+                [Wall] = "Refined Stone Block", [Roof] = "Roof Tiles Block",
+            },
+            new("Brick")
+            {
+                [Road] = "Granite Rubble Road Block", [Trim] = "Granite Block", [Walk] = "Refined Stone Block", [Base] = "Rough Stone Block",
+                [Wall] = "Fired Bricks Block", [Roof] = "Granite Shingle Roof Block|Stone Shingle Roof Block",
+            },
+            new("Blue Tile")
+            {
+                [Road] = "Shell Limestone Road Block|Limestone Road Block", [Trim] = "Limestone Block", [Walk] = "Refined Sandstone Block", [Base] = "Limestone Block",
+                [Wall] = "Highly Polished Stone Block|Fancy Stone Block", [Roof] = "Desert Shingle Roof Block",
+            },
+        ]),
         new("City Avenue", Street(6, 5, 2),
         [
             new("Stone")
@@ -231,6 +271,22 @@ internal sealed partial record RoadPreset
             },
             new("Timber") { [Base] = "Rough Stone Block", [Quay] = "Rough Wood Block", [Walk] = "Refined Wood Block", [Trim] = "Tarred Wood Block" },
         ]),
+        new("Arcade Quay", Canal(5, 4, 1, Quay,
+            new LayoutPart("Walkway", RoadBoxKind.Sidewalk, 6, 11, 0, 1, Walk, Mirror: true, FillToGround: true, CarveAbove: true),
+            new LayoutPart("Arcade", RoadBoxKind.Wall, 5, 6, 1, 8, Wall, Mirror: true, FillToGround: false, CarveAbove: false) { Run = PartRun.Arches, Every = 8, Post = 2 },
+            new LayoutPart("Arcade Roof", RoadBoxKind.Curb, 5, 11, 8, 9, Roof, Mirror: true, FillToGround: false, CarveAbove: false)),
+        [
+            new("White Stone")
+            {
+                [Base] = "Rough Stone Block", [Quay] = "Limestone Block", [Walk] = "Refined Stone Block", [Wall] = "Highly Polished Stone Block|Fancy Stone Block",
+                [Roof] = "Roof Tiles Block",
+            },
+            new("Brick")
+            {
+                [Base] = "Rough Stone Block", [Quay] = "Weathered Stone Block", [Walk] = "Granite Block|Roughly Cut Stone Block", [Wall] = "Fired Bricks Block",
+                [Roof] = "Castle Roof Block",
+            },
+        ]),
         new("Wharf", Canal(6, 4, 1, Quay,
             new LayoutPart("Deck", RoadBoxKind.Sidewalk, 7, 13, 0, 1, Wood, Mirror: true, FillToGround: true, CarveAbove: true)),
         [
@@ -384,6 +440,21 @@ internal sealed partial record RoadPreset
             new("Iron") { [Wood] = "Refined Wood Block", [Beam] = "Metal Block", [Rail] = "Iron Block|Metal Block" },
             new("Copper Rail") { [Wood] = "Ornate Wood Block|Refined Wood Block", [Beam] = "Tarred Wood Block", [Rail] = "Copper Block" },
         ], bridge: new(DeckClearanceCells: 2, ArchRiseCells: 0, PierSpacingCells: 8, PierWidthCells: 1, VaultedUnderside: false), was: "Timber Trestle"),
+        new("Covered Bridge",
+        [
+            new("Timber Deck", RoadBoxKind.Roadway, -4, 4, 0, 1, Wood, Mirror: false, FillToGround: false, CarveAbove: true),
+            new("Beams", RoadBoxKind.Foundation, -5, 5, -1, 0, Beam, Mirror: false, FillToGround: false, CarveAbove: false),
+            new("Railing", RoadBoxKind.Wall, 4, 5, 0, 3, Rail, Mirror: true, FillToGround: false, CarveAbove: false),
+            new("Posts", RoadBoxKind.Wall, 4, 5, 3, 7, Beam, Mirror: true, FillToGround: false, CarveAbove: false) { Run = PartRun.Posts, Every = 6, Post = 1 },
+            new("Eaves", RoadBoxKind.Curb, -6, 6, 7, 8, Roof, Mirror: false, FillToGround: false, CarveAbove: false),
+            new("Roof", RoadBoxKind.Curb, -4, 4, 8, 9, Roof, Mirror: false, FillToGround: false, CarveAbove: false),
+            new("Ridge", RoadBoxKind.Curb, -2, 2, 9, 10, Roof, Mirror: false, FillToGround: false, CarveAbove: false),
+        ],
+        [
+            new("Red Roof") { [Wood] = "Refined Wood Block", [Beam] = "Rough Wood Block", [Roof] = "Roof Tiles Block" },
+            new("Dark Timber") { [Wood] = "Ornate Wood Block|Refined Wood Block", [Beam] = "Tarred Wood Block", [Roof] = "Tarred Shingle Roof Block|Granite Shingle Roof Block" },
+            new("Stone Posts") { [Wood] = "Weathered Stone Block", [Beam] = "Refined Stone Block", [Rail] = "Refined Stone Block", [Roof] = "Stone Shingle Roof Block" },
+        ], bridge: new(DeckClearanceCells: 1, ArchRiseCells: 1, PierSpacingCells: 12, PierWidthCells: 1, VaultedUnderside: false)),
         new("Masonry Bridge",
         [
             new("Bridge Deck", RoadBoxKind.Roadway, -5, 5, 0, 1, Deck, Mirror: false, FillToGround: false, CarveAbove: true),

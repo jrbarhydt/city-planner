@@ -238,7 +238,7 @@ internal static class RoadWire
         for (var i = 0; i < count; i++)
         {
             var b = p.Boxes[i].Clamped();
-            byte flags = (byte)((b.Mirror ? 1 : 0) | (b.FillToGround ? 2 : 0) | (b.CarveAbove ? 4 : 0));
+            byte flags = (byte)((b.Mirror ? 1 : 0) | (b.FillToGround ? 2 : 0) | (b.CarveAbove ? 4 : 0) | ((int)b.Run << 3));
             w.Text(b.Name, Names.MaxPartSent)
              .Byte((byte)b.Kind)
              .Int32(b.MinX)
@@ -247,6 +247,7 @@ internal static class RoadWire
              .Int32(b.MaxY)
              .Byte(b.MaterialId)
              .Byte(flags);
+            if (b.Run != PartRun.Solid) w.Byte((byte)b.EveryCells).Byte((byte)b.PostCells);
         }
     }
 
@@ -279,11 +280,15 @@ internal static class RoadWire
             var maxY = r.Int32();
             var mat = r.Byte();
             var flags = r.Byte();
+            var run = (PartRun)((flags >> 3) & 3);
             boxes.Add(new CrossSectionBox(
                 name, kind, minX, maxX, minY, maxY, mat,
                 (flags & 1) != 0,
                 (flags & 2) != 0,
-                (flags & 4) != 0).Clamped());
+                (flags & 4) != 0)
+            {
+                Run = run, EveryCells = run != PartRun.Solid ? r.Byte() : 8, PostCells = run != PartRun.Solid ? r.Byte() : 2,
+            }.Clamped());
         }
         return new RoadProfile(fallback, boxes, levelElev, sealEnds, bridge);
     }

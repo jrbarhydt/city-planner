@@ -217,6 +217,7 @@ internal sealed partial class PlannerMode
             g.Box(sx, ay + 12, 15, 15, can ? color : color.WithAlpha(90), new Color(255, 255, 255, can ? (byte)120 : (byte)50));
             g.Text(label, sx + 23, ay + 19, 17, can ? GameLook.ButtonInk : GameLook.ButtonInk.WithAlpha(80), maxW: each - 30);
             if (steps) g.Tooltip("Stairs from the gate to the ground, on a raised or lowered plot");
+            else if (label == "Arcade") g.Tooltip("Arches and a roof over the sidewalk");
             if (hit.Clicked) AddPart(s, d, kind);
         }
         if (g.Pad && _padPanel == PadPanel.Bar) g.Outline(ix - 7, ay - 7, iw + 14, 54, GameLook.Gold, 2);
@@ -228,21 +229,21 @@ internal sealed partial class PlannerMode
     private static (string Label, RoadBoxKind? Kind)[] AddableParts(PlannerTool tool) => tool switch
     {
         PlannerTool.Canals => [("Water", RoadBoxKind.Water), ("Dig Out", RoadBoxKind.Carve), ("Canal Wall", RoadBoxKind.Wall), ("Wall Cap", RoadBoxKind.Curb),
-            ("Walkway", RoadBoxKind.Sidewalk), ("Canal Bed", RoadBoxKind.Foundation)],
+            ("Walkway", RoadBoxKind.Sidewalk), ("Canal Bed", RoadBoxKind.Foundation), ("Arcade", null)],
         PlannerTool.Bridges => [("Deck", RoadBoxKind.Roadway), ("Beam", RoadBoxKind.Foundation), ("Curb", RoadBoxKind.Curb), ("Walkway", RoadBoxKind.Sidewalk),
             ("Railing", RoadBoxKind.Wall), ("Median", RoadBoxKind.Median), ("Piers", null)],
         PlannerTool.Plots => [("Wall", RoadBoxKind.Wall), ("Wall Top", RoadBoxKind.Curb), ("Hedge", RoadBoxKind.Median), ("Path", RoadBoxKind.Sidewalk),
             ("Base", RoadBoxKind.Foundation), ("Moat", RoadBoxKind.Water), ("Stairs", null)],
         _ => [("Road", RoadBoxKind.Roadway), ("Curb", RoadBoxKind.Curb), ("Sidewalk", RoadBoxKind.Sidewalk), ("Median", RoadBoxKind.Median),
-            ("Wall", RoadBoxKind.Wall), ("Foundation", RoadBoxKind.Foundation)],
+            ("Wall", RoadBoxKind.Wall), ("Foundation", RoadBoxKind.Foundation), ("Arcade", null)],
     };
 
     private static bool CanAdd(Draft d, RoadBoxKind? kind) =>
         kind is not null ? CanAddBoxes(d)
         : d.Plot is { } plot ? plot.Steps == GateSteps.None || plot.GateWidthCells == 0
-        : d.Road!.Bridge?.PierSpacingCells == 0;
+        : d.Road!.Bridge is { } bridge ? bridge.PierSpacingCells == 0 : CanAddBoxes(d, 3);
 
-    private static Color AddColor(Draft d, RoadBoxKind? kind) => kind is { } k ? BoxKindColor(k) : d.Plot is not null ? ZoneStepFill : ZoneFoundFill;
+    private static Color AddColor(Draft d, RoadBoxKind? kind) => kind is { } k ? BoxKindColor(k) : d.Plot is not null ? ZoneStepFill : d.Road!.IsBridge ? ZoneFoundFill : ZoneWallFill;
 
     /// <param name="cellX">Where to put it, if it doesn't lie in the middle. A road's side parts go to both sides.</param>
     private void AddPart(PlannerClientConfig s, Draft d, RoadBoxKind? kind, float? cellX = null)
@@ -273,6 +274,33 @@ internal sealed partial class PlannerMode
             ChoosePart(PartPiers, add: false);
             ApplyBridge(s, d.Road, bridge with { PierSpacingCells = 16 }, "");
         }
+        else
+        {
+            AddArcade(d);
+            ApplyDraft(s, d);
+        }
+    }
+
+    /// <summary>Arches and a roof over the sidewalk that lies furthest out, or over a new one.</summary>
+    private void AddArcade(Draft d)
+    {
+        var walk = d.Parts.Where(b => b.Kind == RoadBoxKind.Sidewalk && b.MinX > 0 && b.WidthCells >= 3 && !d.Parts.Exists(o => o.MinY >= b.MaxY + 3 && o.CoversLateral(b.MaxX - 0.5f)))
+            .MaxBy(b => b.MaxX);
+        if (walk is null)
+        {
+            var side = NewPart(d, RoadBoxKind.Sidewalk);
+            walk = side with { MaxX = Math.Min(CrossSectionBox.MaxCoordX, side.MinX + 5) };
+            d.Parts.Add(walk);
+        }
+        // On the curb beside it where there is one, so that the sidewalk keeps its width.
+        var curb = d.Parts.Find(b => b.Kind is RoadBoxKind.Curb or RoadBoxKind.Wall && b.MaxX == walk.MinX && b.WidthCells <= 2 && b.MaxY <= walk.MaxY + 2);
+        var at = curb?.MinX ?? walk.MinX;
+        var foot = curb?.MaxY ?? walk.MaxY;
+        var top = Math.Min(walk.MaxY + 7, CrossSectionBox.MaxCoordY - 1);
+        var stone = curb?.MaterialId is > 0 and var c ? c : walk.MaterialId;
+        d.Parts.Add(new CrossSectionBox("Arcade", RoadBoxKind.Wall, at, at + 1, foot, top, stone, walk.Mirror, false, false) { Run = PartRun.Arches }.Clamped());
+        d.Parts.Add(new CrossSectionBox("Arcade Roof", RoadBoxKind.Curb, at, walk.MaxX, top, top + 1, stone, walk.Mirror, false, false).Clamped());
+        ChoosePart(d.Parts.Count - 2, add: false);
     }
 
     private void ApplyBridge(PlannerClientConfig s, RoadProfile road, BridgeSpec spec, string? name) =>
@@ -350,7 +378,7 @@ internal sealed partial class PlannerMode
     // ---- the small picture in the corner ----
 
     private (float W, float H) InsetSize(Draft d) =>
-        d.Road is { IsBridge: true } ? (330, 146) : _edited is PlannedPlot || d.Plot is { IsPond: true } ? (226, 172) : default;
+        d.Road is { } road && (road.IsBridge || PartSpans.HasAny(road)) ? (330, 146) : _edited is PlannedPlot || d.Plot is { IsPond: true } ? (226, 172) : default;
 
     private void DrawInset(Draft d, float right, float y)
     {
@@ -358,9 +386,35 @@ internal sealed partial class PlannerMode
         if (w == 0) return;
         var x = right - w;
         _g.Box(x, y, w, h, GameLook.Page, GameLook.Trim);
-        if (d.Road is { } bridge) DrawBridgeFromSide(bridge, x + 1, y + 1, w - 2, h - 2);
+        if (d.Road is { IsBridge: true } bridge) DrawBridgeFromSide(bridge, x + 1, y + 1, w - 2, h - 2);
+        else if (d.Road is { } road) DrawRoadFromSide(road, x + 1, y + 1, w - 2, h - 2);
         else if (d.Plot is { IsPond: true } pond) DrawPondFromAbove((_edited as PlannedPlot)?.Shape.Points, pond, x, y, w, h);
         else if (_edited is PlannedPlot plot) DrawPlotFromAbove(plot, x, y, w, h);
+    }
+
+    /// <summary>One side of 16 m of road, as it looks from the middle.</summary>
+    private void DrawRoadFromSide(RoadProfile p, float x, float y, float w, float h)
+    {
+        const int span = 32;
+        var parts = p.Boxes.Where(b => !b.IsFluidOrAir && b.MaxX > 0 && b.MaxY > 0 && !(b.MinX == -b.MaxX && b.Kind is RoadBoxKind.Roadway or RoadBoxKind.Foundation)).ToList();
+        var high = parts.Count > 0 ? parts.Max(b => b.MaxY) : 1;
+        float cell = Math.Min(w / (span + 4), (h - 44) / (high + 1)), ground = y + h - 14;
+        _g.Rect(x, ground, w, y + h - ground, GroundFill);
+        DrawPartsFromSide(parts, span, x + (w - span * cell) / 2, cell, _ => ground);
+        _g.Rect(x, ground, w, 2, GroundGrass);
+        _g.Text("From the side", x + 10, y + 15, 15, GameLook.Sub);
+    }
+
+    /// <summary>Parts seen along the road, the furthest first.</summary>
+    private void DrawPartsFromSide(List<CrossSectionBox> parts, int span, float x, float cell, Func<int, float> groundAt)
+    {
+        foreach (var b in parts.OrderByDescending(b => Math.Abs(b.MinX + b.MaxX)))
+        {
+            var color = BoxKindColor(b.Kind);
+            for (var i = 0; i < span; i++)
+                if (b.BottomAt(i + 0.5f, span) is { } from && b.MaxY > Math.Max(0, from))
+                    _g.Rect(x + i * cell, groundAt(i) - b.MaxY * cell, cell + 0.4f, (b.MaxY - Math.Max(0, from)) * cell, color);
+        }
     }
 
     /// <summary>A made-up 16 m crossing, for the arch, the clearance and the piers.</summary>
@@ -377,7 +431,9 @@ internal sealed partial class PlannerMode
         g.Rect(bankL, ground + cell * 0.6f, bankR - bankL, bed - ground - cell * 0.6f, ZoneWaterFill.WithAlpha(190));
 
         var deck = Math.Max(1, 1 - (p.Boxes.Count > 0 ? p.Boxes.Min(b => b.MinY) : 0));
-        var rail = Math.Max(0, (p.Boxes.Count > 0 ? p.Boxes.Max(b => b.MaxY) : 1) - 1);
+        // A roof and what carries it are drawn as they are. Without one, what stands on the deck looks like a railing.
+        var above = PartSpans.HasAny(p) ? p.Boxes.Where(b => b.CanHaveSpans && b.MaxX > 0 && b.MaxY > 1).ToList() : [];
+        var rail = above.Count > 0 ? 0 : Math.Max(0, (p.Boxes.Count > 0 ? p.Boxes.Max(b => b.MaxY) : 1) - 1);
         for (var i = 0; i < 64; i++)
         {
             var (rise, pier, _, vault) = RoadGeometry.EvalBridgeLongitudinal(spec, (i + 0.5f) / 64, span);
@@ -388,6 +444,8 @@ internal sealed partial class PlannerMode
             if (rail > 0) g.Rect(sx, top - rail * cell, sw, rail * cell, ZoneWallFill);
             g.Rect(sx, top, sw, deck * cell, ZoneRoadFill);
         }
+        if (above.Count > 0)
+            DrawPartsFromSide(above, (int)span, x0, cell, i => ground - RoadGeometry.EvalBridgeLongitudinal(spec, (i + 0.5f) / span, span).ExtraY * cell);
         g.Text("From the side", x + 10, y + 15, 15, GameLook.Sub);
     }
 
@@ -928,6 +986,18 @@ internal sealed partial class PlannerMode
             next = b with { MinY = b.MinY + lift, MaxY = b.MaxY + lift };
         }
 
+        if (!plot && b.CanHaveSpans)
+        {
+            var run = ChoiceRow("D.run", x, ref y, w, Icon.Arch, "Form", ["Solid", "Posts", "Arches"], (int)b.Run);
+            if (run >= 0) next = b with { Run = (PartRun)run };
+            if (b.Run != PartRun.Solid)
+            {
+                var every = StepRow("D.every", x, ref y, w, Icon.Piers, "Distance", $"{b.EveryCells * 0.5f:0.#} m", b.EveryCells > Math.Max(CrossSectionBox.MinEveryCells, b.PostCells + 2), b.EveryCells < CrossSectionBox.MaxEveryCells);
+                if (every != 0) next = b with { EveryCells = b.EveryCells + every };
+                var post = StepRow("D.post", x, ref y, w, Icon.Width, "Post width", $"{b.PostCells * 0.5f:0.#} m", b.PostCells > 1, b.PostCells < Math.Min(CrossSectionBox.MaxPostCells, b.EveryCells - 2));
+                if (post != 0) next = b with { PostCells = b.PostCells + post };
+            }
+        }
         if (!plot && !centred && SwitchedRow("D.both", x, ref y, w, Icon.Mirror, "On both sides", b.Mirror, "Puts the same part on the other side too."))
             next = b with { Mirror = !b.Mirror };
         if (!b.IsFluidOrAir && SwitchedRow("D.fill", x, ref y, w, Icon.Fill, "Down to the ground", b.FillToGround, "Fills the space under this part. Off, it hangs in the air where the ground is lower."))
