@@ -482,16 +482,26 @@ public sealed record RoadUndoRequest(uint Seq, bool GiveBackToChests) : INetMess
 
 /// <summary>Server to player: outcome of a road/canal/plot undo.</summary>
 /// <param name="Plan">The plan as it was before, if a part of it was undone.</param>
-public sealed record RoadUndoResult(uint Seq, bool Ok, string Message, int UndoCount, PlannedItems? Plan = null) : INetMessage<RoadUndoResult>
+/// <param name="GoesOn">The build before that one was a part of the same plan.</param>
+public sealed record RoadUndoResult(uint Seq, bool Ok, string Message, int UndoCount, PlannedItems? Plan = null, bool GoesOn = false) : INetMessage<RoadUndoResult>
 {
+    /// <summary>For the server only: the plan, when the player isn't in its base.</summary>
+    internal UndonePlan? Elsewhere { get; init; }
+
     public void Encode(NetWriter w)
     {
         w.UInt32(Seq).Bool(Ok).Text(Message, Names.MaxTextSent).Int32(UndoCount);
         PlannedItems.Write(w, Plan);
+        w.Bool(GoesOn);
     }
 
-    public static RoadUndoResult Decode(ref NetReader r) => new(r.UInt32(), r.Bool(), r.String(Names.MaxTextSent), r.Int32(), PlannedItems.Read(ref r));
+    public static RoadUndoResult Decode(ref NetReader r) => new(r.UInt32(), r.Bool(), r.String(Names.MaxTextSent), r.Int32(), PlannedItems.Read(ref r), r.Bool());
 }
+
+/// <summary>A plan whose last part was undone from outside its base.</summary>
+/// <param name="At">A place in its base.</param>
+/// <param name="Paid">What that part had taken, which the plan needs again.</param>
+internal sealed record UndonePlan(PlannedItems Plan, WorldPosition At, List<(uint Item, int Count)> Paid);
 
 internal static class PlotWire
 {

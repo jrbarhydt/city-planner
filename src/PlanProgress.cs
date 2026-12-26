@@ -11,10 +11,12 @@ internal sealed partial class PlannerMode
 {
     /// <summary>A plan to put on the map. After a part was built it is all there is, after an undo it goes with what was
     /// planned since.</summary>
-    private sealed record PlanToTake(PlannedItems Items, bool KeepOthers);
+    /// <param name="GoesOn">The last build that can be undone is a part of it.</param>
+    private sealed record PlanToTake(PlannedItems Items, bool KeepOthers, bool GoesOn);
 
     private volatile PlanToTake? _planToTake;
     private volatile bool _builtItemsChanged; // the plan was drawn with the ones before
+    private bool _dropWhenMapIsHere; // the plan was taken away before it was clear which base it's for
     private bool _asLeft; // nothing was planned or changed since the last part was built, so Ctrl+Z undoes that part
 
     /// <summary>How much of a planned item is built just as it is planned: for a line in cells along it, for a plot 1.</summary>
@@ -117,7 +119,7 @@ internal sealed partial class PlannerMode
         _plots.InsertRange(0, plots);
         _serverHasPlan = true;
         OnPlanEdited(immediatePreview: true);
-        _asLeft = alone && _builtOf.Count > 0;
+        _asLeft = alone && next.GoesOn;
         log.Info($"the plan is {(next.KeepOthers ? "back as it was" : "what is left of it")}: {chains.Count} lines, {plots.Count} plots, {BuiltInWords()} built");
     }
 

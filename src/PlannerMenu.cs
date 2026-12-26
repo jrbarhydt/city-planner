@@ -35,6 +35,7 @@ internal sealed partial class PlannerMode
     private DragKind _dragKind;
     private int _dragChainIdx = -1;
     private int _dragIndex = -1;
+    private bool _dragChanged; // since it was taken hold of
     private DragKind _hoverKind;
     private RoadPoint? _connectNode; // while drawing a line: the existing node under the pointer, which a click joins
     private int _hoverChainIdx = -1;
@@ -44,7 +45,7 @@ internal sealed partial class PlannerMode
 
     private void CancelNodeDrag()
     {
-        _padDragging = false;
+        _padDragging = _dragChanged = false;
         _dragKind = DragKind.None;
         _dragChainIdx = -1;
         _dragIndex = -1;
@@ -143,7 +144,7 @@ internal sealed partial class PlannerMode
             CancelNodeDrag();
             CancelCutawayDrag();
             // The server keeps the plan as it last saw it.
-            if (_previewDueMs != 0 && !_clearPlanOnNextFrame) SendPreview();
+            if (_previewDueMs != 0 && !_clearPlanOnNextFrame && !_awaitingOpenScan) SendPreview();
             if (_configDirty)
             {
                 _configDirty = false;
@@ -405,7 +406,8 @@ internal sealed partial class PlannerMode
 
             if (clickAction == MapClickAction.EndDrag)
             {
-                var changed = _dragKind != DragKind.PlotMove || _plotMoving;
+                var changed = _dragChanged;
+                _dragChanged = false;
                 _dragKind = DragKind.None;
                 _dragChainIdx = -1;
                 _dragIndex = -1;

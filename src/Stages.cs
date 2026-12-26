@@ -47,7 +47,7 @@ internal sealed partial class RoadPlanner
     /// <returns>Null where nothing has to be paid: then there is nothing to build in parts.</returns>
     private PlanParts? PartsOf(Player player, List<PlannedChain> chains, List<PlannedPlot> plots)
     {
-        if (Creative.IsOn(player.Entity)) return null;
+        if (Creative.IsOn(player.Entity) || !IsInBounds(chains, plots)) return null;
         var built = new int[chains.Count];
         var asBuilt = new bool[chains.Count];
         for (var i = 0; i < chains.Count; i++) asBuilt[i] = registry.IsBuilt(chains[i], out built[i]);
@@ -61,6 +61,18 @@ internal sealed partial class RoadPlanner
             AsBuilt = asBuilt,
             PlotAsBuilt = [.. plots.Select(registry.IsBuilt)],
         };
+    }
+
+    private static IEnumerable<RoadPoint> PointsOf(List<PlannedChain> chains, List<PlannedPlot> plots) =>
+        chains.SelectMany(c => c.Chain.Points.Concat(c.Chain.Controls.OfType<RoadPoint>())).Concat(plots.SelectMany(p => p.Shape.Points));
+
+    /// <summary>False for a plan too large to be built. Measuring that could take forever, so it's left to the evaluation to refuse it.</summary>
+    private static bool IsInBounds(List<PlannedChain> chains, List<PlannedPlot> plots)
+    {
+        long minX = long.MaxValue, maxX = long.MinValue, minZ = long.MaxValue, maxZ = long.MinValue;
+        foreach (var p in PointsOf(chains, plots))
+            (minX, maxX, minZ, maxZ) = (Math.Min(minX, p.CellX), Math.Max(maxX, p.CellX), Math.Min(minZ, p.CellZ), Math.Max(maxZ, p.CellZ));
+        return maxX - minX < MaxSpanCells && maxZ - minZ < MaxSpanCells;
     }
 
     private static PlannedItems PlanOf(BlueprintBuildRequest req) =>

@@ -54,7 +54,7 @@ public sealed class CityPlannerMod : Mod
         }
 
         // Register in the same order on both sides; raise the version whenever a message changes.
-        _channel = Network.Channel(ChannelName, "23", maxMessageBytes: 512 * 1024)
+        _channel = Network.Channel(ChannelName, "24", maxMessageBytes: 512 * 1024)
             .Register<PlannerState>((m, _) => _mode?.OnState(m), NetDirection.ToClient)
             .Register<MaterialList>((m, _) => _mode?.OnMaterials(m), NetDirection.ToClient)
             .Register<LearnedMaterials>((m, _) => _mode?.OnLearnedMaterials(m), NetDirection.ToClient)
@@ -275,9 +275,9 @@ public sealed class CityPlannerMod : Mod
             _queuedPreview[playerId] = request;
             return;
         }
+        var current = request;
         try
         {
-            var current = request;
             while (true)
             {
                 if (Players.Find(playerId) is not { } player) return;
@@ -302,7 +302,7 @@ public sealed class CityPlannerMod : Mod
         catch (Exception e)
         {
             Log.Warn($"preview failed for player {playerId.Value}: {e}");
-            _channel!.SendTo(playerId, new RoadPreviewResult(request.Seq, false, "Preview failed. See kiln.log.", false, 0, 0, 0, 0, 0, 0, 0f, 0f, false, false, "", []));
+            _channel!.SendTo(playerId, new RoadPreviewResult(current.Seq, false, "Preview failed. See kiln.log.", false, 0, 0, 0, 0, 0, 0, 0f, 0f, false, false, "", []));
         }
         finally
         {
@@ -406,6 +406,8 @@ public sealed class CityPlannerMod : Mod
                 return;
             }
             var result = await _planner!.UndoAsync(player, request);
+            if (result.Elsewhere is { } plan)
+                _plans!.Restore(player, plan);
             if (result.Ok)
                 SendBuiltItems(player);
             _channel!.SendTo(playerId, result);

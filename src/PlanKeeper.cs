@@ -91,19 +91,53 @@ internal sealed class PlanKeeper(RoadPlanner planner, RoadRecipes recipes, Plann
     {
         if (builtCount != BuiltCount(player.Entity) || player.Position is not { } at || RoadPlanner.FindBase(at) is not { } zone) return;
 
-        var items = new List<KeptItem>();
-        foreach (var chain in plan.Chains)
-            if (chain.Chain.Points.Count >= 2 && (chain.ReplacingEntryId == 0 || chain.ReplacingEntryId != plan.Untouched))
-                items.Add(new KeptItem { Style = chain.StyleName, Replaces = chain.ReplacingEntryId, Geometry = PlannerRegistry.Write(chain) });
-        foreach (var plot in plan.Plots)
-            if (plot.Shape.Points.Count >= 3 && (plot.ReplacingEntryId == 0 || plot.ReplacingEntryId != plan.Untouched))
-                items.Add(new KeptItem { Plot = true, Style = plot.StyleName, Replaces = plot.ReplacingEntryId, Geometry = PlannerRegistry.Write(plot) });
+        // The player may have gone to another base since. That one has its own plan.
+        if (plan.Chains.Count + plan.Plots.Count > 0 && !IsAnyIn(plan, zone)) return;
+
+        var items = ToKeep(plan.Chains.Where(c => c.ReplacingEntryId == 0 || c.ReplacingEntryId != plan.Untouched),
+            plan.Plots.Where(p => p.ReplacingEntryId == 0 || p.ReplacingEntryId != plan.Untouched));
         if (items.Count == 0)
         {
             Drop(player, zone);
             return;
         }
 
+        Put(player, zone, at, items, [.. needs.Select(n => new KeptCount { Item = n.Item, Count = n.Count })]);
+    }
+
+    /// <summary>Keeps a plan again after a part of it was undone from outside its base, with what is planned there since.</summary>
+    public void Restore(Player player, UndonePlan undone)
+    {
+        if (RoadPlanner.FindBase(undone.At) is not { } zone) return;
+        var items = ToKeep(undone.Plan.Chains, undone.Plan.Plots);
+        var needs = undone.Paid.GroupBy(p => p.Item).ToDictionary(g => g.Key, g => g.Sum(p => p.Count));
+        if (Book(player, create: false)?.Plans.FindLast(p => IsIn(p, zone)) is { } had)
+        {
+            // The rest of that plan is among it, and what was to go on from the undone part.
+            items.AddRange(had.Items.Where(i => (i.Replaces == 0 || registry.TryGetRecord(i.Replaces, out _)) && !items.Any(u => u.Plot == i.Plot && u.Geometry == i.Geometry)).ToList());
+            foreach (var need in had.Needs) needs[need.Item] = needs.GetValueOrDefault(need.Item) + need.Count;
+        }
+        // Until the planner is opened there again and works it out anew.
+        Put(player, zone, undone.At, items, [.. needs.Select(n => new KeptCount { Item = n.Key, Count = n.Value })]);
+        log.Info($"player {player.Entity.Value}: the plan of another base is back as it was: {undone.Plan.Chains.Count} lines, {undone.Plan.Plots.Count} plots");
+    }
+
+    private static List<KeptItem> ToKeep(IEnumerable<PlannedChain> chains, IEnumerable<PlannedPlot> plots) =>
+    [
+        .. chains.Where(c => c.Chain.Points.Count >= 2).Select(c => new KeptItem { Style = c.StyleName, Replaces = c.ReplacingEntryId, Geometry = PlannerRegistry.Write(c) }),
+        .. plots.Where(p => p.Shape.Points.Count >= 3).Select(p => new KeptItem { Plot = true, Style = p.StyleName, Replaces = p.ReplacingEntryId, Geometry = PlannerRegistry.Write(p) }),
+    ];
+
+    private static bool IsAnyIn(BlueprintPreviewRequest plan, PlayerBase zone)
+    {
+        var min = Build.CellOf(new WorldPosition(zone.Center.X - zone.Half.X, zone.Center.Y, zone.Center.Z - zone.Half.Z));
+        var max = Build.CellOf(new WorldPosition(zone.Center.X + zone.Half.X, zone.Center.Y, zone.Center.Z + zone.Half.Z));
+        return plan.Chains.SelectMany(c => c.Chain.Points).Concat(plan.Plots.SelectMany(p => p.Shape.Points))
+            .Any(p => p.CellX >= min.X && p.CellX <= max.X && p.CellZ >= min.Z && p.CellZ <= max.Z);
+    }
+
+    private void Put(Player player, PlayerBase zone, WorldPosition at, List<KeptItem> items, List<KeptCount> needs)
+    {
         var book = Book(player, create: true)!;
         var had = book.Plans.FindLast(p => IsIn(p, zone));
         book.Plans.RemoveAll(p => IsIn(p, zone));
@@ -111,7 +145,7 @@ internal sealed class PlanKeeper(RoadPlanner planner, RoadRecipes recipes, Plann
         {
             X = at.X, Y = at.Y, Z = at.Z,
             Items = items,
-            Needs = [.. needs.Select(n => new KeptCount { Item = n.Item, Count = n.Count })],
+            Needs = needs,
             InChests = had?.InChests ?? [],
             Chests = had?.Chests ?? 0,
         });

@@ -559,7 +559,7 @@ internal sealed partial class PlannerMode(
             if (_buildsPlan)
             {
                 _clearPlanOnNextFrame = true;
-                if (result.Rest is { } rest) _planToTake = new PlanToTake(rest, KeepOthers: false);
+                if (result.Rest is { } rest) _planToTake = new PlanToTake(rest, KeepOthers: false, GoesOn: true);
             }
             RequestFreshMap();
         }
@@ -578,7 +578,7 @@ internal sealed partial class PlannerMode(
 
         if (result.Ok)
         {
-            if (result.Plan is { } before) _planToTake = new PlanToTake(before, KeepOthers: true);
+            if (result.Plan is { } before) _planToTake = new PlanToTake(before, KeepOthers: true, result.GoesOn);
             RequestFreshMap();
         }
     }
@@ -1087,7 +1087,14 @@ internal sealed partial class PlannerMode(
 
     private void TriggerBuildRoad()
     {
-        if (!CanBuildNow()) return;
+        // Just after opening, the plan on the map may be another base's.
+        if (_awaitingOpenScan || !CanBuildNow()) return;
+        // What the button says is for the plan as it was before the last change.
+        if (_previewLoading && StageNow() is not null)
+        {
+            SetFeedback("Still working out how much you can build. Try again in a moment.", isError: false);
+            return;
+        }
         var s = config.Value;
         // The rest of a built one that was clicked is worth building, also if nothing was changed.
         if (_loadedUntouchedEntryId != 0 && _chains.Any(c => IsOnlyUntouched(c) && IsPartBuilt(c))) _loadedUntouchedEntryId = 0;
@@ -1334,7 +1341,7 @@ internal sealed partial class PlannerMode(
     private bool HasPlanToUndo() => CanUndoClear || (TotalWaypointCount() > 0 && !IsOnlyUntouchedBuiltEdit() && !UndoesPart);
 
     /// <summary>The plan is what is left after a part was built, so that part is what there is to take back.</summary>
-    private bool UndoesPart => _asLeft && _undoCount > 0;
+    private bool UndoesPart => _asLeft && _undoCount > 0 && _activePlotPoints.Count == 0 && _pendingBend is null;
 
     private void UndoLastPoint()
     {
@@ -1439,6 +1446,7 @@ internal sealed partial class PlannerMode(
         ClearPlanSelection();
         _loadedUntouchedEntryId = 0;
         _cleared = null;
+        _asLeft = false;
         _line.Clear();
         if (allTools || _tool != PlannerTool.Plots)
         {
@@ -1571,6 +1579,7 @@ internal sealed partial class PlannerMode(
     private void OnPlanEdited(bool immediatePreview, bool recompositePng = true, bool onlyLooked = false)
     {
         if (!onlyLooked) _asLeft = false;
+        if (IsDraggingHandle) _dragChanged = true;
         if (_map is { } map)
         {
             RebuildCombinedFootprint(map);
@@ -1596,6 +1605,11 @@ internal sealed partial class PlannerMode(
     private void DropKeptPlan()
     {
         if (!_serverHasPlan) return;
+        if (_awaitingOpenScan)
+        {
+            _dropWhenMapIsHere = true;
+            return;
+        }
         _serverHasPlan = false;
         var req = new BlueprintPreviewRequest((uint)Volatile.Read(ref _previewSeq), [], []);
         Client.Post(() => requestPreview(req));
@@ -1627,11 +1641,21 @@ internal sealed partial class PlannerMode(
 
     private void PumpDebouncedPreview()
     {
+        // The server keeps a plan for the base that the player is in. Until the map of it is there, this may be the plan of
+        // the one before, so nothing is sent or taken.
+        if (_awaitingOpenScan && _map is not null) return;
         if (_clearPlanOnNextFrame)
         {
             _clearPlanOnNextFrame = false;
-            _serverHasPlan = false;
+            _serverHasPlan = _dropWhenMapIsHere = false;
             ClearRoadPlanInternal(rerender: false, allTools: true);
+        }
+        if (_map is null) return;
+        if (_dropWhenMapIsHere)
+        {
+            _dropWhenMapIsHere = false;
+            _keptPlan = null; // sent before the server knew
+            DropKeptPlan();
         }
         TakePlan();
         TakeKeptPlan();
@@ -1673,7 +1697,9 @@ internal sealed partial class PlannerMode(
         }
 
         _serverHasPlan = true;
-        var req = new BlueprintPreviewRequest(seq, chainCopy, plotCopy, _loadedUntouchedEntryId);
+        // The rest of a built one is a plan, also if it was only clicked: it can be built, and the list shows what it takes.
+        var untouched = _chains.Any(c => IsOnlyUntouched(c) && IsPartBuilt(c)) ? 0 : _loadedUntouchedEntryId;
+        var req = new BlueprintPreviewRequest(seq, chainCopy, plotCopy, untouched);
         Client.Post(() => requestPreview(req));
     }
 
