@@ -79,10 +79,26 @@ internal static class PondGeometry
 
     private static float MostSloped((float Area, float Around) size) => MathF.Min(1.5f, MathF.Abs(size.Area) / MathF.Max(1, size.Around) * 0.2f);
 
-    /// <summary>How high the ground of a pond is at a distance inside its outline, both in cells.</summary>
-    public static float HeightAt(float inside, float ground, int waterLevel, PlotProfile p)
+    /// <summary>How wide the shore is, in cells. On a small pond it's narrower than it's set to, or there would be no room for water.</summary>
+    private static float ShoreOf(List<(float X, float Z)> line, (float Area, float Around) size, PlotProfile p)
     {
-        var t = Math.Clamp((inside - Rim) / p.ShoreCells, 0f, 1f);
+        const float part = 0.8f; // of the way to the middle
+        // From the edge to the middle it's at least the area by the length around it.
+        if ((MathF.Abs(size.Area) / MathF.Max(1, size.Around) - Rim) * part >= p.ShoreCells) return p.ShoreCells;
+        var middle = 0f;
+        int x0 = (int)MathF.Floor(line.Min(q => q.X)), x1 = (int)MathF.Ceiling(line.Max(q => q.X));
+        int z0 = (int)MathF.Floor(line.Min(q => q.Z)), z1 = (int)MathF.Ceiling(line.Max(q => q.Z));
+        for (var z = z0; z <= z1; z++)
+            for (var x = x0; x <= x1; x++)
+                middle = MathF.Max(middle, Inside(line, x, z));
+        return Math.Clamp((middle - Rim) * part, 1f, p.ShoreCells);
+    }
+
+    /// <summary>How high the ground of a pond is at a distance inside its outline, both in cells.</summary>
+    /// <param name="shore">How wide its shore is there. Left out: as wide as it's set to.</param>
+    public static float HeightAt(float inside, float ground, int waterLevel, PlotProfile p, float shore = 0f)
+    {
+        var t = Math.Clamp((inside - Rim) / (shore > 0f ? shore : p.ShoreCells), 0f, 1f);
         return Math.Min(ground, ground + (waterLevel - p.PondDepthCells - ground) * t * t * (3 - 2 * t));
     }
 
@@ -101,14 +117,16 @@ internal static class PondGeometry
 
     /// <summary>Adds the columns of a pond, and returns its area in cells and the length of its shore.</summary>
     /// <param name="cols">What else is planned. A pond goes into a plot, whatever the order they were planned in.</param>
+    /// <param name="under">Gets what was planned in the pond's columns before.</param>
     public static (float Area, float Around) Rasterize(
-        Dictionary<(int X, int Z), PlotColumnEntry> cols, int plotIndex, PlotShape shape, PlotProfile profile, Func<int, int, float?> sampleSurfaceY)
+        Dictionary<(int X, int Z), PlotColumnEntry> cols, Dictionary<(int X, int Z), PlotColumnEntry> under, int plotIndex, PlotShape shape, PlotProfile profile, Func<int, int, float?> sampleSurfaceY)
     {
         var line = Outline(shape.Points, profile.Uneven);
         if (line.Count < 3) return default;
         var (area, around) = Measure(line);
         var first = shape.Points[0];
         var sloped = MostSloped((area, around));
+        var wide = ShoreOf(line, (area, around), profile);
 
         float? Ground(int x, int z) =>
             cols.TryGetValue((x, z), out var there) && there.InsidePlot && there.Part == PlotPart.None ? there.PadY + 1 : sampleSurfaceY(x, z);
@@ -141,13 +159,14 @@ internal static class PondGeometry
             if (inside <= 0) continue;
             heights[(x, z)] = inside <= Rim
                 ? MathF.Max(ground, profile.WaterDownCells < 0 ? level : level + 0.5f)
-                : HeightAt(Sloped(inside, x - first.CellX, z - first.CellZ, profile, sloped), ground, level, profile);
+                : HeightAt(Sloped(inside, x - first.CellX, z - first.CellZ, profile, sloped), ground, level, profile, wide);
         }
 
         foreach (var ((x, z), (inside, ground)) in near)
         {
             if (heights.TryGetValue((x, z), out var height))
             {
+                if (cols.TryGetValue((x, z), out var plot) && plot.Part != PlotPart.Pond) under[(x, z)] = plot;
                 var top = TopCell(height);
                 // Down to where the water beside it ends.
                 var lowest = top;
@@ -159,7 +178,9 @@ internal static class PondGeometry
             }
             if (inside > 0 || !profile.TryClassifyPerimeterPreview(-inside, false, out var zone)) continue;
             // What lies around the pond follows the ground.
-            if (!cols.TryGetValue((x, z), out var had) || had.Part == PlotPart.None)
+            var there = cols.TryGetValue((x, z), out var had);
+            if (there && had.Part == PlotPart.None && had.PlotIndex != plotIndex) under.TryAdd((x, z), had);
+            if (!there || had.Part == PlotPart.None)
                 cols[(x, z)] = new PlotColumnEntry(ground, -inside, false, false, zone, plotIndex, PadY: TopCell(ground), GroundY: level);
         }
         return (MathF.Abs(area), around);
@@ -178,7 +199,8 @@ internal static class PondGeometry
         if (line.Count < 3) return runs;
         const int ground = 1;
         var level = -p.WaterDownCells;
-        var sloped = MostSloped(Measure(line));
+        var size = Measure(line);
+        float sloped = MostSloped(size), wide = ShoreOf(line, size, p);
         for (var row = 0; row < rows; row++)
         {
             int from = 0, last = -1;
@@ -190,7 +212,7 @@ internal static class PondGeometry
                     float x = x0 + (i + 0.5f) * step, z = z1 - (row + 0.5f) * step, inside = Inside(line, x, z);
                     if (inside > 0)
                     {
-                        var under = inside <= Rim ? 0 : level - HeightAt(Sloped(inside, x - corners[0].CellX, z - corners[0].CellZ, p, sloped), ground, level, p);
+                        var under = inside <= Rim ? 0 : level - HeightAt(Sloped(inside, x - corners[0].CellX, z - corners[0].CellZ, p, sloped), ground, level, p, wide);
                         look = under < 0.5f ? 0 : 1 + Math.Min(3, (int)(under / 2));
                     }
                 }

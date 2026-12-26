@@ -564,11 +564,16 @@ public sealed class RoadProfile
     public bool IsOverhead(CrossSectionBox box)
     {
         if (box.MinY < 4 || box.FillToGround || !box.CanHaveSpans) return false;
+        bool IsOver(int minX, int maxX) => Math.Max(minX, box.MinX) < Math.Min(maxX, box.MaxX);
         foreach (var b in Boxes)
-            if (b.Kind is RoadBoxKind.Roadway or RoadBoxKind.Sidewalk or RoadBoxKind.Water && b.MaxY <= box.MinY - 3 && Math.Max(b.MinX, box.MinX) < Math.Min(b.MaxX, box.MaxX))
+            if (b.Kind is RoadBoxKind.Roadway or RoadBoxKind.Sidewalk or RoadBoxKind.Water && b.MaxY <= box.MinY - 3 &&
+                (IsOver(b.MinX, b.MaxX) || ((b.HasDistinctMirror || box.HasDistinctMirror) && IsOver(-b.MaxX, -b.MinX))))
                 return true;
         return false;
     }
+
+    /// <summary>Posts, arches and roofs. The road without them is what other roads meet.</summary>
+    public bool StandsOnRoad(CrossSectionBox box) => box.Run != PartRun.Solid || IsOverhead(box);
 
     /// <summary>Classifies a column's signed lateral distance for map preview coloring and intersection priority.</summary>
     public bool TryClassifyPreview(float signedLateralCells, out RoadZone zone)

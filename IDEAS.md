@@ -36,6 +36,7 @@ An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what t
 ## Open Ideas
 - **More for building in parts:** Choose what is built first, and an undo that brings the plan back after any build, not only after a part.
 - **Closing a crossing:** When one of two crossing roads is deleted, the other keeps the opening in its curbs and sidewalks until it is changed and built again. Offer to close it, or close it at once.
+- **Things that are built keep each other whole:** Two cases still cut into what is there. A plot that is changed goes over the roads and bridges that run across it; they come back only when they are built again. A canal that is dug under a finished low bridge cuts the bridge's deck.
 - **Height for a single point:** Raise or lower one point of a road, so that a road can climb where the player wants it to.
 - **3D preview under roofs:** The map only knows the highest surface, so the 3D preview of a road under a roof is drawn on top of the roof and in red, even though it builds correctly on the ground. Send the ground height to the preview too.
 - **More in the right-click menu of a part:** swap a material in the whole style at once, copy the look of one part to another, and lock a part so it can't be moved by accident.

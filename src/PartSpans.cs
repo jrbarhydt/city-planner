@@ -52,6 +52,19 @@ internal static class PartSpans
         return footprint with { Columns = laid };
     }
 
+    /// <summary>How much higher a laid out column is than the road itself, or than the ground under an eave, in cells.</summary>
+    public static int RoofOver(RoadProfile p, RoadCell cell)
+    {
+        int top = 0, plain = 0;
+        foreach (var box in p.Boxes)
+        {
+            if (box.IsFluidOrAir || !p.Builds(box, cell, out _)) continue;
+            top = Math.Max(top, box.MaxY);
+            if (!p.StandsOnRoad(box)) plain = Math.Max(plain, box.MaxY);
+        }
+        return top - plain;
+    }
+
     public static bool HasAny(RoadProfile p) => p.Boxes.Exists(b => b.Run != PartRun.Solid);
 
     /// <summary>

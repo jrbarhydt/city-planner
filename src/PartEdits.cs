@@ -83,6 +83,7 @@ internal sealed partial class PlannerMode
         foreach (var (part, _) in parts)
         {
             var b = part with { MinY = part.MinY + up, MaxY = part.MaxY + up, Mirror = d.Plot is null && (part.Mirror || from == PlannerTool.Plots) };
+            if (d.Plot is not null) b = b with { Run = PartRun.Solid };
             boxes.Add(b.HasDistinctMirror && b.MinX + b.MaxX < 0 ? b with { MinX = -b.MaxX, MaxX = -b.MinX } : b);
         }
 

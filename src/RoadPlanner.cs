@@ -752,6 +752,11 @@ internal sealed partial class RoadPlanner(
             if (pc.ReplacingEntryId != 0) replacedIds.Add(pc.ReplacingEntryId);
         foreach (var pp in plots)
             if (pp.ReplacingEntryId != 0) replacedIds.Add(pp.ReplacingEntryId);
+        // A pond that lies in one of the plots is built with it again, or the pad would close it.
+        var ownPlots = plots.Count;
+        var pondIn = PondsIn(plots, replacedIds);
+        plots = [.. plots, .. pondIn.Select(p => p.Pond)];
+        replacedIds.UnionWith(pondIn.Select(p => p.Pond.ReplacingEntryId));
 
         if (!replacedIds.All(registry.KnowsCells))
             return Error("This was too large for an earlier version to remember what was there before, so it can't be changed. Delete takes it off the map.", creative);
@@ -776,6 +781,12 @@ internal sealed partial class RoadPlanner(
         if (hasChainBounds) { rawMinX = Math.Min(rawMinX, cMinX); rawMaxX = Math.Max(rawMaxX, cMaxX); rawMinZ = Math.Min(rawMinZ, cMinZ); rawMaxZ = Math.Max(rawMaxZ, cMaxZ); }
         if (hasPlotBounds) { rawMinX = Math.Min(rawMinX, pMinX); rawMaxX = Math.Max(rawMaxX, pMaxX); rawMinZ = Math.Min(rawMinZ, pMinZ); rawMaxZ = Math.Max(rawMaxZ, pMaxZ); }
         if (hasReplaceBounds) { rawMinX = Math.Min(rawMinX, rMinX); rawMaxX = Math.Max(rawMaxX, rMaxX); rawMinZ = Math.Min(rawMinZ, rMinZ); rawMaxZ = Math.Max(rawMaxZ, rMaxZ); }
+        // An arcade that gets cut has its new end posts beside the plan.
+        const int postRoom = CrossSectionBox.MaxPostCells + 2;
+        if (Math.Max(rawMaxX - rawMinX, rawMaxZ - rawMinZ) + 2 * postRoom < MaxSpanCells &&
+            registry.GetItemsInBounds(rawMinX - postRoom, rawMaxX + postRoom, rawMinZ - postRoom, rawMaxZ + postRoom)
+                .Exists(i => i.Chain is { } road && PartSpans.HasAny(road.Profile) && !replacedIds.Contains(i.EntryId)))
+            (rawMinX, rawMaxX, rawMinZ, rawMaxZ) = (rawMinX - postRoom, rawMaxX + postRoom, rawMinZ - postRoom, rawMaxZ + postRoom);
 
         var minX = Math.Clamp(rawMinX, 0, grid.CellsX - 1);
         var maxX = Math.Clamp(rawMaxX, minX, grid.CellsX - 1);
@@ -1100,7 +1111,64 @@ internal sealed partial class RoadPlanner(
             }
         }
 
-        float? SampleSurface(int cx, int cz)
+        // Built roads with posts, arches or a roof, and how high the ground or the road itself is there.
+        var roofed = new List<(PlannedChain Road, Dictionary<(int X, int Z), MultiRoadCell> Columns)>();
+        var underRoof = new Dictionary<(int X, int Z), float>();
+        foreach (var item in registry.GetItemsInBounds(minX, maxX, minZ, maxZ))
+        {
+            if (item.Chain is not { } road || replacedIds.Contains(item.EntryId) || !road.Profile.Boxes.Exists(road.Profile.StandsOnRoad)) continue;
+            if (PartSpans.Lay(RoadGeometry.RasterizeMulti([road], (_, _) => 0f), [road]).Columns is not { } columns) continue;
+            roofed.Add((road, columns));
+            foreach (var (key, col) in columns)
+                if (UnderRoof(road.Profile, col.Primary, key.X, key.Z) is { } height && !(underRoof.TryGetValue(key, out var had) && had <= height))
+                    underRoof[key] = height;
+        }
+
+        // The road's own cell in a column of it, found by the blocks that stand there: the posts and rafters of a road aren't
+        // always where they would be if it were built now.
+        int? FootOf(RoadProfile profile, RoadCell cell, int cx, int cz)
+        {
+            if (SampleTop(cx, cz) is not { } top) return null;
+            var parts = profile.Boxes.Where(b => !b.IsFluidOrAir && profile.Builds(b, cell)).OrderByDescending(b => b.MaxY).ToList();
+            var plain = parts.Find(b => !profile.StandsOnRoad(b));
+            var col = (cz - minZ) * sizeY * spanX + cx - minX;
+            bool Is(int cy, CrossSectionBox box) =>
+                cy >= minY && cy <= maxY && voxels[col + (cy - minY) * spanX] is var v && IsSolid(v) && v.Material == profile.EffectiveMaterial(box) && (!v.IsBuilding || IsOurs(cx, cy, cz));
+            for (var wy = (int)MathF.Floor(top - 0.001f); wy >= minY; wy--)
+            {
+                var v = voxels[col + (wy - minY) * spanX];
+                if (!IsSolid(v)) continue;
+                foreach (var box in parts)
+                    if (Is(wy, box) && wy - box.MaxY + 1 is var foot && (plain is null || Is(foot + plain.MaxY - 1, plain))) return foot;
+                if (!v.IsBuilding) return null;
+            }
+            return null;
+        }
+
+        float? UnderRoof(RoadProfile profile, RoadCell cell, int cx, int cz)
+        {
+            if (!profile.Boxes.Exists(b => profile.StandsOnRoad(b) && profile.Builds(b, cell)) || FootOf(profile, cell, cx, cz) is not { } foot) return null;
+            var col = (cz - minZ) * sizeY * spanX + cx - minX;
+            Voxel At(int cy) => voxels[col + (cy - minY) * spanX];
+            int wy;
+            if (profile.Boxes.Exists(b => !b.IsFluidOrAir && !profile.StandsOnRoad(b) && profile.Builds(b, cell)))
+            {
+                wy = foot + RoadGeometry.TopCells(profile, cell);
+            }
+            else
+            {
+                // Only an eave: what is below it, but for the pier that holds it.
+                wy = foot + profile.Boxes.Where(b => profile.Builds(b, cell)).Min(b => b.MinY) - 1;
+                while (wy >= minY && wy <= maxY && IsSolid(At(wy)) && IsOurs(cx, wy, cz)) wy--;
+                while (wy >= minY && wy <= maxY && !IsSolid(At(wy))) wy--;
+            }
+            if (wy < minY || wy > maxY) return null;
+            return wy + (At(wy).IsBuilding ? 1f : Math.Clamp(At(wy).Fill / 255f, 0.25f, 1f));
+        }
+
+        float? SampleSurface(int cx, int cz) => underRoof.TryGetValue((cx, cz), out var h) ? h : SampleTop(cx, cz);
+
+        float? SampleTop(int cx, int cz)
         {
             var lx = cx - minX;
             var lz = cz - minZ;
@@ -1168,33 +1236,49 @@ internal sealed partial class RoadPlanner(
         // Arcades that are built already: where the new roads run through them they are cut all the way up, and what stays
         // gets a post at its end. The new road notes both, so that without it the arcade is whole again.
         var standing = new Dictionary<(int X, int Z), (int Slot, List<(int From, int To, byte Material, bool Post)> Parts)>();
+        var postAt = new Dictionary<(int X, int Z), (int X, int Z)>(); // the column of the new road that an end post is for
         if (roadFp.Columns is { Count: > 0 } newColumns)
-            foreach (var item in registry.GetItemsInBounds(minX, maxX, minZ, maxZ))
+            foreach (var (road, columns) in roofed)
             {
-                if (item.Chain is not { } road || replacedIds.Contains(item.EntryId) || !road.Profile.Boxes.Exists(b => b.Run != PartRun.Solid || road.Profile.IsOverhead(b))) continue;
-                if (PartSpans.Lay(RoadGeometry.RasterizeMulti([road], (_, _) => 0f), [road]).Columns is not { } columns) continue;
                 var cut = new HashSet<(int X, int Z)>();
                 foreach (var key in columns.Keys)
                     // Of two canals that cross, only the water of the new one goes through the other.
-                    if (newColumns.TryGetValue(key, out var there) && (there.Primary.Zone == RoadZone.Water || !road.Profile.IsCanal || !chains[there.Primary.ChainIndex].Profile.IsCanal))
+                    if (newColumns.TryGetValue(key, out var there) && (there.Primary.Zone == RoadZone.Water || !road.Profile.IsCanal || !chains[there.Primary.ChainIndex].Profile.IsCanal) &&
+                        IsInTheWay(there.Primary, key))
                         cut.Add(key);
                 if (cut.Count == 0) continue;
 
+                int? Foot((int X, int Z) key) => FootOf(road.Profile, columns[key].Primary, key.X, key.Z) ??
+                    (SampleSurface(key.X, key.Z) is { } top ? (int)MathF.Floor(top - 0.001f) - RoadGeometry.TopCells(road.Profile, columns[key].Primary) : null);
+
+                // A road far below a covered bridge, or a bridge far above an arcade, leaves it whole.
+                bool IsInTheWay(RoadCell now, (int X, int Z) key)
+                {
+                    if (Foot(key) is not { } foot) return true;
+                    var made = chains[now.ChainIndex];
+                    var at = (int)MathF.Floor(now.SurfaceY - 0.001f);
+                    if (now.IsBridgeDeck && at + made.Profile.Boxes.Min(b => b.MinY) > foot + road.Profile.Boxes.Max(b => b.MaxY)) return false;
+                    var headroom = Math.Max(0, -made.HeightCells) + (made.Profile.IsCanal ? RoadGeometry.CanalHeadroomCells : RoadGeometry.HeadroomCells);
+                    var lowest = road.Profile.Boxes.Where(b => !b.IsFluidOrAir && !road.Profile.StandsOnRoad(b)).Select(b => b.MinY).DefaultIfEmpty(0).Min();
+                    return foot + lowest <= at + headroom + 1;
+                }
+
                 void Note((int X, int Z) key, int slot, CrossSectionBox box, bool post)
                 {
-                    if (SampleSurface(key.X, key.Z) is not { } top) return;
-                    var foot = (int)MathF.Floor(top - 0.001f) - RoadGeometry.TopCells(road.Profile, columns[key].Primary);
+                    if (Foot(key) is not { } foot) return;
                     if (!standing.TryGetValue(key, out var parts)) standing[key] = parts = (slot, []);
                     parts.Parts.Add((foot + box.MinY, foot + box.MaxY, road.Profile.EffectiveMaterial(box), post));
                 }
                 foreach (var key in cut)
                     foreach (var box in road.Profile.Boxes)
-                        if ((box.Run != PartRun.Solid || road.Profile.IsOverhead(box)) && road.Profile.Builds(box, columns[key].Primary))
+                        if (road.Profile.StandsOnRoad(box) && road.Profile.Builds(box, columns[key].Primary))
                             Note(key, newColumns[key].Primary.ChainIndex, box, post: false);
                 foreach (var (key, box) in PartSpans.PostsAtCuts(road, columns, cut))
                 {
                     var by = cut.Where(c => Math.Abs(c.X - key.X) <= 8 && Math.Abs(c.Z - key.Z) <= 8).MinBy(c => (c.X - key.X) * (c.X - key.X) + (c.Z - key.Z) * (c.Z - key.Z));
-                    if (newColumns.TryGetValue(by, out var beside2)) Note(key, beside2.Primary.ChainIndex, box, post: true);
+                    if (!newColumns.TryGetValue(by, out var beside2)) continue;
+                    Note(key, beside2.Primary.ChainIndex, box, post: true);
+                    postAt[key] = by;
                 }
             }
 
@@ -1226,8 +1310,9 @@ internal sealed partial class RoadPlanner(
                 return false;
             }
             foreach (var item in built) Meets(item.Chain, item.Plot, false);
+            foreach (var pond in plots.Skip(ownPlots)) Meets(null, pond, false);
             // One at a time: each one's own columns must not count against it.
-            return plots.Exists(p => Meets(null, p, true)) || chains.Exists(c => Meets(c, null, true));
+            return plots.Take(ownPlots).Any(p => Meets(null, p, true)) || chains.Exists(c => Meets(c, null, true));
         }
 
         // A canal that isn't finished keeps out of what has water: that would run out into it.
@@ -1245,6 +1330,13 @@ internal sealed partial class RoadPlanner(
             if (plotFp.Columns is not null)
                 watery.UnionWith(plotFp.Columns.Where(c => plots[c.Value.PlotIndex].Profile.HasWater).Select(c => c.Key));
         }
+        // A canal that is there stays open when a plot goes around it.
+        var canals = new HashSet<(int X, int Z)>();
+        if (hasPlotBounds)
+            foreach (var item in registry.GetItemsInBounds(minX, maxX, minZ, maxZ))
+                if (item.Chain is { Profile.IsCanal: true } canal && !replacedIds.Contains(item.EntryId) && RoadGeometry.RasterizeMulti([canal], (_, _) => 0f).Columns is { } itsColumns)
+                    canals.UnionWith(itsColumns.Keys);
+
         static bool IsOpenCanal(PlannedChain c) => c.Reach > 0 && (c.Profile.HasWater || c.Profile.LevelElevation);
 
         // Collect all unique (cx, cz) touched by plots and/or chains.
@@ -1349,6 +1441,7 @@ internal sealed partial class RoadPlanner(
                 var baseCellY = (int)MathF.Floor(rCell.SurfaceY - 0.001f);
                 var frac = rCell.SurfaceY - baseCellY;
                 var minSolidDeckY = int.MaxValue;
+                var vaultFrom = int.MaxValue; // the same without a roof
 
                 // When joining a new canal into an already-built canal in a separate build:
                 // 1) Avoid damming the existing canal's open water channel with our side quay walls / coping / promenades
@@ -1437,7 +1530,7 @@ internal sealed partial class RoadPlanner(
                     var box = profile.Boxes[bi];
                     if (!profile.Builds(box, rCell, out var boxMinY)) continue;
                     // The roof of a quay ends where a bridge goes over it.
-                    if (under && (box.Run != PartRun.Solid || profile.IsOverhead(box))) continue;
+                    if (under && profile.StandsOnRoad(box)) continue;
                     if (inExistingOpenWater &&
                         box.Kind is not (RoadBoxKind.Roadway or RoadBoxKind.Water or RoadBoxKind.Carve or RoadBoxKind.Foundation))
                         continue;
@@ -1501,6 +1594,7 @@ internal sealed partial class RoadPlanner(
                         var mat = profile.EffectiveMaterial(box);
                         if (mat == 0) continue;
                         if (yLo < minSolidDeckY) minSolidDeckY = yLo;
+                        if (yLo < vaultFrom && !profile.IsOverhead(box)) vaultFrom = yLo;
                         var isBlock = mat >= 128;
                         // Terrain voxels with Fill < 128 drop below Enshrouded's marching-cubes isosurface threshold,
                         // opening rectangular holes over stone-block foundations (Cobble Street, City Avenue, etc.).
@@ -1572,12 +1666,12 @@ internal sealed partial class RoadPlanner(
                         var pierVox = Voxel.Of(pierMat, pierIsBlock ? (byte)0 : (byte)255);
                         var overWater = waterHi > waterLo;
 
-                        if (rCell.BridgeVaultDrop > 0)
+                        if (rCell.BridgeVaultDrop > 0 && vaultFrom < int.MaxValue)
                         {
-                            var vLo = Math.Max(minY, minSolidDeckY - rCell.BridgeVaultDrop);
+                            var vLo = Math.Max(minY, vaultFrom - rCell.BridgeVaultDrop);
                             // Keep underside arch vault cleanly above any canal waterline so it never dams the canal!
                             if (overWater) vLo = Math.Max(vLo, waterHi);
-                            for (var wy = minSolidDeckY - 1; wy >= vLo; wy--)
+                            for (var wy = vaultFrom - 1; wy >= vLo; wy--)
                             {
                                 if (wy <= roofY) break;
                                 if (wy > maxY) continue;
@@ -1638,16 +1732,53 @@ internal sealed partial class RoadPlanner(
 
             // 1. Apply plot column first (if any), so intersecting roads/canals take clean precedence over outer plot aprons.
             var plotOwnerSlot = int.MinValue;
+            var plotUnderSlot = int.MinValue;
+            Dictionary<int, Voxel>? plotUnderByY = null;
+            int plotUnderLo = int.MaxValue, plotUnderHi = int.MinValue;
             if (plotFp.Columns is not null && plotFp.Columns.TryGetValue((cx, cz), out var pCol))
             {
+                bool IsFilled(int y) => voxels[colOffset + (y - minY) * spanX] is var old && (IsSolid(old) || old.IsBuilding);
+                // The plot that a pond lies in comes first, as if it had been there before.
+                if (plotFp.UnderPonds?.TryGetValue((cx, cz), out var uCol) == true)
+                {
+                    plotUnderSlot = -(uCol.PlotIndex + 1);
+                    plotColumn.Build(uCol, plots[uCol.PlotIndex].Profile, minY, maxY, IsFilled);
+                    plotUnderByY = [];
+                    foreach (var (y, (material, fill)) in plotColumn.Cells)
+                    {
+                        plotUnderByY[y] = material == 0 ? Voxel.Air : Voxel.Of(material, fill);
+                        colWrites[y] = (plotUnderByY[y], plotUnderSlot);
+                    }
+                    (plotUnderLo, plotUnderHi) = (carveLo, carveHi) = (plotColumn.CarveLo, plotColumn.CarveHi);
+                    (checkLo, checkHi) = (plotColumn.CheckLo, plotColumn.CheckHi);
+                }
+                var here = plotUnderByY;
                 plotOwnerSlot = -(pCol.PlotIndex + 1);
-                plotColumn.Build(pCol, plots[pCol.PlotIndex].Profile, minY, maxY, y => voxels[colOffset + (y - minY) * spanX] is var old && (IsSolid(old) || old.IsBuilding));
-                foreach (var (y, (material, fill)) in plotColumn.Cells)
-                    colWrites[y] = (material == 0 ? Voxel.Air : Voxel.Of(material, fill), plotOwnerSlot);
-                (carveLo, carveHi) = (plotColumn.CarveLo, plotColumn.CarveHi);
-                (waterLo, waterHi) = (plotColumn.WaterLo, plotColumn.WaterHi);
-                waterOwner = plotOwnerSlot;
-                (checkLo, checkHi) = (plotColumn.CheckLo, plotColumn.CheckHi);
+                var overCanal = pCol is { InsidePlot: true, Part: PlotPart.None } && canals.Contains((cx, cz));
+                plotColumn.Build(pCol, plots[pCol.PlotIndex].Profile, minY, maxY, y =>
+                    here is null ? IsFilled(y) && !(overCanal && shared[colOffset + (y - minY) * spanX])
+                    : here.TryGetValue(y, out var made) ? IsSolid(made) : IsFilled(y) && !(y >= plotUnderLo && y <= plotUnderHi));
+                if (overCanal)
+                {
+                    // Only what the plot has below the canal's bed.
+                    var bed = minY;
+                    while (bed <= maxY && !shared[colOffset + (bed - minY) * spanX]) bed++;
+                    foreach (var (y, (material, fill)) in plotColumn.Cells)
+                        if (y < bed && bed <= maxY && material != 0) colWrites[y] = (Voxel.Of(material, fill), plotOwnerSlot);
+                }
+                else
+                {
+                    // What the plot has where the pond is dug out goes again.
+                    if (here is not null)
+                        for (var y = Math.Max(minY, plotColumn.CarveLo); y <= Math.Min(maxY, plotColumn.CarveHi); y++)
+                            if (here.TryGetValue(y, out var made) && IsSolid(made)) colWrites[y] = (Voxel.Air, plotOwnerSlot);
+                    foreach (var (y, (material, fill)) in plotColumn.Cells)
+                        colWrites[y] = (material == 0 ? Voxel.Air : Voxel.Of(material, fill), plotOwnerSlot);
+                    (carveLo, carveHi) = (Math.Min(carveLo, plotColumn.CarveLo), Math.Max(carveHi, plotColumn.CarveHi));
+                    (waterLo, waterHi) = (plotColumn.WaterLo, plotColumn.WaterHi);
+                    waterOwner = plotOwnerSlot;
+                    (checkLo, checkHi) = (Math.Min(checkLo, plotColumn.CheckLo), Math.Max(checkHi, plotColumn.CheckHi));
+                }
                 anyCarve = carveHi >= carveLo;
                 anyWork = anyCarve || colWrites.Count > 0;
             }
@@ -1681,6 +1812,12 @@ internal sealed partial class RoadPlanner(
                 ApplyRoadLayer(mCol.Primary);
                 primaryOwnerSlot = mCol.Primary.ChainIndex;
                 isBridgePrimary = mCol.Primary.IsBridgeDeck;
+            }
+            else if (plotUnderByY is not null)
+            {
+                // Noted as for a bridge over a canal: without the pond the plot is whole again.
+                (underOwnerSlot, underpassByY) = (plotUnderSlot, plotUnderByY);
+                (underCarveLo, underCarveHi) = (plotUnderLo, plotUnderHi);
             }
 
             if (standing.TryGetValue((cx, cz), out var arcade))
@@ -1749,7 +1886,7 @@ internal sealed partial class RoadPlanner(
                 if (target.Material == 0)
                 {
                     // Also what the replaced item had dug out already: removing the new one must bring that ground back.
-                    if (note || IsSolid(patchOld)) RecordOwnerVoxel(ownerSlot, cx, wy, cz, recordedOld, 0, placedWater: false);
+                    if (note || IsSolid(patchOld) || IsSolid(recordedOld)) RecordOwnerVoxel(ownerSlot, cx, wy, cz, recordedOld, 0, placedWater: false);
                     if (!IsSolid(patchOld)) continue;
                     cellsToCarve++;
                     patches?.Add(new CellPos(cx, wy, cz), Voxel.Air, patchOld);
@@ -1775,7 +1912,9 @@ internal sealed partial class RoadPlanner(
                 Tally(target.Material, target.Fill);
                 if (along is not null)
                 {
-                    var part = (ownerSlot, ownerSlot < 0 ? 0 : StepAt(along[ownerSlot].GetValueOrDefault((cx, cz))), target.Material);
+                    // What a pond that is there already costs is a part of what its plot costs.
+                    var payer = -ownerSlot - 1 >= ownPlots ? -pondIn[-ownerSlot - 1 - ownPlots].Plot - 1 : ownerSlot;
+                    var part = (payer, ownerSlot < 0 ? 0 : StepAt(along[ownerSlot].GetValueOrDefault(postAt.GetValueOrDefault((cx, cz), (cx, cz)))), target.Material);
                     var (blocks, ground) = costs.GetValueOrDefault(part);
                     costs[part] = isBlock ? (blocks + 1, ground) : (blocks, ground + target.Fill);
                 }
@@ -1857,7 +1996,8 @@ internal sealed partial class RoadPlanner(
             // What passes over another item comes after it: it stands on what the other one made.
             chainCaptures.RemoveAll(c => c.Chain is not { } road || road.Reach == PlannedChain.NotYet);
             networkCaptures.AddRange(chainCaptures.Where(c => !RoadGeometry.IsFloatingProfile(c.Chain!.Profile)));
-            networkCaptures.AddRange(plotCaptures.Where(p => p.Plot is not null));
+            networkCaptures.AddRange(plotCaptures.Where(p => p.Plot is { Profile.IsPond: false }));
+            networkCaptures.AddRange(plotCaptures.Where(p => p.Plot is { Profile.IsPond: true })); // they lie in the plots
             networkCaptures.AddRange(chainCaptures.Where(c => RoadGeometry.IsFloatingProfile(c.Chain!.Profile)));
         }
 
@@ -2040,6 +2180,24 @@ internal sealed partial class RoadPlanner(
 
     private static bool HasAnyOf(PlannedItems plan, List<PlannedChain> chains, List<PlannedPlot> plots) =>
         chains.Any(c => plan.Chains.Any(p => PlannerRegistry.IsSame(p, c))) || plots.Any(q => plan.Plots.Any(p => PlannerRegistry.IsSame(p, q)));
+
+    /// <summary>The ponds that are built and lie wholly on the pads of <paramref name="plots"/>, as plans that replace them, and which plot
+    /// each is in.</summary>
+    private List<(PlannedPlot Pond, int Plot)> PondsIn(List<PlannedPlot> plots, HashSet<long> replaced)
+    {
+        var found = new List<(PlannedPlot Pond, int Plot)>();
+        if (!PlotGeometry.TryBoundsMulti(plots, out var x0, out var x1, out var z0, out var z1)) return found;
+        Dictionary<(int X, int Z), PlotColumnEntry>? pads = null;
+        foreach (var item in registry.GetItemsInBounds(x0, x1, z0, z1))
+        {
+            if (item.Plot is not { Profile.IsPond: true } pond || replaced.Contains(item.EntryId) || !registry.KnowsCells(item.EntryId)) continue;
+            pads ??= PlotGeometry.RasterizeMulti([.. plots.Select(p => p.Profile.IsPond ? new PlannedPlot(p.Profile, new PlotShape(false)) : p)], (_, _) => 0f).Columns;
+            var columns = PlotGeometry.RasterizeMulti([pond], (_, _) => 0f).Columns;
+            if (columns.Count == 0 || !columns.Keys.All(key => pads.TryGetValue(key, out var pad) && pad.InsidePlot)) continue;
+            found.Add((new PlannedPlot(pond.Profile, pond.Shape, pond.StyleName, item.EntryId), pads[columns.Keys.First()].PlotIndex));
+        }
+        return found;
+    }
 
     // ---- Water ----
 

@@ -1537,13 +1537,20 @@ internal sealed partial class PlannerMode(
     }
 
     /// <summary>The surface on the map, without what the built items that are being edited were raised or sunken by: the new
-    /// ones stand on the ground that was there before.</summary>
+    /// ones stand on the ground that was there before. And without the roofs of the others, as new roads go below those.</summary>
     private Func<int, int, float?> SurfaceWithoutEdited(DecodedMap map)
     {
         var lift = new Dictionary<(int X, int Z), float>();
         foreach (var item in _networkItems)
         {
-            if (!IsEntryBeingEdited(item.EntryId)) continue;
+            if (!IsEntryBeingEdited(item.EntryId))
+            {
+                if (item.Chain is { } roofed && roofed.Profile.Boxes.Exists(roofed.Profile.StandsOnRoad) &&
+                    PartSpans.Lay(RoadGeometry.RasterizeMulti([roofed], (_, _) => 0f), [roofed]).Columns is { } under)
+                    foreach (var (key, col) in under)
+                        if (PartSpans.RoofOver(roofed.Profile, col.Primary) is > 0 and var above) lift[key] = above;
+                continue;
+            }
             if (item.Chain is { HeightCells: not 0 } chain && RoadGeometry.RasterizeMulti([chain], (_, _) => 0f).Columns is { } road)
                 foreach (var (key, col) in road) lift[key] = col.Primary.SurfaceY;
             if (item.Plot is { Profile.ElevationOffsetCells: not 0 } plot && PlotGeometry.RasterizeMulti([plot], (_, _) => 0f).Columns is { } pad)

@@ -35,7 +35,11 @@ internal static class PlotGeometry
         Dictionary<(int X, int Z), PlotColumnEntry> Columns,
         int PlotCount,
         float TotalAreaSqMetres,
-        float TotalPerimeterMetres);
+        float TotalPerimeterMetres)
+    {
+        /// <summary>What a plot has where a pond and what is around it go into it. The pond is built on top of that.</summary>
+        public Dictionary<(int X, int Z), PlotColumnEntry>? UnderPonds { get; init; }
+    }
 
     public static bool TryBoundsMulti(IReadOnlyList<PlannedPlot> planned, out int minX, out int maxX, out int minZ, out int maxZ)
     {
@@ -183,16 +187,17 @@ internal static class PlotGeometry
             if (profile.Posts) AddPosts(cols, pi, plot, profile, gates, padY, groundY);
         }
 
+        var underPonds = new Dictionary<(int X, int Z), PlotColumnEntry>();
         for (var pi = 0; pi < planned.Count; pi++)
         {
             if (planned[pi] is not { Profile.IsPond: true, Shape.Points.Count: >= 3 } pond || PolygonAreaCells(pond.Shape.Points) < 1f) continue;
-            var (area, around) = PondGeometry.Rasterize(cols, pi, pond.Shape, pond.Profile, sampleSurfaceY);
+            var (area, around) = PondGeometry.Rasterize(cols, underPonds, pi, pond.Shape, pond.Profile, sampleSurfaceY);
             validPlots++;
             totalArea += area * 0.25f;
             totalPerim += around * 0.5f;
         }
 
-        return new PlotFootprint(cols, validPlots, totalArea, totalPerim);
+        return new PlotFootprint(cols, validPlots, totalArea, totalPerim) { UnderPonds = underPonds };
     }
 
     /// <summary>Where a gate ends up: its side, the middle measured along that side, and half its width, in cells.</summary>

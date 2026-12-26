@@ -726,7 +726,7 @@ internal static class RoadGeometry
                                  x0 <= maxX && x1 >= minX && z0 <= maxZ && z1 >= minZ).ToList();
         // Only where the built roads run matters here. Their heights are read below, column by column: their ends can lie
         // outside the ground that is loaded for this build.
-        if (built.Count == 0 || PartSpans.Lay(RasterizeMulti(built, (_, _) => 0f, meet: chains), built).Columns is not { Count: > 0 } there) return planned;
+        if (built.Count == 0 || RasterizeMulti(built, (_, _) => 0f, meet: chains).Columns is not { Count: > 0 } there) return planned;
 
         var cols = new Dictionary<(int X, int Z), MultiRoadCell>(planned.Columns.Count);
         foreach (var (key, col) in planned.Columns)
@@ -1111,7 +1111,7 @@ internal static class RoadGeometry
     {
         var half = 0;
         foreach (var b in p.Boxes)
-            if (b.Kind == RoadBoxKind.Median && b.MinX < 0 && b.MaxX > 0)
+            if (b.Kind == RoadBoxKind.Median && b.MinX < 0 && b.MaxX > 0 && !p.IsOverhead(b))
                 half = Math.Max(half, Math.Max(-b.MinX, b.MaxX));
         return half;
     }
@@ -1119,12 +1119,12 @@ internal static class RoadGeometry
     /// <summary>A road on the ground: not a bridge and not a canal.</summary>
     public static bool IsPlainRoad(RoadProfile p) => !p.IsBridge && !p.HasWater && !p.LevelElevation;
 
-    /// <summary>How far the highest part in a column stands above the road surface.</summary>
+    /// <summary>How far the highest part in a column stands above the road surface, without posts, arches and roofs.</summary>
     internal static int TopCells(RoadProfile profile, RoadCell cell)
     {
         var top = int.MinValue;
         foreach (var box in profile.Boxes)
-            if (!box.IsFluidOrAir && profile.Builds(box, cell, out _)) top = Math.Max(top, box.MaxY);
+            if (!box.IsFluidOrAir && !profile.StandsOnRoad(box) && profile.Builds(box, cell)) top = Math.Max(top, box.MaxY);
         return top == int.MinValue ? 0 : top - 1;
     }
 
