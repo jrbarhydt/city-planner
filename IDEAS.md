@@ -31,6 +31,7 @@ An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what t
 - Shopping list: in Survival, what the plan still needs, how many are there and what the missing blocks are crafted from, while the Planner Hammer is in hand or always when it's pinned, under the plan's materials or in the settings. Plans that aren't built yet are kept with the world, one for each base.
 - Building in parts: a plan is built as far as the materials reach, and the rest stays a plan. Roads, canals and bridges from their first point on, plots whole or not at all. Each part has its own undo, which brings its plan back.
 - Ponds: a free shape becomes a pond with sloping shores, a depth, a water level and an edge from smooth to wild. On a slope the lowest point of the shore sets the water level. Any ground holds the water.
+- Select tool: click anywhere on what is built or planned, click again for what lies below it, right-click for a list, and a padlock that keeps something from being changed, deleted or undone. The drawing tools only draw.
 - Live 3D bird's-eye view (`Kiln.Camera`) with planning, Info Views and the snap grid drawn over the real base.
 
 ## Open Ideas

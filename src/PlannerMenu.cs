@@ -722,7 +722,7 @@ internal sealed partial class PlannerMode
 
     /// <summary>A pond's shore, on whole cells.</summary>
     private static List<RoadPoint> PondLine(List<RoadPoint> corners, PlotProfile p) =>
-        [.. PondGeometry.Outline(corners, p.Uneven).Select(p => new RoadPoint((int)MathF.Round(p.X), (int)MathF.Round(p.Z))).Distinct()];
+        [.. PondGeometry.Outline(corners, p).Select(p => new RoadPoint((int)MathF.Round(p.X), (int)MathF.Round(p.Z))).Distinct()];
 
     private void DrawPlannedPlotsOverlay(
         UiDraw ui, PlannerClientConfig s, DecodedMap map,

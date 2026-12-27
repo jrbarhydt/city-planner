@@ -28,7 +28,7 @@ internal static class Layers
             var past = Math.Max(-along, along - length);
             // Round at a bend, but cut straight at its ends.
             var atEnd = along < 0 ? i == 0 : i == pieces.Count - 1;
-            if (past <= 0 || (atEnd && past <= reach) ? beside <= half : !atEnd && float.Hypot(past, beside) <= half) return true;
+            if (past <= 0 || (atEnd && past <= (road.Profile.HasFlatEnds ? half : reach)) ? beside <= half : !atEnd && float.Hypot(past, beside) <= half) return true;
         }
         return false;
     }

@@ -99,6 +99,7 @@ internal static class RoadGeometry
     private const float CrossingSine = 0.42f; // about 25 degrees: roads that meet at less run along each other
     private const float TouchCells = 1.5f;    // ends this close to each other are joined
     private const float EndPlaneSlack = 0.15f, EndRounding = 0.01f;
+    private const float ToCorner = 1.4143f;   // from the last point of a canal to the corners of its end, by its half width
 
     /// <summary>Result of rasterizing mixed-style chains (roads, canals, bridges) together.</summary>
     public readonly record struct MultiFootprint(
@@ -268,7 +269,7 @@ internal static class RoadGeometry
         {
             var pc = planned[i];
             if (pc.Chain.Points.Count < 2 || pc.Profile.Boxes.Count == 0) continue;
-            var pad = (int)MathF.Ceiling(pc.Profile.MaxOuterCells) + 1;
+            var pad = (int)MathF.Ceiling(pc.Profile.MaxOuterCells * (pc.Profile.HasFlatEnds ? ToCorner : 1f)) + 1;
             foreach (var pt in pc.Chain.Points)
             {
                 if (pt.CellX - pad < minX) minX = pt.CellX - pad;
@@ -434,6 +435,8 @@ internal static class RoadGeometry
                 var openEnd = isCanalProfile && isOpenCanalEnd is not null && isOpenCanalEnd(b);
                 var clipStart = (!isCanalProfile || !profile.SealEnds || openStart) && i == 0;
                 var clipEnd = (!isCanalProfile || !profile.SealEnds || openEnd) && i == pts.Count - 2;
+                var flatStart = !clipStart && i == 0 && !EndsInSide(planned, chainIdx, a);
+                var flatEnd = !clipEnd && i == pts.Count - 2 && !EndsInSide(planned, chainIdx, b);
                 var chainArcBase = segStartArc is not null ? segStartArc[i] : 0f;
                 var line = lines[chainIdx];
                 var extendStart = line is not null && clipStart ? line.ExtendStart : 0f;
@@ -510,7 +513,8 @@ internal static class RoadGeometry
                             profile, maxRadiusSq, pad, effectiveHug, isFloating,
                             clipStart && s == 0, clipEnd && s == steps - 1,
                             startPlane, endPlane,
-                            spanT0, spanT1, totalChainArc, sampleGroundCellY ?? sampleSurfaceCellY, extendStart, extendEnd);
+                            spanT0, spanT1, totalChainArc, sampleGroundCellY ?? sampleSurfaceCellY, extendStart, extendEnd,
+                            flatStart && s == 0, flatEnd && s == steps - 1);
                     }
                 }
                 else
@@ -548,7 +552,8 @@ internal static class RoadGeometry
                                 a.CellX + ux * from.Along, a.CellZ + uz * from.Along, from.Y,
                                 a.CellX + ux * to.Along, a.CellZ + uz * to.Along, to.Y,
                                 profile, maxRadiusSq, pad, effectiveHug, isFloating, clipStart && k == 0, clipEnd && k == stops.Count - 1,
-                                startAt, endAt, 0f, 1f, totalChainArc, sampleGroundCellY ?? sampleSurfaceCellY, extendStart, extendEnd);
+                                startAt, endAt, 0f, 1f, totalChainArc, sampleGroundCellY ?? sampleSurfaceCellY, extendStart, extendEnd,
+                                flatStart && k == 0, flatEnd && k == stops.Count - 1);
                             from = to;
                         }
                         continue;
@@ -559,7 +564,7 @@ internal static class RoadGeometry
                     RasterizeCapsuleMulti(own, chainIdx, a.CellX, a.CellZ, yA.Value, b.CellX, b.CellZ, yB.Value,
                         profile, maxRadiusSq, pad, effectiveHug, isFloating, clipStart, clipEnd,
                         null, null,
-                        spanT0, spanT1, totalChainArc, sampleGroundCellY ?? sampleSurfaceCellY, extendStart, extendEnd);
+                        spanT0, spanT1, totalChainArc, sampleGroundCellY ?? sampleSurfaceCellY, extendStart, extendEnd, flatStart, flatEnd);
                 }
             }
 
@@ -690,16 +695,23 @@ internal static class RoadGeometry
         var pad = (int)MathF.Ceiling(width);
         var again = 3f * width + 4f; // further along than this it isn't a bend but another time
         var near = new Dictionary<(int X, int Z), (float Along, float Dist)>();
-        foreach (var p in PiecesOf(road.Chain))
+        var pieces = PiecesOf(road.Chain);
+        if (road.Profile.HasFlatEnds) pad = (int)MathF.Ceiling(width * ToCorner);
+        for (var i = 0; i < pieces.Count; i++)
         {
+            var p = pieces[i];
             float dx = p.X1 - p.X0, dz = p.Z1 - p.Z0, len = p.Arc1 - p.Arc0;
+            bool flatStart = road.Profile.HasFlatEnds && i == 0, flatEnd = road.Profile.HasFlatEnds && i == pieces.Count - 1;
             int x0 = (int)MathF.Floor(MathF.Min(p.X0, p.X1)) - pad, x1 = (int)MathF.Ceiling(MathF.Max(p.X0, p.X1)) + pad;
             int z0 = (int)MathF.Floor(MathF.Min(p.Z0, p.Z1)) - pad, z1 = (int)MathF.Ceiling(MathF.Max(p.Z0, p.Z1)) + pad;
             for (var z = z0; z <= z1; z++)
                 for (var x = x0; x <= x1; x++)
                 {
-                    var t = Math.Clamp(((x - p.X0) * dx + (z - p.Z0) * dz) / (len * len), 0f, 1f);
-                    var dist = Hypot(x - p.X0 - dx * t, z - p.Z0 - dz * t);
+                    var far = ((x - p.X0) * dx + (z - p.Z0) * dz) / (len * len);
+                    var t = Math.Clamp(far, 0f, 1f);
+                    var dist = (far < 0f && flatStart) || (far > 1f && flatEnd)
+                        ? MathF.Max(MathF.Abs(far - t) * len, MathF.Abs((x - p.X0) * dz - (z - p.Z0) * dx) / len)
+                        : Hypot(x - p.X0 - dx * t, z - p.Z0 - dz * t);
                     if (dist > width) continue;
                     var along = p.Arc0 + len * t;
                     if (near.TryGetValue((x, z), out var had) && (along - had.Along > again || dist >= had.Dist - 1e-3f)) continue;
@@ -1169,6 +1181,27 @@ internal static class RoadGeometry
         return way;
     }
 
+    /// <summary>Whether a canal ends in the side of another one of the plan. The corners of a straight end would stick out on
+    /// that one's far side, so it's round there.</summary>
+    private static bool EndsInSide(IReadOnlyList<PlannedChain> planned, int index, RoadPoint end)
+    {
+        for (var i = 0; i < planned.Count; i++)
+        {
+            if (i == index || !planned[i].Profile.IsCanal) continue;
+            var pieces = PiecesOf(planned[i].Chain);
+            float half = planned[i].Profile.ChannelHalfCells();
+            foreach (var p in pieces)
+            {
+                float dx = p.X1 - p.X0, dz = p.Z1 - p.Z0, len = p.Arc1 - p.Arc0;
+                var t = Math.Clamp(((end.CellX - p.X0) * dx + (end.CellZ - p.Z0) * dz) / (len * len), 0f, 1f);
+                var along = p.Arc0 + t * len;
+                if (along > half && along < pieces[^1].Arc1 - half && Hypot(p.X0 + dx * t - end.CellX, p.Z0 + dz * t - end.CellZ) <= half) return true;
+            }
+        }
+        return false;
+    }
+
+    /// <param name="flatStart">The start of a canal that is closed there: as wide as further on, and as far past the point.</param>
     private static void RasterizeCapsuleMulti(
         Dictionary<(int X, int Z), MultiRasterEntry> working,
         int chainIdx,
@@ -1181,7 +1214,8 @@ internal static class RoadGeometry
         (float Ox, float Oz, float Dx, float Dz)? endPlane,
         float spanT0, float spanT1, float totalSpanCells,
         Func<int, int, float?> sampleHugCellY,
-        float extendStart, float extendEnd)
+        float extendStart, float extendEnd,
+        bool flatStart, bool flatEnd)
     {
         var abx = bx - ax;
         var abz = bz - az;
@@ -1194,6 +1228,7 @@ internal static class RoadGeometry
         var bridgeSpec = profile.Bridge;
         var tStart = clipStart ? -extendStart * invLen : 0f;
         var tEnd = clipEnd ? 1f + extendEnd * invLen : 1f;
+        if (flatStart || flatEnd) pad = (int)MathF.Ceiling(MathF.Sqrt(maxRadiusSq) * ToCorner);
 
         var minX = (int)MathF.Floor(MathF.Min(ax, bx)) - pad;
         var maxX = (int)MathF.Ceiling(MathF.Max(ax, bx)) + pad;
@@ -1221,11 +1256,13 @@ internal static class RoadGeometry
                 var projZ = az + abz * t;
                 var dx = cx - projX;
                 var dz = cz - projZ;
+                var side = dx * rx + dz * rz;
                 var distSq = dx * dx + dz * dz;
+                if ((flatStart && rawT < 0f) || (flatEnd && rawT > 1f))
+                    distSq = MathF.Max(side * side, distSq - side * side);
                 if (distSq > maxRadiusSq) continue;
 
                 var dist = MathF.Sqrt(distSq);
-                var side = dx * rx + dz * rz;
                 var signedLat = side < 0f ? -dist : dist;
 
                 if (!profile.TryClassifyPreview(signedLat, out var zone))

@@ -157,7 +157,7 @@ internal sealed partial class PlannerMode
                 if (b.Kind == RoadBoxKind.Wall) wall = Math.Max(wall, b.MaxY - 1);
                 if (b.Kind == RoadBoxKind.Median) hedge = Math.Max(hedge, b.MaxY - 1);
             }
-            if (plot.IsPond) return $"{plot.PondDepthCells * 0.5f:0.#} m deep, {plot.ShoreCells * 0.5f:0.#} m of shore";
+            if (plot.IsPond) return $"{plot.PondDepthCells * 0.5f:0.#} m deep, {(plot.ShoreCells == 0 ? "no shore" : $"{plot.ShoreCells * 0.5f:0.#} m of shore")}";
             if (plot.HasWater) return "With a moat around it";
             var lift = plot.ElevationOffsetMetres;
             if (lift < 0) return $"Sunken {-lift:0.#} m";
@@ -244,7 +244,7 @@ internal sealed partial class PlannerMode
         float Height(float inside) => PondGeometry.HeightAt(PondGeometry.Sloped(inside, inside, 0, p), ground, level, p);
         float bed = level - p.PondDepthCells, under = bed - 2;
         var foot = p.ShoreCells + 1f; // where the bed begins to be level
-        while (foot < p.ShoreCells + 6 && Height(foot) > bed + 0.01f) foot++;
+        while (foot < p.ShoreCells + 6 && Height(foot + 0.25f) > bed + 0.01f) foot++;
         into.Add(new(PartNone, -reach, 0, bed, ground, default, Look: CutLook.Opening));
         into.Add(new(PartNone, -reach, 0, bed, level, ZoneWaterFill, 0, CutLook.Water));
         for (var at = foot - slice; at >= 0; at -= slice)

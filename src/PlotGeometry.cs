@@ -28,6 +28,9 @@ internal static class PlotGeometry
 {
     public const int PlotHeadroomCells = 10; // 5.0 m clear sky headroom above leveled plots
 
+    /// <summary>How much further than its sides a square corner around a plot can reach. A sharper one than about 74 degrees is cut off there.</summary>
+    public const float FurthestCorner = 5f / 3f;
+
     /// <summary>What gets cleared above a pad, measured from the pad: a sunken one has the ground it was cut into above it.</summary>
     public static int HeadroomCells(PlotProfile profile) => PlotHeadroomCells + Math.Max(0, -profile.ElevationOffsetCells);
 
@@ -53,7 +56,7 @@ internal static class PlotGeometry
         {
             var pp = planned[i];
             if (pp.Shape.Points.Count < 3) continue;
-            var margin = (int)MathF.Ceiling(pp.Profile.MaxOuterCells) + 3 + StepReach(pp.Profile);
+            var margin = (int)MathF.Ceiling(pp.Profile.MaxOuterCells * (pp.Profile.SquareOutside ? FurthestCorner : 1f)) + 3 + StepReach(pp.Profile);
             for (var j = 0; j < pp.Shape.Points.Count; j++)
             {
                 var p = pp.Shape.Points[j];
@@ -91,7 +94,8 @@ internal static class PlotGeometry
             totalArea += areaCells * 0.25f;
 
             var outerMargin = MathF.Ceiling(profile.MaxOuterCells) + 1f;
-            var outerCeil = (int)outerMargin;
+            var square = profile.SquareOutside;
+            var outerCeil = (int)MathF.Ceiling(square ? outerMargin * FurthestCorner : outerMargin);
 
             var perimCells = 0f;
             int minX = int.MaxValue, maxX = int.MinValue, minZ = int.MaxValue, maxZ = int.MinValue;
@@ -152,6 +156,7 @@ internal static class PlotGeometry
                 {
                     var inside = PointInPolygon(cx, cz, pts);
                     var (dist, nearestEdge, projAlong, edgeLen) = NearestEdge(cx, cz, pts);
+                    if (!inside && square) dist = SquareDistance(cx, cz, pts);
                     if (!inside && dist > outerMargin) continue;
 
                     var signedDist = inside ? -dist : dist;
@@ -409,6 +414,27 @@ internal static class PlotGeometry
             if (intersect) inside = !inside;
         }
         return inside;
+    }
+
+    /// <summary>How far a place outside is from an outline whose corners stay square further out: next to a corner, how far
+    /// it is from the lines of both its sides, whichever is more.</summary>
+    internal static float SquareDistance(float px, float pz, IReadOnlyList<RoadPoint> pts)
+    {
+        var (dist, edge, along, length) = NearestEdge(px, pz, pts);
+        const float near = 1e-3f;
+        if (along > near && along < length - near) return dist;
+        var n = pts.Count;
+        var corner = along <= near ? edge : (edge + 1) % n;
+        var far = 0f;
+        var at = pts[corner];
+        foreach (var step in (ReadOnlySpan<int>)[1, n - 1])
+        {
+            var to = (corner + step) % n;
+            while (to != corner && pts[to] == at) to = (to + step) % n;
+            float dx = pts[to].CellX - at.CellX, dz = pts[to].CellZ - at.CellZ, len = MathF.Sqrt(dx * dx + dz * dz);
+            if (len > 0f) far = MathF.Max(far, MathF.Abs((px - at.CellX) * dz - (pz - at.CellZ) * dx) / len);
+        }
+        return MathF.Max(far, dist / FurthestCorner);
     }
 
     internal static (float Dist, int EdgeIdx, float ProjAlong, float EdgeLen) NearestEdge(float px, float pz, IReadOnlyList<RoadPoint> pts)

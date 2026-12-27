@@ -529,6 +529,9 @@ public sealed class RoadProfile
 
     internal bool IsCanal => LevelElevation || HasWater;
 
+    /// <summary>Its ends are closed with a straight wall across: they reach as far past the last point as the canal is wide beside it.</summary>
+    internal bool HasFlatEnds => IsCanal && SealEnds;
+
     /// <summary>
     /// Whether a part is in the column this far from the centre line. The column on the line between two parts belongs to the
     /// inner one, so lanes get their full width. In canals it belongs to both, which keeps their walls two columns thick.

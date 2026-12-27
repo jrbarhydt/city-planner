@@ -73,7 +73,7 @@ internal sealed class PartBlocks
         byte pad = Take(Of(Pad) ?? plot.PadMaterial), foundation = Take(Of(Foundation) ?? plot.PadFoundationMaterial);
         var first = parts.Find(b => !b.IsFluidOrAir && b.MaterialId != 0)?.MaterialId ?? (foundation != 0 ? foundation : pad != 0 ? pad : plot.FallbackMaterial);
         return new PlotProfile(first, pad, foundation, plot.PadThicknessCells, plot.FillPadToGround, plot.CarvePadAbove, plot.ElevationOffsetCells,
-            plot.GateWidthCells, parts, plot.Steps, Take(Of(Steps) ?? 0), plot.Posts, plot.StepsInside, plot.ShoreCells, plot.WaterDownCells, plot.Uneven);
+            plot.GateWidthCells, parts, plot.Steps, Take(Of(Steps) ?? 0), plot.Posts, plot.StepsInside, plot.ShoreCells, plot.WaterDownCells, plot.Uneven, plot.Straight);
     }
 }
 

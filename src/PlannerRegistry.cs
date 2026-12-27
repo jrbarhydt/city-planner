@@ -205,6 +205,20 @@ internal sealed class PlannerRegistry(Logger log)
         return taken;
     }
 
+    /// <summary>What a build put into the world, each cell with what was there before. None for one that also changed or deleted
+    /// something: its undo brings that back, and not what was there before.</summary>
+    public List<StoredVoxelDiff> CellsOf(long journalId)
+    {
+        EnsureLoaded();
+        var cells = new Dictionary<(int X, int Y, int Z), StoredVoxelDiff>();
+        if (journalId == 0 || _removedByJournal.ContainsKey(journalId)) return [];
+        // The newest first: a pond's cells had the plot's before, and that one's had the ground.
+        foreach (var (_, list) in TakeOut([.. _networkCache.Values.Where(r => r.JournalId == journalId).Select(r => r.Id)]).Reverts)
+            foreach (var d in list)
+                cells[(d.X, d.Y, d.Z)] = cells.TryGetValue((d.X, d.Y, d.Z), out var above) ? above with { Old = d.Old } : d;
+        return [.. cells.Values];
+    }
+
     /// <summary>Returns all persisted built network items whose bounding box intersects the active Flame Altar base.</summary>
     public List<BuiltNetworkItem> GetItemsInBounds(int minX, int maxX, int minZ, int maxZ)
     {

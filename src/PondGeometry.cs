@@ -1,8 +1,8 @@
 namespace CityPlanner;
 
 /// <summary>
-/// The shape of a pond: the outline with its corners rounded off, one water level for all of it, and a bed that slopes
-/// down from the shore. The lowest place of the shore sets the water level, so that nothing runs out on a slope.
+/// The shape of a pond: the outline with its corners rounded off or straight as drawn, one water level for all of it, and
+/// a bed that slopes down from the shore. The lowest place of the shore sets the water level, so that nothing runs out on a slope.
 /// </summary>
 internal static class PondGeometry
 {
@@ -12,10 +12,12 @@ internal static class PondGeometry
     /// <summary>How far the water may lie below the middle height of the shore, in cells.</summary>
     private const int DeepestCut = 12;
 
-    /// <summary>The outline as it is built: a curve inside the corners that the player set, with bays as deep as it is uneven.</summary>
-    public static List<(float X, float Z)> Outline(IReadOnlyList<RoadPoint> corners, int uneven)
+    /// <summary>The outline as it is built: a curve inside the corners that the player set, with bays as deep as it is uneven,
+    /// or straight from corner to corner.</summary>
+    public static List<(float X, float Z)> Outline(IReadOnlyList<RoadPoint> corners, PlotProfile p)
     {
-        List<(float X, float Z)> line = [.. corners.Select(p => ((float)p.CellX, (float)p.CellZ))];
+        List<(float X, float Z)> line = [.. corners.Select(c => ((float)c.CellX, (float)c.CellZ))];
+        if (p.Straight) return line;
         for (var round = corners.Count <= 8 ? 3 : 2; round > 0 && line.Count >= 3; round--)
         {
             var next = new List<(float X, float Z)>(line.Count * 2);
@@ -27,7 +29,7 @@ internal static class PondGeometry
             }
             line = next;
         }
-        return uneven > 0 && line.Count >= 3 ? Bays(line, corners[0], uneven) : line;
+        return p.Uneven > 0 && line.Count >= 3 ? Bays(line, corners[0], p.Uneven) : line;
     }
 
     private static List<(float X, float Z)> Bays(List<(float X, float Z)> line, RoadPoint first, int uneven)
@@ -75,7 +77,7 @@ internal static class PondGeometry
     /// <param name="x">How far it is from the first corner.</param>
     /// <param name="most">What the size of the pond allows: a small one would have no room left for water.</param>
     public static float Sloped(float inside, float x, float z, PlotProfile p, float most = 1.5f) =>
-        MathF.Max(Rim, inside + Wave(x, z) * MathF.Min(most, p.ShoreCells * 0.25f) * p.Uneven / PlotProfile.UsualUneven);
+        MathF.Max(Rim, inside + Wave(x, z) * MathF.Min(most, p.ShoreCells * 0.25f) * p.EdgeUneven / PlotProfile.UsualUneven);
 
     private static float MostSloped((float Area, float Around) size) => MathF.Min(1.5f, MathF.Abs(size.Area) / MathF.Max(1, size.Around) * 0.2f);
 
@@ -83,6 +85,7 @@ internal static class PondGeometry
     private static float ShoreOf(List<(float X, float Z)> line, (float Area, float Around) size, PlotProfile p)
     {
         const float part = 0.8f; // of the way to the middle
+        if (p.ShoreCells <= 1) return p.ShoreCells;
         // From the edge to the middle it's at least the area by the length around it.
         if ((MathF.Abs(size.Area) / MathF.Max(1, size.Around) - Rim) * part >= p.ShoreCells) return p.ShoreCells;
         var middle = 0f;
@@ -98,7 +101,8 @@ internal static class PondGeometry
     /// <param name="shore">How wide its shore is there. Left out: as wide as it's set to.</param>
     public static float HeightAt(float inside, float ground, int waterLevel, PlotProfile p, float shore = 0f)
     {
-        var t = Math.Clamp((inside - Rim) / (shore > 0f ? shore : p.ShoreCells), 0f, 1f);
+        var width = shore > 0f ? shore : p.ShoreCells;
+        var t = width > 0f ? Math.Clamp((inside - Rim) / width, 0f, 1f) : inside > Rim ? 1f : 0f;
         return Math.Min(ground, ground + (waterLevel - p.PondDepthCells - ground) * t * t * (3 - 2 * t));
     }
 
@@ -121,7 +125,7 @@ internal static class PondGeometry
     public static (float Area, float Around) Rasterize(
         Dictionary<(int X, int Z), PlotColumnEntry> cols, Dictionary<(int X, int Z), PlotColumnEntry> under, int plotIndex, PlotShape shape, PlotProfile profile, Func<int, int, float?> sampleSurfaceY)
     {
-        var line = Outline(shape.Points, profile.Uneven);
+        var line = Outline(shape.Points, profile);
         if (line.Count < 3) return default;
         var (area, around) = Measure(line);
         var first = shape.Points[0];
@@ -135,8 +139,9 @@ internal static class PondGeometry
         foreach (var b in profile.PerimeterBoxes)
             if (!b.IsFluidOrAir) outer = MathF.Max(outer, b.MaxX);
         var reach = MathF.Max(outer, 1.5f);
-        int x0 = (int)MathF.Floor(line.Min(p => p.X) - reach), x1 = (int)MathF.Ceiling(line.Max(p => p.X) + reach);
-        int z0 = (int)MathF.Floor(line.Min(p => p.Z) - reach), z1 = (int)MathF.Ceiling(line.Max(p => p.Z) + reach);
+        var wider = profile.Straight ? reach * PlotGeometry.FurthestCorner : reach;
+        int x0 = (int)MathF.Floor(line.Min(p => p.X) - wider), x1 = (int)MathF.Ceiling(line.Max(p => p.X) + wider);
+        int z0 = (int)MathF.Floor(line.Min(p => p.Z) - wider), z1 = (int)MathF.Ceiling(line.Max(p => p.Z) + wider);
 
         // Distances from the outline, above 0 inside it.
         var near = new Dictionary<(int X, int Z), (float Inside, float Ground)>();
@@ -146,6 +151,7 @@ internal static class PondGeometry
             for (var x = x0; x <= x1; x++)
             {
                 var inside = Inside(line, x, z);
+                if (inside < 0 && profile.Straight) inside = -PlotGeometry.SquareDistance(x, z, shape.Points);
                 if (inside < -reach || Ground(x, z) is not { } ground) continue;
                 near[(x, z)] = (inside, ground);
                 if (MathF.Abs(inside) <= 1.5f) shore.Add(ground);
@@ -195,7 +201,7 @@ internal static class PondGeometry
     public static List<(int Row, int From, int To, int Water)> FromAbove(IReadOnlyList<RoadPoint> corners, PlotProfile p, int x0, int z1, float step, int across, int rows)
     {
         var runs = new List<(int, int, int, int)>();
-        var line = Outline(corners, p.Uneven);
+        var line = Outline(corners, p);
         if (line.Count < 3) return runs;
         const int ground = 1;
         var level = -p.WaterDownCells;

@@ -781,14 +781,22 @@ internal sealed partial class PlannerMode
                 g.Tooltip("How high the water stands, from the lowest point of the shore");
                 var deeper = Step("L.depth", Icon.Depth, "Depth", $"{plot.PondDepthCells * 0.5f:0.#} m", plot.PondDepthCells > PlotProfile.MinPondCells, plot.PondDepthCells < -PlotProfile.MinOffsetCells);
                 var shore = Step("L.shore", Icon.Width, "Shore", $"{plot.ShoreCells * 0.5f:0.#} m", plot.ShoreCells > PlotProfile.MinShoreCells, plot.ShoreCells < PlotProfile.MaxShoreCells);
-                g.Row("L.uneven", x, y, w, Icon.Polygon, "Uneven edge");
-                var uneven = g.Slider("L.uneven", right - 146, y + 5, 146, 36, plot.Uneven, PlotProfile.MostUneven, $"{plot.Uneven * 100 / PlotProfile.MostUneven}%");
-                y += GameLook.RowHeight;
-                if (higher != 0 || deeper != 0 || shore != 0 || uneven != plot.Uneven)
+                g.Tooltip("How far it slopes from the edge down to the bed. At 0 it goes straight down.");
+                var edge = Choice("L.edge", plot.Straight ? Icon.Straight : Icon.Curved, "Edge", ["Rounded", "Straight"], plot.Straight ? 1 : 0);
+                g.Tooltip("Straight keeps the shape as you draw it, with its corners.");
+                var uneven = plot.Uneven;
+                if (!plot.Straight)
+                {
+                    g.Row("L.uneven", x, y, w, Icon.Polygon, "Uneven edge");
+                    uneven = g.Slider("L.uneven", right - 146, y + 5, 146, 36, plot.Uneven, PlotProfile.MostUneven, $"{plot.Uneven * 100 / PlotProfile.MostUneven}%");
+                    y += GameLook.RowHeight;
+                }
+                if (higher != 0 || deeper != 0 || shore != 0 || edge >= 0 || uneven != plot.Uneven)
                 {
                     var sliding = uneven != plot.Uneven;
                     if (higher != 0) plot.SetWater(plot.WaterDownCells - higher);
                     plot.Uneven = uneven;
+                    if (edge >= 0) plot.Straight = edge == 1;
                     plot.ElevationOffsetCells = plot.ClampOffset(plot.ElevationOffsetCells - deeper);
                     plot.ShoreCells += shore;
                     ApplyPlotProfileChange(s, plot, immediatePreview: !sliding, presetName: null);
@@ -815,8 +823,15 @@ internal sealed partial class PlannerMode
             }
             if (plot.HighestPart is not null)
                 posts = Switched("L.posts", Icon.Elevation, "Posts", plot.Posts, "Posts on the corners and on both sides of each gate, a little higher than the wall.");
-            if (raise != 0 || gate != 0 || steps >= 0 || side >= 0 || posts)
+            var corners = -1;
+            if (plot.HasWater)
             {
+                corners = Choice("L.corners", plot.Straight ? Icon.Straight : Icon.Curved, "Moat corners", ["Rounded", "Straight"], plot.Straight ? 1 : 0);
+                g.Tooltip("Whether the moat, and what lies around it, goes around the corners in a curve or in a right angle.");
+            }
+            if (raise != 0 || gate != 0 || steps >= 0 || side >= 0 || posts || corners >= 0)
+            {
+                if (corners >= 0) plot.Straight = corners == 1;
                 if (posts) plot.Posts = !plot.Posts;
                 if (side >= 0) plot.StepsInside = side == 1;
                 if (steps >= 0)

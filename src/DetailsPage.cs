@@ -458,7 +458,7 @@ internal sealed partial class PlannerMode
         int x0 = points.Min(c => c.CellX), x1 = points.Max(c => c.CellX), z0 = points.Min(c => c.CellZ), z1 = points.Max(c => c.CellZ);
         var scale = Math.Min((w - 26) / Math.Max(1, x1 - x0), (h - 66) / Math.Max(1, z1 - z0));
         int across = Math.Max(1, (int)((x1 - x0) * scale / dot)), rows = Math.Max(1, (int)((z1 - z0) * scale / dot));
-        var key = string.Join(',', points.Select(c => $"{c.CellX - x0} {c.CellZ - z0}")) + $"|{p.ShoreCells} {p.PondDepthCells} {p.WaterDownCells} {p.Uneven}|{across}";
+        var key = string.Join(',', points.Select(c => $"{c.CellX - x0} {c.CellZ - z0}")) + $"|{p.ShoreCells} {p.PondDepthCells} {p.WaterDownCells} {p.EdgeUneven} {p.Straight}|{across}";
         if (key != _fromAbove.Key) _fromAbove = (key, PondGeometry.FromAbove(points, p, x0, z1, dot / scale, across, rows));
 
         float left = x + (w - across * dot) / 2, top = y + 31 + (h - 66 - rows * dot) / 2;

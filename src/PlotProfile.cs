@@ -83,7 +83,8 @@ public sealed class PlotProfile
     public const int MinOffsetCells = -12;
     public const int MaxOffsetCells = 16;
     public const int MaxGateCells = 12;
-    public const int MinShoreCells = 2;
+    public const int NoPond = -1; // instead of the width of a shore
+    public const int MinShoreCells = 0; // straight down at the edge
     public const int MaxShoreCells = 16;
     public const int MinPondCells = 2; // how deep its water is
     public const int MinWaterCells = -1; // up to the brim
@@ -107,13 +108,15 @@ public sealed class PlotProfile
     public bool Posts { get; set; }
     /// <summary>The stairs or ramp take room inside the plot instead of outside it, and the gate is level with the ground.</summary>
     public bool StepsInside { get; set; }
-    /// <summary>Above 0 it's a pond: how far its shore slopes from the edge to the bed. The pad is its bed, as deep under
-    /// the water as the plot is lowered, and the foundation its shore.</summary>
+    /// <summary>From 0 it's a pond: how far its shore slopes from the edge to the bed. The pad is its bed, as deep under
+    /// the water as the plot is lowered, and the foundation its shore. Else <see cref="NoPond"/>.</summary>
     public int ShoreCells { get; set; }
     /// <summary>How far a pond's water is lowered. At 0 it lies half a metre below the lowest place of the shore.</summary>
     public int WaterDownCells { get; private set; }
     /// <summary>How uneven a pond's edge and shore are, from 0 to <see cref="MostUneven"/>.</summary>
     public int Uneven { get; set; }
+    /// <summary>A pond's edge runs straight from corner to corner, as it was drawn. Around a moat the corners are square.</summary>
+    public bool Straight { get; set; }
     public List<CrossSectionBox> PerimeterBoxes { get; }
 
     public PlotProfile(
@@ -130,9 +133,10 @@ public sealed class PlotProfile
         byte stepMaterial = 0,
         bool posts = false,
         bool stepsInside = false,
-        int shoreCells = 0,
+        int shoreCells = NoPond,
         int waterDownCells = 0,
-        int uneven = UsualUneven)
+        int uneven = UsualUneven,
+        bool straight = false)
     {
         FallbackMaterial = fallbackMaterial;
         PadMaterial = padMaterial;
@@ -147,12 +151,17 @@ public sealed class PlotProfile
         StepMaterial = stepMaterial;
         Posts = posts;
         StepsInside = stepsInside;
-        ShoreCells = shoreCells <= 0 ? 0 : Math.Clamp(shoreCells, MinShoreCells, MaxShoreCells);
+        ShoreCells = shoreCells < 0 ? NoPond : Math.Clamp(shoreCells, MinShoreCells, MaxShoreCells);
         WaterDownCells = IsPond ? Math.Clamp(waterDownCells, MinWaterCells, MaxWaterCells) : 0;
         Uneven = IsPond ? Math.Clamp(uneven, 0, MostUneven) : 0;
+        Straight = straight;
     }
 
-    public bool IsPond => ShoreCells > 0;
+    public bool IsPond => ShoreCells >= 0;
+    /// <summary>How uneven a pond gets built: a straight edge has no bays.</summary>
+    public int EdgeUneven => Straight ? 0 : Uneven;
+    /// <summary>What lies around the plot has square corners, instead of ones that are as far from the plot everywhere.</summary>
+    public bool SquareOutside => Straight && HasWater;
     public int PondDepthCells => Math.Clamp(-ElevationOffsetCells, MinPondCells, -MinOffsetCells);
     public string WaterLevelText => $"{-(WaterDownCells + 1) * 0.5f:0.#} m";
     /// <summary>Raises or lowers a pond's water. Its bed stays where it is, unless the water would get too shallow or too deep.</summary>
@@ -299,7 +308,7 @@ public sealed class PlotProfile
         ElevationOffsetCells,
         GateWidthCells,
         PerimeterBoxes.Select(b => b with { }).ToList(),
-        Steps, StepMaterial, Posts, StepsInside, ShoreCells, WaterDownCells, Uneven);
+        Steps, StepMaterial, Posts, StepsInside, ShoreCells, WaterDownCells, Uneven, Straight);
 
     public string FormatData()
     {
@@ -317,7 +326,8 @@ public sealed class PlotProfile
             StepsInside ? "1" : "0",
             ShoreCells.ToString(CultureInfo.InvariantCulture),
             WaterDownCells.ToString(CultureInfo.InvariantCulture),
-            Uneven.ToString(CultureInfo.InvariantCulture));
+            Uneven.ToString(CultureInfo.InvariantCulture),
+            Straight ? "1" : "0");
         var boxes = string.Join(";", PerimeterBoxes.Take(MaxPerimeterBoxes).Select(b => b.Clamped().Format()));
         return $"{header}##{boxes}";
     }
@@ -357,10 +367,13 @@ public sealed class PlotProfile
                     boxes.Add(b with { Mirror = false });
         }
 
+        // Before a shore could be 0 wide, 0 stood for no pond.
+        var shore = h.Length >= 12 && int.TryParse(h[11], CultureInfo.InvariantCulture, out var wide) && (wide > 0 || h.Length >= 15) ? wide : NoPond;
         profile = new PlotProfile(fallbackMaterial, padMat, foundMat, padThick, fillGround, carveAbove, elevOff, gateW, boxes, steps, stepMat, h.Length >= 10 && h[9] == "1",
-            h.Length >= 11 && h[10] == "1", h.Length >= 12 && int.TryParse(h[11], CultureInfo.InvariantCulture, out var shore) ? shore : 0,
+            h.Length >= 11 && h[10] == "1", shore,
             h.Length >= 13 && int.TryParse(h[12], CultureInfo.InvariantCulture, out var down) ? down : 0,
-            h.Length >= 14 && int.TryParse(h[13], CultureInfo.InvariantCulture, out var uneven) ? uneven : UsualUneven);
+            h.Length >= 14 && int.TryParse(h[13], CultureInfo.InvariantCulture, out var uneven) ? uneven : UsualUneven,
+            h.Length >= 15 && h[14] == "1");
         return true;
     }
 

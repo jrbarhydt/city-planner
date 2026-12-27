@@ -375,7 +375,7 @@ internal sealed partial class RoadPlanner(
                             Actor = player.Entity, Flags = tx.Options.Flags, Transaction = tx, Journal = true, Label = "city-planner remove", ColumnsPerStep = 64,
                         });
                     if (reverted > 0)
-                        (abortReason, _, _) = await Apply(patches, tx, player.Entity, "Remove");
+                        (abortReason, _, _) = await Apply(patches, tx.Options, player.Entity, "Remove");
                 }
                 catch (Exception e)
                 {
@@ -405,12 +405,12 @@ internal sealed partial class RoadPlanner(
     }
 
     /// <summary>Puts prepared changes into the world, some every tick. Gives the reason when it had to stop halfway.</summary>
-    private async Task<(string? Stopped, long Changed, int Ticks)> Apply(BuildPatchSet patches, BuildTransaction tx, EntityId player, string what)
+    private async Task<(string? Stopped, long Changed, int Ticks)> Apply(BuildPatchSet patches, BuildOptions options, EntityId player, string what)
     {
         var waitTicks = 0;
         for (var ticks = 1; ; ticks++)
         {
-            var progress = Build.ApplyPatches(patches, PatchBlocksPerTick, tx.Options);
+            var progress = Build.ApplyPatches(patches, PatchBlocksPerTick, options);
             if (progress.Refused) return ($"{what} refused: {progress.Reason}", progress.CellsChanged, ticks);
             if (progress.Done) return (null, progress.CellsChanged, ticks);
             if (progress.Waiting && ++waitTicks > 200) return ("Timed out waiting for base terrain to load.", progress.CellsChanged, ticks);
@@ -570,7 +570,7 @@ internal sealed partial class RoadPlanner(
 
                     if (hasVoxelChanges && eval.Patches is not null)
                     {
-                        var (stopped, changedCells, spentTicks) = await Apply(eval.Patches, tx, player.Entity, "Build");
+                        var (stopped, changedCells, spentTicks) = await Apply(eval.Patches, tx.Options, player.Entity, "Build");
                         (abortReason, totalChanged, ticks) = (stopped, changedCells, spentTicks);
                     }
 
@@ -2122,8 +2122,11 @@ internal sealed partial class RoadPlanner(
             return new RoadUndoResult(req.Seq, false, "That build is no longer in the session undo journal.", list.Count);
         }
 
+        var kept = undone.CellsKept;
+        var cells = kept > 0 ? registry.CellsOf(last.JournalId) : [];
         list.RemoveAt(list.Count - 1);
         registry.RemoveJournal(last.JournalId);
+        if (cells.Count > 0) kept -= await TakeOutRests(player.Entity, cells);
         await PourBack(player.Entity, last.WaterBefore);
 
         var takenOut = new HashSet<PaidCell>(standing.Keys);
@@ -2158,10 +2161,10 @@ internal sealed partial class RoadPlanner(
 
         sw.Stop();
         log.Info($"player {player.Entity.Value}: undid journal {last.JournalId} in {sw.Elapsed.TotalMilliseconds:0.0} ms " +
-                 $"(kept {undone.CellsKept} newer cells, refunded {totalReturned}/{totalPaid}){refundNote}");
+                 $"(kept {kept} newer cells of {undone.CellsKept}, refunded {totalReturned}/{totalPaid}){refundNote}");
 
-        var msg = undone.CellsKept > 0 && stayed == 0
-            ? $"Undid last build (kept {undone.CellsKept} blocks you edited since).{refundNote}"
+        var msg = kept > 0 && stayed == 0
+            ? $"Undid last build (kept {kept} blocks you edited since).{refundNote}"
             : $"Undid last build.{refundNote}";
         // The plan is for the base it was made in.
         var isHere = player.Position is { } here && FindBase(here) is { } zone && zone.Contains(last.At);
@@ -2170,6 +2173,33 @@ internal sealed partial class RoadPlanner(
         {
             Elsewhere = !isHere && last.PlanBefore is { } gone ? new UndonePlan(gone, last.At, [.. last.PaidItems.Where(p => p.ItemId != 0).Select(p => (p.ItemId, p.Count))]) : null,
         };
+    }
+
+    /// <summary>
+    /// An undo leaves every cell that isn't exactly as it was built, so where someone dug away a part of the ground, the rest of
+    /// it would stay behind. That goes too, as when it's deleted. Returns how many cells that were.
+    /// </summary>
+    private async Task<long> TakeOutRests(EntityId player, List<PlannerRegistry.StoredVoxelDiff> cells)
+    {
+        if (Build.Grid is not { } grid) return 0;
+        var before = new Dictionary<PaidCell, Voxel>(cells.Count);
+        foreach (var d in cells) before[new(d.X, (short)d.Y, d.Z, d.PlacedMaterial)] = d.Old;
+        var patches = new BuildPatchSet(grid);
+        var rests = 0;
+        var all = await ReadCells(before.Keys, (cell, now) =>
+        {
+            if (!PlannerRegistry.StoredVoxelDiff.Has(now, cell.Material) || IsAsBefore(now, before[cell])) return;
+            patches.Add(new CellPos(cell.X, cell.Y, cell.Z), before[cell], now);
+            rests++;
+        });
+        if (!all || rests == 0) return 0;
+        var (stopped, _, _) = await Apply(patches, new BuildOptions
+        {
+            Actor = player, Flags = BuildFlags.InBases | BuildFlags.GameSave | BuildFlags.RespectZones, Journal = false, Label = "city-planner undo",
+        }, player, "Undo");
+        if (stopped is null) return rests;
+        log.Warn($"player {player.Value}: {rests} cells that were dug into stay after the undo: {stopped}");
+        return 0;
     }
 
     /// <summary>How much of each paid material comes back when <paramref name="takenOut"/> is taken out of the world.</summary>

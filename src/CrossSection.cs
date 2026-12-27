@@ -463,7 +463,7 @@ internal sealed partial class PlannerMode
                 case PartPad when p.IsPond && mode == CutDragMode.ResizeTop:
                     return (p.WaterDownCells < 0 ? "Water up to the brim" : $"Water {(p.WaterDownCells + 1) * 0.5f:0.#} m below the shore") + (dragging ? "" : ", drag up or down");
                 case PartFoundation when p.IsPond:
-                    return $"Shore {p.ShoreCells * 0.5f:0.#} m wide" + (dragging ? "" : ", drag left or right");
+                    return (p.ShoreCells == 0 ? "No shore" : $"Shore {p.ShoreCells * 0.5f:0.#} m wide") + (dragging ? "" : ", drag left or right");
                 case PartPad when mode == CutDragMode.ResizeBottom:
                     return $"Pad {p.PadThicknessCells * 0.5f:0.#} m thick" + (dragging ? "" : ", drag for a thicker pad");
                 case PartPad or PartFoundation when mode == CutDragMode.Move:

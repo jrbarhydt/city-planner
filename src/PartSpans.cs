@@ -16,10 +16,10 @@ internal static class PartSpans
     private const float SharpCorner = 0.45f; // about 25 degrees
 
     /// <summary>
-    /// Where a column is along the line. Corner: it lies outside a sharp corner, this far around it. Without a corner, Turned
-    /// is how far it lies around the round end of a canal: below zero at its start.
+    /// Where a column is along the line. Corner: it lies outside a sharp corner, and Turned is how far around it. End: it lies
+    /// across the closed end of a canal, 1 at its start and 2 at its other end, and Arc goes from one side to the other.
     /// </summary>
-    private readonly record struct Spot(float Arc, float Dist, int Corner, float Turned, float Slant);
+    private readonly record struct Spot(float Arc, float Dist, int Corner, float Turned, float Slant, int End = 0);
 
     /// <summary>Gives every column its place in the parts that have posts or arches.</summary>
     /// <param name="whole">Works out the same plan as it will be when all of it is built, for one that is built in parts.</param>
@@ -129,7 +129,8 @@ internal static class PartSpans
             for (var n = 0; n < parts.Length; n++)
             {
                 if (!profile.Covers(parts[n], cell.SignedLateralCells)) continue;
-                var group = (n, parts[n].HasDistinctMirror && cell.SignedLateralCells < 0, at.Corner >= 0 ? -1 : corners.Count(c => c.Arc < at.Arc), at.Corner);
+                var group = at.End > 0 ? (n, false, -1 - at.End, -1)
+                    : (n, parts[n].HasDistinctMirror && cell.SignedLateralCells < 0, at.Corner >= 0 ? -1 : corners.Count(c => c.Arc < at.Arc), at.Corner);
                 if (!groups.TryGetValue(group, out var list)) groups[group] = list = [];
                 list.Add((key, at));
             }
@@ -146,13 +147,6 @@ internal static class PartSpans
                 var length = corners[corner].Turn * radius + 2 * box.PostCells;
                 stretches.Add((box, [.. list.Select(q => (q.Key, new PartPlace(box, q.At.Turned * radius + box.PostCells, length, q.At.Slant)))]));
                 continue;
-            }
-            if (road.Profile.IsCanal)
-            {
-                // Both sides end right before the tip, so their posts are across from each other.
-                float around = Math.Abs(box.MinX + box.MaxX) * 0.5f, tip = MathF.Max(0, around * MathF.PI / 2 - 1.5f);
-                for (var i = 0; i < list.Count; i++)
-                    list[i] = (list[i].Key, list[i].At with { Arc = list[i].At.Arc + Math.Clamp(list[i].At.Turned * around, -tip, tip) });
             }
             list.Sort((a, b) => a.At.Arc.CompareTo(b.At.Arc));
             for (int first = 0, i = 1; i <= list.Count; i++)
@@ -184,7 +178,7 @@ internal static class PartSpans
         }
 
         var width = road.Profile.MaxOuterCells + 0.5f;
-        var pad = (int)MathF.Ceiling(width);
+        var pad = (int)MathF.Ceiling(width * 1.4143f);
         var again = 3f * width + 4f; // further along than this it isn't a bend but another time
         var spots = new Dictionary<(int X, int Z), Spot>();
         for (var i = 0; i < pieces.Count; i++)
@@ -192,9 +186,8 @@ internal static class PartSpans
             var p = pieces[i];
             var (wx, wz) = Way(p);
             var len = p.Arc1 - p.Arc0;
-            // The ends of a road can reach on into the one they meet. A canal's are round.
-            var reach = road.Profile.IsCanal ? 0 : width;
-            float least = i == 0 ? -reach : 0, most = i == pieces.Count - 1 ? len + reach : len;
+            // The ends of a road can reach on into the one they meet, and a closed canal has its walls there.
+            float least = i == 0 ? -width : 0, most = i == pieces.Count - 1 ? len + width : len;
             int x0 = (int)MathF.Floor(MathF.Min(p.X0, p.X1)) - pad, x1 = (int)MathF.Ceiling(MathF.Max(p.X0, p.X1)) + pad;
             int z0 = (int)MathF.Floor(MathF.Min(p.Z0, p.Z1)) - pad, z1 = (int)MathF.Ceiling(MathF.Max(p.Z0, p.Z1)) + pad;
             for (var z = z0; z <= z1; z++)
@@ -205,13 +198,18 @@ internal static class PartSpans
                     float ox = x - p.X0 - wx * t, oz = z - p.Z0 - wz * t, dist = float.Hypot(ox, oz);
                     if (dist > width) continue;
                     var arc = p.Arc0 + t;
+                    var end = 0;
+                    if (road.Profile.IsCanal && MathF.Max(-t, t - len) is var past && past > dist + 1e-3f)
+                    {
+                        end = t < 0 ? 1 : 2;
+                        (arc, dist) = (ox * wz - oz * wx, past);
+                    }
                     if (spots.TryGetValue((x, z), out var had) && (arc - had.Arc > again || dist >= had.Dist - 1e-3f)) continue;
                     var corner = to > len + 1e-3f && t == len ? cornerAfter[i] : -1;
-                    var end = (i == 0 && to < 0) || (i == pieces.Count - 1 && to > len);
                     // How far the way out to it has turned from straight beside the road.
-                    var turned = corner < 0 && !end ? 0 : MathF.Asin(Math.Clamp((ox * wx + oz * wz) / MathF.Max(0.01f, dist), -1f, 1f));
+                    var turned = corner < 0 ? 0 : MathF.Asin(Math.Clamp((ox * wx + oz * wz) / MathF.Max(0.01f, dist), -1f, 1f));
                     var slant = turned == 0 ? MathF.Abs(wx) + MathF.Abs(wz) : (MathF.Abs(ox) + MathF.Abs(oz)) / dist;
-                    spots[(x, z)] = new(arc, dist, corner, turned, slant);
+                    spots[(x, z)] = new(arc, dist, corner, turned, slant, end);
                 }
         }
         return (spots, corners);
