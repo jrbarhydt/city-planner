@@ -11,9 +11,13 @@ public readonly record struct PlotColumnEntry(
     PlotPart Part = PlotPart.None,
     int PartTop = 0,    // the highest cell of a step's side wall or a post
     int PadY = 0,       // the pad's top cell, which the wall's parts are measured from
-    int GroundY = 0);   // the ground's top cell, which a moat is measured from
+    int GroundY = 0,    // the ground's top cell, which a moat is measured from
+    int NaturalY = 0,   // a pond: the top cell of the ground that was there
+    bool AsItWas = false); // a pond: as high as that ground, so that nothing sticks out at its edge
 
-public enum PlotPart : byte { None = 0, Step = 1, StepWall = 2, Post = 3 }
+/// <summary>Pond: a column inside a pond's outline. <see cref="PlotColumnEntry.PadY"/> is its highest cell of ground,
+/// PartTop the lowest one that is made watertight, and the water ends below GroundY.</summary>
+public enum PlotPart : byte { None = 0, Step = 1, StepWall = 2, Post = 3, Pond = 4 }
 
 /// <summary>
 /// Pure 2D/3D building plot geometry shared between client map preview and server builder.
@@ -24,6 +28,9 @@ internal static class PlotGeometry
 {
     public const int PlotHeadroomCells = 10; // 5.0 m clear sky headroom above leveled plots
 
+    /// <summary>How much further than its sides a square corner around a plot can reach. A sharper one than about 74 degrees is cut off there.</summary>
+    public const float FurthestCorner = 5f / 3f;
+
     /// <summary>What gets cleared above a pad, measured from the pad: a sunken one has the ground it was cut into above it.</summary>
     public static int HeadroomCells(PlotProfile profile) => PlotHeadroomCells + Math.Max(0, -profile.ElevationOffsetCells);
 
@@ -31,7 +38,11 @@ internal static class PlotGeometry
         Dictionary<(int X, int Z), PlotColumnEntry> Columns,
         int PlotCount,
         float TotalAreaSqMetres,
-        float TotalPerimeterMetres);
+        float TotalPerimeterMetres)
+    {
+        /// <summary>What a plot has where a pond and what is around it go into it. The pond is built on top of that.</summary>
+        public Dictionary<(int X, int Z), PlotColumnEntry>? UnderPonds { get; init; }
+    }
 
     public static bool TryBoundsMulti(IReadOnlyList<PlannedPlot> planned, out int minX, out int maxX, out int minZ, out int maxZ)
     {
@@ -45,7 +56,7 @@ internal static class PlotGeometry
         {
             var pp = planned[i];
             if (pp.Shape.Points.Count < 3) continue;
-            var margin = (int)MathF.Ceiling(pp.Profile.MaxOuterCells) + 3 + StepReach(pp.Profile);
+            var margin = (int)MathF.Ceiling(pp.Profile.MaxOuterCells * (pp.Profile.SquareOutside ? FurthestCorner : 1f)) + 3 + StepReach(pp.Profile);
             for (var j = 0; j < pp.Shape.Points.Count; j++)
             {
                 var p = pp.Shape.Points[j];
@@ -74,7 +85,7 @@ internal static class PlotGeometry
             var plot = planned[pi].Shape;
             var pts = plot.Points;
             var n = pts.Count;
-            if (n < 3) continue;
+            if (n < 3 || profile.IsPond) continue;
 
             var areaCells = PolygonAreaCells(pts);
             if (areaCells < 1f) continue;
@@ -83,7 +94,8 @@ internal static class PlotGeometry
             totalArea += areaCells * 0.25f;
 
             var outerMargin = MathF.Ceiling(profile.MaxOuterCells) + 1f;
-            var outerCeil = (int)outerMargin;
+            var square = profile.SquareOutside;
+            var outerCeil = (int)MathF.Ceiling(square ? outerMargin * FurthestCorner : outerMargin);
 
             var perimCells = 0f;
             int minX = int.MaxValue, maxX = int.MinValue, minZ = int.MaxValue, maxZ = int.MinValue;
@@ -144,6 +156,7 @@ internal static class PlotGeometry
                 {
                     var inside = PointInPolygon(cx, cz, pts);
                     var (dist, nearestEdge, projAlong, edgeLen) = NearestEdge(cx, cz, pts);
+                    if (!inside && square) dist = SquareDistance(cx, cz, pts);
                     if (!inside && dist > outerMargin) continue;
 
                     var signedDist = inside ? -dist : dist;
@@ -179,7 +192,58 @@ internal static class PlotGeometry
             if (profile.Posts) AddPosts(cols, pi, plot, profile, gates, padY, groundY);
         }
 
-        return new PlotFootprint(cols, validPlots, totalArea, totalPerim);
+        var underPonds = new Dictionary<(int X, int Z), PlotColumnEntry>();
+        for (var pi = 0; pi < planned.Count; pi++)
+        {
+            if (planned[pi] is not { Profile.IsPond: true, Shape.Points.Count: >= 3 } pond || PolygonAreaCells(pond.Shape.Points) < 1f) continue;
+            var (area, around) = PondGeometry.Rasterize(cols, underPonds, pi, pond.Shape, pond.Profile, sampleSurfaceY);
+            validPlots++;
+            totalArea += area * 0.25f;
+            totalPerim += around * 0.5f;
+        }
+
+        return new PlotFootprint(cols, validPlots, totalArea, totalPerim) { UnderPonds = underPonds };
+    }
+
+    /// <summary>The line around everything that lies outside a plot or pond, to show while it's drawn.</summary>
+    /// <param name="line">Its edge, either way around.</param>
+    /// <param name="square">Right-angled at the corners, instead of round.</param>
+    public static List<(float X, float Z)> OutsideLine(IReadOnlyList<(float X, float Z)> line, float margin, bool square)
+    {
+        var around = new List<(float X, float Z)>();
+        var n = line.Count;
+        var twice = 0f;
+        for (var i = 0; i < n; i++) twice += line[i].X * line[(i + 1) % n].Z - line[(i + 1) % n].X * line[i].Z;
+        var way = twice < 0 ? -1 : 1;
+        (float X, float Z) Out(int i)
+        {
+            var (a, b) = (line[i], line[(i + 1) % n]);
+            float dx = b.X - a.X, dz = b.Z - a.Z, length = float.Hypot(dx, dz);
+            return length < 1e-4f ? default : (dz / length * way, -dx / length * way);
+        }
+        for (var i = 0; i < n; i++)
+        {
+            var at = line[i];
+            var (before, after) = (Out((i + n - 1) % n), Out(i));
+            if (before == default || after == default) continue;
+            float cos = before.X * after.X + before.Z * after.Z, turn = (before.X * after.Z - before.Z * after.X) * way;
+            // To where the two sides meet, but not far out at a sharp corner.
+            var reach = MathF.Sqrt(2f / MathF.Max(0.01f, 1f + cos));
+            if (turn <= 0 || cos > 0.9f || (square && reach <= FurthestCorner))
+            {
+                float mx = before.X + after.X, mz = before.Z + after.Z, m = float.Hypot(mx, mz);
+                if (m > 1e-3f) around.Add((at.X + mx / m * margin * MathF.Min(reach, FurthestCorner), at.Z + mz / m * margin * MathF.Min(reach, FurthestCorner)));
+                continue;
+            }
+            float from = MathF.Atan2(before.Z, before.X), by = MathF.Atan2(turn, cos) * way;
+            const int steps = 6;
+            for (var k = 0; k <= steps; k++)
+            {
+                var (sin, c) = MathF.SinCos(from + by * k / steps);
+                around.Add((at.X + c * margin, at.Z + sin * margin));
+            }
+        }
+        return around;
     }
 
     /// <summary>Where a gate ends up: its side, the middle measured along that side, and half its width, in cells.</summary>
@@ -391,6 +455,27 @@ internal static class PlotGeometry
             if (intersect) inside = !inside;
         }
         return inside;
+    }
+
+    /// <summary>How far a place outside is from an outline whose corners stay square further out: next to a corner, how far
+    /// it is from the lines of both its sides, whichever is more.</summary>
+    internal static float SquareDistance(float px, float pz, IReadOnlyList<RoadPoint> pts)
+    {
+        var (dist, edge, along, length) = NearestEdge(px, pz, pts);
+        const float near = 1e-3f;
+        if (along > near && along < length - near) return dist;
+        var n = pts.Count;
+        var corner = along <= near ? edge : (edge + 1) % n;
+        var far = 0f;
+        var at = pts[corner];
+        foreach (var step in (ReadOnlySpan<int>)[1, n - 1])
+        {
+            var to = (corner + step) % n;
+            while (to != corner && pts[to] == at) to = (to + step) % n;
+            float dx = pts[to].CellX - at.CellX, dz = pts[to].CellZ - at.CellZ, len = MathF.Sqrt(dx * dx + dz * dz);
+            if (len > 0f) far = MathF.Max(far, MathF.Abs((px - at.CellX) * dz - (pz - at.CellZ) * dx) / len);
+        }
+        return MathF.Max(far, dist / FurthestCorner);
     }
 
     internal static (float Dist, int EdgeIdx, float ProjAlong, float EdgeLen) NearestEdge(float px, float pz, IReadOnlyList<RoadPoint> pts)

@@ -40,6 +40,7 @@ internal sealed partial class PlannerMode
     private Vector2 _cutDragStart; // in cells
     private CrossSectionBox? _cutDragOriginBox;
     private int _padDragFrom;      // the pad's height, or its thickness, when its drag began
+    private PlotProfile? _pondDragFrom;
 
     private readonly List<CutBox> _editBoxes = [];
 
@@ -153,15 +154,15 @@ internal sealed partial class PlannerMode
                 _cutPan = Vector2.Clamp(_cutPan, new(-w, -h), new(w, h));
                 _cutPanLast = now;
             }
-            var fit = ViewOf(stand, plot, x, y, w, h);
+            var fit = ViewOf(stand, plot, x, y, w, h, InsetSize(d));
             if (wheel != 0 && over)
             {
                 // The spot under the pointer stays there.
                 var (cx, cy) = ((ptr!.Value.X - fit.X) / fit.Scale, (fit.Y - ptr.Value.Y) / fit.Scale);
                 _cutZoom = Math.Clamp(_cutZoom * MathF.Pow(1.16f, wheel), 0.5f, 4f);
-                fit = ViewOf(stand, plot, x, y, w, h);
+                fit = ViewOf(stand, plot, x, y, w, h, InsetSize(d));
                 _cutPan += new Vector2(ptr.Value.X - (fit.X + cx * fit.Scale), ptr.Value.Y - (fit.Y - cy * fit.Scale));
-                fit = ViewOf(stand, plot, x, y, w, h);
+                fit = ViewOf(stand, plot, x, y, w, h, InsetSize(d));
             }
             _cutView = fit;
         }
@@ -222,7 +223,8 @@ internal sealed partial class PlannerMode
                 _cutDragMirroredSide = hoverMirrored;
                 _cutDragStart = ToCell(p);
                 _cutDragOriginBox = hover >= 0 ? d.Parts[hover] : null;
-                _padDragFrom = plot is null ? 0 : hoverMode == CutDragMode.Move ? plot.ElevationOffsetCells : plot.PadThicknessCells;
+                _pondDragFrom = plot is { IsPond: true } ? plot.Clone() : null;
+                _padDragFrom = plot is null ? 0 : plot.IsPond && hover == PartFoundation ? plot.ShoreCells : hoverMode == CutDragMode.Move ? plot.ElevationOffsetCells : plot.PadThicknessCells;
             }
         }
 
@@ -256,7 +258,7 @@ internal sealed partial class PlannerMode
                 for (var hx = bx + scale / 2; hx < bx + bw; hx += scale) g.Rect(hx, by, 1, bh, new Color(180, 192, 210, 60));
                 continue;
             }
-            if (b.Look == CutLook.Post || b.Part == PartNone) continue;
+            if (b.Look is CutLook.Post or CutLook.Slice || b.Part == PartNone) continue;
             g.Outline(bx, by, bw, bh, new Color(255, 255, 255, 80), 1.2f);
         }
         g.Piece(ArtSheet.Person, ToX(stand.X) - tall / 6, ToY(stand.Y) - tall, tall / 3, tall, GameLook.Ink.WithAlpha(215));
@@ -322,7 +324,7 @@ internal sealed partial class PlannerMode
         return _g.Text(text, x, cy, size, color, bold, align);
     }
 
-    private (float Scale, float X, float Y) ViewOf((float X, float Y) stand, PlotProfile? plot, float x, float y, float w, float h)
+    private (float Scale, float X, float Y) ViewOf((float X, float Y) stand, PlotProfile? plot, float x, float y, float w, float h, (float W, float H) inset)
     {
         float x0 = plot is null ? stand.X - 1 : -10, x1 = stand.X + 1, y0 = -2, y1 = stand.Y + 4.2f;
         foreach (var b in _editBoxes)
@@ -337,7 +339,14 @@ internal sealed partial class PlannerMode
         y0 -= 2.6f; // room for the numbers below
         y1 += 1.2f;
         // Not so large that a plain road fills the picture.
-        var scale = Math.Clamp(Math.Min(w / (x1 - x0), h / (y1 - y0)), 7, 46) * _cutZoom;
+        var fits = Math.Clamp(Math.Min(w / (x1 - x0), h / (y1 - y0)), 7, 46);
+        // What is tall goes beside the small picture in the corner, not behind it.
+        if (inset.W > 0 && _editBoxes.Exists(b => w / 2 + (b.X1 - (x0 + x1) / 2) * fits > w - inset.W - 6 && h / 2 - (b.Y1 - (y0 + y1) / 2) * fits < inset.H + 6))
+        {
+            w -= inset.W;
+            fits = Math.Clamp(Math.Min(w / (x1 - x0), h / (y1 - y0)), 7, 46);
+        }
+        var scale = fits * _cutZoom;
         return (scale, x + w / 2 - (x0 + x1) / 2 * scale + _cutPan.X, y + h / 2 + (y0 + y1) / 2 * scale + _cutPan.Y);
     }
 
@@ -346,8 +355,25 @@ internal sealed partial class PlannerMode
         var g = _g;
         float bx0 = Math.Max(x + 1, toX(b.X0)), bx1 = Math.Min(x + w - 1, toX(b.X1)), by0 = toY(b.Y1), by1 = toY(b.Y0);
         if (bx1 - bx0 < 1) return;
-        g.Outline(bx0, by0, bx1 - bx0, by1 - by0, otherSide ? GameLook.Gold.WithAlpha(150) : GameLook.Gold, 2.4f);
-        if (b.Part is PartSteps or PartFoundation || _alsoParts.Count > 0) return;
+        if (b.Part is PartPad or PartFoundation && _editBoxes.Exists(o => o.Look == CutLook.Slice)) Around();
+        else g.Outline(bx0, by0, bx1 - bx0, by1 - by0, otherSide ? GameLook.Gold.WithAlpha(150) : GameLook.Gold, 2.4f);
+        if (b.Part is PartSteps or PartFoundation || b.Look == CutLook.Slice || _alsoParts.Count > 0) return;
+
+        // A slope is drawn as slices: the line goes around all of them, not around each.
+        void Around()
+        {
+            const float t = 2.4f;
+            bool Same(CutBox o) => o != b && o.Part == b.Part;
+            if (!_editBoxes.Exists(o => Same(o) && o.Y0 == b.Y1 && o.X0 < b.X1 && o.X1 > b.X0)) g.Rect(bx0, by0, bx1 - bx0, t, GameLook.Gold);
+            if (!_editBoxes.Exists(o => Same(o) && o.Y1 == b.Y0 && o.X0 < b.X1 && o.X1 > b.X0)) g.Rect(bx0, by1 - t, bx1 - bx0, t, GameLook.Gold);
+            for (var side = 0; side < 2; side++)
+            {
+                var from = b.Y0; // where the slice beside it ends
+                foreach (var o in _editBoxes)
+                    if (Same(o) && (side == 0 ? o.X1 == b.X0 : o.X0 == b.X1)) from = Math.Max(from, o.Y1);
+                if (from < b.Y1) g.Rect(side == 0 ? bx0 : bx1 - t, by0, t, toY(from) - by0, GameLook.Gold);
+            }
+        }
 
         void Handle(float hx, float hy, params ReadOnlySpan<CutDragMode> of)
         {
@@ -359,7 +385,9 @@ internal sealed partial class PlannerMode
         if (b.Part == PartPad)
         {
             Handle(mx, by0, CutDragMode.Move);
-            Handle(mx, by1, CutDragMode.ResizeBottom);
+            if (b.Look != CutLook.Slice && _editBoxes.Find(o => o.Look == CutLook.Water) is { X1: > float.MinValue } water && water.X1 > water.X0)
+                Handle(mx, toY(water.Y1), CutDragMode.ResizeTop);
+            if (_editBoxes.TrueForAll(o => o.Look != CutLook.Slice)) Handle(mx, by1, CutDragMode.ResizeBottom);
             return;
         }
         if (otherSide) return;
@@ -381,7 +409,7 @@ internal sealed partial class PlannerMode
 
     private void DrawPadHeight(PlotProfile p, float x, float w, Func<float, float> toX, Func<float, float> toY)
     {
-        if (p.ElevationOffsetCells == 0) return;
+        if (p.ElevationOffsetCells == 0 || p.IsPond) return;
         var g = _g;
         float ax = Math.Max(x + 90, toX(-9.5f)), y0 = toY(Math.Max(1, p.ElevationOffsetCells + 1)), y1 = toY(Math.Min(1, p.ElevationOffsetCells + 1));
         g.Rect(ax - 1, y0, 2.5f, y1 - y0, GameLook.Trim);
@@ -418,7 +446,7 @@ internal sealed partial class PlannerMode
         _taken.Add(new(sx - 2, at - 16, ex + 2, at + 16));
     }
 
-    private static string PadHeightText(PlotProfile p) => p.ElevationOffsetCells switch
+    private static string PadHeightText(PlotProfile p) => p.IsPond ? $"{p.PondDepthCells * 0.5f:0.#} m deep" : p.ElevationOffsetCells switch
     {
         0 => "Level with the ground",
         > 0 => $"Raised {p.ElevationOffsetMetres:0.#} m",
@@ -432,6 +460,10 @@ internal sealed partial class PlannerMode
         {
             switch (part)
             {
+                case PartPad when p.IsPond && mode == CutDragMode.ResizeTop:
+                    return (p.WaterDownCells < 0 ? "Water up to the brim" : $"Water {(p.WaterDownCells + 1) * 0.5f:0.#} m below the shore") + (dragging ? "" : ", drag up or down");
+                case PartFoundation when p.IsPond:
+                    return (p.ShoreCells == 0 ? "No shore" : $"Shore {p.ShoreCells * 0.5f:0.#} m wide") + (dragging ? "" : ", drag left or right");
                 case PartPad when mode == CutDragMode.ResizeBottom:
                     return $"Pad {p.PadThicknessCells * 0.5f:0.#} m thick" + (dragging ? "" : ", drag for a thicker pad");
                 case PartPad or PartFoundation when mode == CutDragMode.Move:
@@ -459,6 +491,12 @@ internal sealed partial class PlannerMode
     /// <summary>The part under the pointer, and what a drag from there does. The chosen part's edges come first.</summary>
     private (int Part, CutDragMode Mode, bool Mirrored) PartAt(Draft d, Vector2 p, Func<float, float> toX, Func<float, float> toY)
     {
+        // The top of a pond's water.
+        if (d.Plot is { IsPond: true } && _editBoxes.Find(b => b.Look == CutLook.Water) is { X1: > float.MinValue } water && water.X1 > water.X0
+            && p.X >= toX(water.X0) && p.X <= toX(water.X1) && MathF.Abs(p.Y - toY(water.Y1)) <= 7
+            && !_editBoxes.Exists(b => b.Look != CutLook.Water && b.Part != PartNone && p.X >= toX(b.X0) && p.X <= toX(b.X1) && p.Y >= toY(b.Y1) && p.Y <= toY(b.Y0)))
+            return (PartPad, CutDragMode.ResizeTop, false);
+
         foreach (var chosenOnly in (ReadOnlySpan<bool>)[true, false])
         {
             for (var i = _editBoxes.Count - 1; i >= 0; i--)
@@ -477,7 +515,7 @@ internal sealed partial class PlannerMode
                 {
                     // A thin pad is only a few pixels high, so there is room to grab it above and below too.
                     var edge = Math.Min(8, (y1 - y0) * 0.3f);
-                    if (p.Y >= y0 - 5 && p.Y <= y1 + 6) return (PartPad, p.Y >= y1 - edge ? CutDragMode.ResizeBottom : CutDragMode.Move, false);
+                    if (p.Y >= y0 - 5 && p.Y <= y1 + 6) return (PartPad, p.Y >= y1 - edge && d.Plot is not { IsPond: true } ? CutDragMode.ResizeBottom : CutDragMode.Move, false);
                 }
                 else if (p.Y >= y0 && p.Y <= y1)
                 {
@@ -530,8 +568,26 @@ internal sealed partial class PlannerMode
             ApplyDraft(s, d, immediate: false, name: null);
             return;
         }
+        if (p.IsPond && _cutDragPart == PartFoundation)
+        {
+            var shore = Math.Clamp(_padDragFrom - dx, PlotProfile.MinShoreCells, PlotProfile.MaxShoreCells);
+            if (shore == p.ShoreCells) return;
+            p.ShoreCells = shore;
+            ApplyDraft(s, d, immediate: false, name: null);
+            return;
+        }
+        if (_cutDragMode == CutDragMode.ResizeTop && _pondDragFrom is { } was)
+        {
+            var next = was.Clone();
+            next.SetWater(was.WaterDownCells - dy);
+            if (next.WaterDownCells == p.WaterDownCells) return;
+            p.SetWater(next.WaterDownCells);
+            p.ElevationOffsetCells = next.ElevationOffsetCells;
+            ApplyDraft(s, d, immediate: false, name: null);
+            return;
+        }
         int height = p.ElevationOffsetCells, thick = p.PadThicknessCells;
-        if (_cutDragMode == CutDragMode.Move) height = Math.Clamp(_padDragFrom + dy, PlotProfile.MinOffsetCells, PlotProfile.MaxOffsetCells);
+        if (_cutDragMode == CutDragMode.Move) height = p.ClampOffset(_padDragFrom + dy);
         else thick = Math.Clamp(_padDragFrom - dy, 1, 4);
         if (height == p.ElevationOffsetCells && thick == p.PadThicknessCells) return;
         p.ElevationOffsetCells = height;

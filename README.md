@@ -1,6 +1,8 @@
 # City Planner
 
-Plan and build roads across your Enshrouded bases from a top-down topographic map.
+Plan and build roads, canals, bridges, plots and ponds in your Enshrouded bases, from a map seen from above or in 3D. A mod for [Kiln](https://github.com/frostdev-ops/kiln).
+
+It is still being made: there is no version to download yet.
 
 ## Features
 
@@ -9,15 +11,18 @@ Plan and build roads across your Enshrouded bases from a top-down topographic ma
 - **3D view:** Switch the map to a live bird's-eye camera over your base (`M`, or `3D View` above the map). Plan, drag and build in it just like on the 2D map.
 - **Map navigation & grid:** Zoom (`100%` fit-to-base up to `1200%`), pan with `WASD` or right/middle-drag, and snap to `0.5 m`, `1 m`, `2 m`, `4 m`, or `8 m` grids (`0.5 m` = 1 voxel block).
 - **Interactive road planning:** Place connected road chains (and intersecting branches), click-and-hold any waypoint node to drag it live, adjust width (`1–14 m`), and choose **Graded Slope** (smooth ramps with embankments and 3 m headroom cuts) or **Hug Terrain**.
-- **Styles and variants:** A style is the shape: 11 roads, 8 canals, 9 bridges and 15 plots, from a garden path to a royal way, with hedges, flower beds, glowing curbs and walls of roof tiles. A variant is what it's made of: every style has a few of its own, like Cobble or Brick, and one for each of the eight biomes. Pick each from its own list, or go through them with the arrows. The built-in roads, canals and bridges go from narrow to wide, and the plots from low to high. In Survival they use the blocks you have learned.
+- **Select and lock:** The drawing tools always draw, also inside a plot or on a road. The Select tool changes what is there: click anywhere on a road, canal, bridge or plot to select the one on top, and click again for the one below it. A right-click lists all that is there. The padlock on something built locks it: clicks go through it, and it can't be changed, deleted or undone until you unlock it.
+- **Styles and variants:** A style is the shape: 13 roads, 9 canals, 10 bridges, 15 plots and 3 ponds, from a garden path to a royal way, with hedges, flower beds, glowing curbs and walls of roof tiles. A variant is what it's made of: every style has a few of its own, like Cobble or Brick, and one for each of the eight biomes. Pick each from its own list, or go through them with the arrows. The built-in roads, canals and bridges go from narrow to wide, and the plots from low to high, with the ponds last. In Survival they use the blocks you have learned.
 - **Height:** Raise or lower a road, canal, bridge or plot in the main menu. Raised and sunken roads lead down or up to the ground at their ends by themselves, or stay level to go on from there, and roads that cross meet at the same height.
-- **Plots:** Level, raised or lowered building plots with walls, several gates, posts, a moat, and stairs or a ramp inside or outside.
+- **Plots:** Level, raised or lowered building plots with walls, several gates, posts, a moat with rounded or square corners, and stairs or a ramp inside or outside.
+- **Arcades, pergolas and covered bridges:** Any part of a road, canal or bridge can be solid, stand on posts, or have arches, at the distance you set. There is always a post at the ends, at corners and beside crossings. On the Details page, "Arcade" puts arches and a roof over the sidewalk of any road or quay, and a small picture shows it from the side.
+- **Ponds:** Styles of the Plots tool. Draw a rectangle or any other shape, and it becomes a pond with rounded, sloping shores, or a pool with straight edges. Set how high the water stands, how deep it is, how wide its shore is, down to 0 for upright walls, and how uneven a rounded edge is, from a smooth pool to a wild pond. The details page shows it from above. A pool with straight edges or upright walls lies level all the way around, like a plot; around other ponds the edge follows the ground, and the lowest point of the shore sets the water level. It can also go inside a plot. A pond needs some ground between it and other ponds, canals and moats.
 - **Details page:** Change the parts, sizes and materials of a road, canal, bridge or plot in a cross-section, and save it. When only materials are changed it becomes a variant of that style, otherwise a style of your own, which keeps the other variants of the style you made it from. The materials you used last and your favorites are one click away, also by right-clicking a part.
 - **Materials & crafting:** Supports both terrain road blocks and building blocks, with a search box and Survival recipe filtering (only learned recipes in Survival; all blocks in Creative). Automatically checks Bag → Base Magic Chests → other bases' Magic Chests (`OtherBases`), and can **Craft & Build** missing road blocks on the spot from raw ingredients.
 - **Shopping list:** In Survival, while you hold the Planner Hammer, a list on the screen shows which materials your plan still needs, how many you have, and what the missing blocks are crafted from. It goes with you when you leave the base to find them, and goes away once you have everything. Turn on **Pin Shopping List** under the plan's materials (or in the settings) to keep it on the screen without the hammer too.
 - **Building in parts:** When your materials don't reach for the whole plan, you can build as far as they do: the button says how much that is, like "Build 40 of 120 m", and a mark on the map shows where it ends. Roads, canals and bridges are built from their first point on, plots whole. The rest stays planned, and the shopping list then shows what is still missing for it. A canal gets its water with its last part.
 - **Plans are kept:** A plan that isn't built yet is saved with the world, one for each base, and is back on the map when you open the planner there again.
-- **Safe building & Undo:** Existing player buildings are highlighted and preserved automatically. Every build is one atomic session undo entry, each part of a plan too. Undo gives the materials back (`GiveBackToChests`), but not for blocks that were dug out or changed since. Without room for them in your bag and chests it waits until there is, so nothing gets lost.
+- **Safe building & Undo:** Existing player buildings are highlighted and preserved automatically. Blocks that are buried where you plan something stay too, and everything above them is built as planned. Where one would show in the new floor or under the water, the floor takes its place, and it comes back when you undo or delete the build. A raised bed or a roof garden keeps its soil. The map marks the ones that stay in sight red. Every build is one atomic session undo entry, each part of a plan too. Undo gives the materials back (`GiveBackToChests`), but not for blocks that were dug out or changed since. Without room for them in your bag and chests it waits until there is, so nothing gets lost.
 - **Controller support:** Everything works with a controller: step through the panels, choose tools on a wheel, draw and move roads with the stick, with the buttons shown at the bottom.
 
 ## Controls
@@ -27,8 +32,11 @@ Plan and build roads across your Enshrouded bases from a top-down topographic ma
   - `Esc`: close the menu (an open list closes first)
   - Left-click map: place waypoint
   - Left-click a waypoint while drawing a line: connect the line to it
-  - Left-click a planned or built road, canal, bridge or plot: edit it · `Del`: delete it
-  - Left-click & hold on a waypoint: drag node (with the Plots tool, hold inside a plot to move all of it)
+  - Left-click & hold on a waypoint: drag node (with the Plots tool, hold inside a planned plot to move all of it)
+  - `T`: Select, and back to the drawing tool
+  - Select: left-click a road, canal, bridge or plot: select it, click again: what is below it · Right-click: list all that is there, to select one or lock it · Hold inside the selected plot to move it
+  - `Alt` + Left-click: select while you draw
+  - `Del`: delete what is selected · Padlock next to it: lock it, or unlock it
   - On a plot's outline: click `+` to add a gate, drag a gate along the wall or to another side, right-click it to remove it
   - Right-click map: finish current road chain; what you drew stays selected, and another right-click lets go of it
   - `Space`: build the plan
@@ -53,9 +61,10 @@ Plan and build roads across your Enshrouded bases from a top-down topographic ma
 - **Controller:**
   - `LT` (while holding Planner Hammer): open the menu
   - `LB` / `RB`: previous / next panel, the buttons above the map included. The D-pad and left stick stay in the panel with the gold frame · `B`: back to the map, or close · `Menu`: build, or save the style on the Details page
-  - `View` (the small button left of the middle): switch between the map and Details · Hold it and point a stick: choose a tool, Details, 3D View, Big Map or the grid size, then let go
+  - `View` (the small button left of the middle): switch between the map and Details · Hold it and point a stick: choose a tool, Select, 3D View, Big Map or the grid size, then let go
   - Map: Left stick / D-pad: move the cursor · Right stick: pan, press it for the 3D view or the 2D map · `LT` / `RT`: zoom · `Y`: toggle grid
-  - Map: `A`: place a point, or edit what is under the cursor; hold it to move a point, a gate or a plot · `B`: finish road / stop editing · `X`: undo, or remove the gate under the cursor
+  - Map: `A`: place a point; hold it to move a point, a gate or a plot · `B`: finish road / stop editing · `X`: undo, or remove the gate under the cursor
+  - Map with Select: `A`: select what is on top, again: what is below it · `Y`: list all that is there, to select one or lock it
   - 3D view: Left stick / D-pad: pan · Right stick: turn and tilt · `A` works at the center of the view
   - Panels: D-pad or left stick: choose, left and right change a value · `A`: press · `Y`: make a style, variant or material a favorite, or open a part's menu · Right stick: scroll
   - Names and the search: `A` opens letters on the screen

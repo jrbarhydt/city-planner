@@ -238,7 +238,7 @@ internal static class RoadWire
         for (var i = 0; i < count; i++)
         {
             var b = p.Boxes[i].Clamped();
-            byte flags = (byte)((b.Mirror ? 1 : 0) | (b.FillToGround ? 2 : 0) | (b.CarveAbove ? 4 : 0));
+            byte flags = (byte)((b.Mirror ? 1 : 0) | (b.FillToGround ? 2 : 0) | (b.CarveAbove ? 4 : 0) | ((int)b.Run << 3));
             w.Text(b.Name, Names.MaxPartSent)
              .Byte((byte)b.Kind)
              .Int32(b.MinX)
@@ -247,6 +247,7 @@ internal static class RoadWire
              .Int32(b.MaxY)
              .Byte(b.MaterialId)
              .Byte(flags);
+            if (b.Run != PartRun.Solid) w.Byte((byte)b.EveryCells).Byte((byte)b.PostCells);
         }
     }
 
@@ -279,11 +280,15 @@ internal static class RoadWire
             var maxY = r.Int32();
             var mat = r.Byte();
             var flags = r.Byte();
+            var run = (PartRun)((flags >> 3) & 3);
             boxes.Add(new CrossSectionBox(
                 name, kind, minX, maxX, minY, maxY, mat,
                 (flags & 1) != 0,
                 (flags & 2) != 0,
-                (flags & 4) != 0).Clamped());
+                (flags & 4) != 0)
+            {
+                Run = run, EveryCells = run != PartRun.Solid ? r.Byte() : 8, PostCells = run != PartRun.Solid ? r.Byte() : 2,
+            }.Clamped());
         }
         return new RoadProfile(fallback, boxes, levelElev, sealEnds, bridge);
     }
@@ -324,9 +329,11 @@ public sealed record RoadPreviewResult(
     bool AnyNeedsCraft,
     string WaterWarning,
     List<MaterialCostLine> Materials,
-    PlanStage? Stage = null) : INetMessage<RoadPreviewResult>
+    PlanStage? Stage = null,
+    List<(int X, int Z)>? InTheWay = null) : INetMessage<RoadPreviewResult>
 {
     private const int MaxCostLines = 64;
+    public const int MaxInTheWay = 600;
 
     public void Encode(NetWriter w)
     {
@@ -363,6 +370,9 @@ public sealed record RoadPreviewResult(
         }
         w.Bool(Stage is not null);
         Stage?.Write(w);
+        var there = Math.Min(InTheWay?.Count ?? 0, MaxInTheWay);
+        w.UInt16((ushort)there);
+        for (var i = 0; i < there; i++) w.Int32(InTheWay![i].X).Int32(InTheWay[i].Z);
     }
 
     public static RoadPreviewResult Decode(ref NetReader r)
@@ -397,8 +407,10 @@ public sealed record RoadPreviewResult(
                 r.Int32(),
                 r.String(Names.MaxTextSent)));
         }
-        return new RoadPreviewResult(seq, ok, msg, creative, fp, place, carve, water, bldg, outside, len, slope, afford, craft, waterWarn, mats,
-            r.Bool() ? PlanStage.Read(ref r) : null);
+        var stage = r.Bool() ? PlanStage.Read(ref r) : null;
+        var there = new List<(int X, int Z)>();
+        for (var left = Math.Min((int)r.UInt16(), MaxInTheWay); left > 0; left--) there.Add((r.Int32(), r.Int32()));
+        return new RoadPreviewResult(seq, ok, msg, creative, fp, place, carve, water, bldg, outside, len, slope, afford, craft, waterWarn, mats, stage, there);
     }
 }
 
@@ -510,7 +522,7 @@ internal static class PlotWire
 
     public static void WriteProfile(NetWriter w, PlotProfile p)
     {
-        byte flags = (byte)((p.FillPadToGround ? 1 : 0) | (p.CarvePadAbove ? 2 : 0) | (p.Posts ? 4 : 0) | (p.StepsInside ? 8 : 0));
+        byte flags = (byte)((p.FillPadToGround ? 1 : 0) | (p.CarvePadAbove ? 2 : 0) | (p.Posts ? 4 : 0) | (p.StepsInside ? 8 : 0) | (p.Straight ? 16 : 0));
         w.Byte(p.FallbackMaterial)
          .Byte(p.PadMaterial)
          .Byte(p.PadFoundationMaterial)
@@ -519,7 +531,10 @@ internal static class PlotWire
          .Int32(Math.Clamp(p.ElevationOffsetCells, PlotProfile.MinOffsetCells, PlotProfile.MaxOffsetCells))
          .Int32(Math.Clamp(p.GateWidthCells, 0, PlotProfile.MaxGateCells))
          .Byte((byte)p.Steps)
-         .Byte(p.StepMaterial);
+         .Byte(p.StepMaterial)
+         .Byte((byte)(p.ShoreCells - PlotProfile.NoPond))
+         .Byte((byte)(p.WaterDownCells - PlotProfile.MinWaterCells))
+         .Byte((byte)Math.Clamp(p.Uneven, 0, PlotProfile.MostUneven));
 
         var count = Math.Min(p.PerimeterBoxes.Count, PlotProfile.MaxPerimeterBoxes);
         w.Byte((byte)count);
@@ -549,6 +564,9 @@ internal static class PlotWire
         var gateW = Math.Clamp(r.Int32(), 0, PlotProfile.MaxGateCells);
         var steps = (GateSteps)Math.Min(r.Byte(), (byte)GateSteps.Ramp);
         var stepMat = r.Byte();
+        var shore = r.Byte() + PlotProfile.NoPond;
+        var down = r.Byte() + PlotProfile.MinWaterCells;
+        var uneven = (int)r.Byte();
         var count = Math.Min((int)r.Byte(), PlotProfile.MaxPerimeterBoxes);
         var boxes = new List<CrossSectionBox>(count);
         for (var i = 0; i < count; i++)
@@ -567,7 +585,7 @@ internal static class PlotWire
                 FillToGround: (bf & 2) != 0,
                 CarveAbove: (bf & 4) != 0).Clamped());
         }
-        return new PlotProfile(fallback, padMat, foundMat, padThick, (flags & 1) != 0, (flags & 2) != 0, elevOff, gateW, boxes, steps, stepMat, (flags & 4) != 0, (flags & 8) != 0);
+        return new PlotProfile(fallback, padMat, foundMat, padThick, (flags & 1) != 0, (flags & 2) != 0, elevOff, gateW, boxes, steps, stepMat, (flags & 4) != 0, (flags & 8) != 0, shore, down, uneven, (flags & 16) != 0);
     }
 }
 
@@ -759,16 +777,18 @@ public sealed record BlueprintBuildRequest(
 }
 
 /// <summary>One previously built City Planner item sent to the client for the editable Network map overlay.</summary>
+/// <param name="Locked">Clicks go through it, and it can't be changed, deleted or undone.</param>
 public sealed record BuiltNetworkItem(
     long EntryId,
     PlannedChain? Chain,
-    PlannedPlot? Plot)
+    PlannedPlot? Plot,
+    bool Locked = false)
 {
     public bool IsPlot => Plot is not null;
     public string StyleName => Plot?.StyleName ?? Chain?.StyleName ?? "Built";
 }
 
-/// <summary>Server to player: the items built in the base the player is in, some in each message.</summary>
+/// <summary>Server to player: the items built in the base the player is in, the lowest first, some in each message.</summary>
 /// <param name="First">Whether what came before is an older list.</param>
 /// <param name="Last">Whether the list is complete now.</param>
 public sealed record NetworkSnapshot(List<BuiltNetworkItem> Items, bool First = true, bool Last = true) : INetMessage<NetworkSnapshot>
@@ -795,7 +815,7 @@ public sealed record NetworkSnapshot(List<BuiltNetworkItem> Items, bool First = 
         for (var i = 0; i < count; i++)
         {
             var it = Items[i];
-            w.Int64(it.EntryId).Bool(it.IsPlot);
+            w.Int64(it.EntryId).Bool(it.IsPlot).Bool(it.Locked);
             if (it.Plot is { } pp)
                 BlueprintWire.WritePlannedPlots(w, [pp]);
             else if (it.Chain is { } pc)
@@ -811,16 +831,16 @@ public sealed record NetworkSnapshot(List<BuiltNetworkItem> Items, bool First = 
         for (var i = 0; i < count; i++)
         {
             var id = r.Int64();
-            var isPlot = r.Bool();
+            bool isPlot = r.Bool(), locked = r.Bool();
             if (isPlot)
             {
                 var plots = BlueprintWire.ReadPlannedPlots(ref r);
-                if (plots.Count > 0) items.Add(new BuiltNetworkItem(id, null, plots[0]));
+                if (plots.Count > 0) items.Add(new BuiltNetworkItem(id, null, plots[0], locked));
             }
             else
             {
                 var chains = BlueprintWire.ReadPlannedChains(ref r);
-                if (chains.Count > 0) items.Add(new BuiltNetworkItem(id, chains[0], null));
+                if (chains.Count > 0) items.Add(new BuiltNetworkItem(id, chains[0], null, locked));
             }
         }
         return new NetworkSnapshot(items, first, last);
@@ -835,6 +855,13 @@ public sealed record NetworkRemoveRequest(
 {
     public void Encode(NetWriter w) => w.UInt32(Seq).Int64(EntryId).Bool(GiveBackToChests);
     public static NetworkRemoveRequest Decode(ref NetReader r) => new(r.UInt32(), r.Int64(), r.Bool());
+}
+
+/// <summary>Player to server: lock a built item, or unlock it.</summary>
+public sealed record NetworkLockRequest(long EntryId, bool Locked) : INetMessage<NetworkLockRequest>
+{
+    public void Encode(NetWriter w) => w.Int64(EntryId).Bool(Locked);
+    public static NetworkLockRequest Decode(ref NetReader r) => new(r.Int64(), r.Bool());
 }
 
 /// <summary>Server to player: a short message for the menu or toast.</summary>

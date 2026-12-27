@@ -19,6 +19,7 @@ internal sealed partial class PlannerMode(
     Action<NetworkRemoveRequest> requestNetworkRemove,
     Action<RoadUndoRequest> requestUndo,
     Action<ShoppingPin> requestPin,
+    Action<NetworkLockRequest> requestLock,
     Action<Action> onTick) : IDisposable
 {
     private const int PanBitW = 1 << 0;
@@ -888,6 +889,8 @@ internal sealed partial class PlannerMode(
     {
         // Choosing a tool, also the one in hand, means drawing something new.
         if (IsEditing) EndEditing(config.Value);
+        _selectMode = false;
+        _drawTool = null;
         if (_tool == next) return;
         // Finish any open chain or polygon smoothly when switching tools so mixed blueprints flow effortlessly.
         FinishActiveChain();
@@ -916,7 +919,7 @@ internal sealed partial class PlannerMode(
             OnPlanEdited(immediatePreview: true, onlyLooked: true);
         }
         SelectPlanItem(kind, idx);
-        _tool = ToolOf(item);
+        HoldTool(ToolOf(item));
     }
 
     private void ClearPlanSelection()
@@ -928,7 +931,7 @@ internal sealed partial class PlannerMode(
 
     private void LoadBuiltNetworkItemForEdit(BuiltNetworkItem built)
     {
-        if (_building) return;
+        if (_building || built.Locked) return;
         // If the player clicked a previous built edge just to inspect without modifying it, put it back cleanly.
         DiscardUntouchedLoadedEdit();
         FinishActiveChain();
@@ -939,7 +942,7 @@ internal sealed partial class PlannerMode(
             var clone = pp.Clone();
             clone.ReplacingEntryId = built.EntryId;
             _plots.Add(clone);
-            _tool = PlannerTool.Plots;
+            HoldTool(PlannerTool.Plots);
             SelectPlanItem(SelectedPlanKind.Plot, _plots.Count - 1);
         }
         else if (built.Chain is { } pc)
@@ -948,7 +951,7 @@ internal sealed partial class PlannerMode(
             clone.ReplacingEntryId = built.EntryId;
             clone.Reach = PlannedChain.Whole;
             _chains.Add(clone);
-            _tool = ToolOf(clone.Profile);
+            HoldTool(ToolOf(clone.Profile));
             SelectPlanItem(SelectedPlanKind.Chain, _chains.Count - 1);
         }
         else
@@ -1186,7 +1189,7 @@ internal sealed partial class PlannerMode(
         {
             var tail = active.Points[^1];
             var pieces = BridgeAutoSplit.Analyze(
-                tail, segControl, pt, map, _footprint,
+                tail, segControl, pt, map, RoadSurface(map), _footprint,
                 s.AutoBridgeEnabled, s.AutoBridgeRavines, s.AutoBridgeRavineDepthMetres,
                 roadHalfWidthCells: (int)MathF.Ceiling(_activeChain.Profile.MaxOuterCells));
 
@@ -1537,20 +1540,50 @@ internal sealed partial class PlannerMode(
     }
 
     /// <summary>The surface on the map, without what the built items that are being edited were raised or sunken by: the new
-    /// ones stand on the ground that was there before.</summary>
+    /// ones stand on the ground that was there before. And without the roofs of the others, as new roads go below those.</summary>
     private Func<int, int, float?> SurfaceWithoutEdited(DecodedMap map)
     {
         var lift = new Dictionary<(int X, int Z), float>();
         foreach (var item in _networkItems)
         {
-            if (!IsEntryBeingEdited(item.EntryId)) continue;
+            if (!IsEntryBeingEdited(item.EntryId))
+            {
+                AddRoof(lift, item);
+                continue;
+            }
             if (item.Chain is { HeightCells: not 0 } chain && RoadGeometry.RasterizeMulti([chain], (_, _) => 0f).Columns is { } road)
                 foreach (var (key, col) in road) lift[key] = col.Primary.SurfaceY;
             if (item.Plot is { Profile.ElevationOffsetCells: not 0 } plot && PlotGeometry.RasterizeMulti([plot], (_, _) => 0f).Columns is { } pad)
-                foreach (var key in pad.Keys) lift[key] = plot.Profile.ElevationOffsetCells;
+                foreach (var (key, col) in pad) lift[key] = plot.Profile.IsPond ? col.SurfaceY : plot.Profile.ElevationOffsetCells;
         }
-        if (lift.Count == 0) return map.SampleWorldSurfaceCellY;
-        return (x, z) => map.SampleWorldSurfaceCellY(x, z) - lift.GetValueOrDefault((x, z));
+        return Lowered(map, lift);
+    }
+
+    private static Func<int, int, float?> Lowered(DecodedMap map, Dictionary<(int X, int Z), float> by) =>
+        by.Count == 0 ? map.SampleWorldSurfaceCellY : (x, z) => map.SampleWorldSurfaceCellY(x, z) - by.GetValueOrDefault((x, z));
+
+    /// <summary>Adds how high the posts, arches and roof of a built road stand above the road itself.</summary>
+    private static void AddRoof(Dictionary<(int X, int Z), float> lift, BuiltNetworkItem item)
+    {
+        if (item.Chain is not { } road || !road.Profile.Boxes.Exists(road.Profile.StandsOnRoad) ||
+            PartSpans.Lay(RoadGeometry.RasterizeMulti([road], (_, _) => 0f), [road]).Columns is not { } columns) return;
+        foreach (var (key, col) in columns)
+            if (PartSpans.RoofOver(road.Profile, col.Primary) is > 0 and var above) lift[key] = above;
+    }
+
+    private (DecodedMap Map, object Items, Func<int, int, float?> At)? _roadSurface;
+
+    /// <summary>The surface on the map without the roofs of built roads: where a road that ends at one meets it. Kept, as it
+    /// is asked for in every frame while a road is drawn.</summary>
+    private Func<int, int, float?> RoadSurface(DecodedMap map)
+    {
+        var items = _networkItems;
+        if (_roadSurface is { } kept && ReferenceEquals(kept.Map, map) && ReferenceEquals(kept.Items, items)) return kept.At;
+        var lift = new Dictionary<(int X, int Z), float>();
+        foreach (var item in items) AddRoof(lift, item);
+        var surface = Lowered(map, lift);
+        _roadSurface = (map, items, surface);
+        return surface;
     }
 
     private HashSet<(int X, int Z)> _builtColumns = [];

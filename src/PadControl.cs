@@ -96,12 +96,12 @@ internal sealed partial class PlannerMode
     }
 
     /// <summary>Something is open that keeps the focus to itself.</summary>
-    private bool IsListOver => _typing is not null || _partMenu is not null || _viewMenuOpen || _picker != Picker.None;
+    private bool IsListOver => _typing is not null || IsMenuOver || _viewMenuOpen || _picker != Picker.None;
 
     /// <summary>Whether the button focus may go to a control now: a controller stays in its panel until LB or RB.</summary>
     private bool FocusMayBeOn(GameLook.Spot control)
     {
-        var over = _typing is not null ? PadPanel.Letters : _partMenu is not null ? PadPanel.PartMenu : _viewMenuOpen || _picker != Picker.None ? PadPanel.ViewList : (PadPanel?)null;
+        var over = _typing is not null ? PadPanel.Letters : IsMenuOver ? PadPanel.PartMenu : _viewMenuOpen || _picker != Picker.None ? PadPanel.ViewList : (PadPanel?)null;
         if (over is null && !_menuPad) return control.Group <= (int)PadPanel.Bar;
         return control.Group == (int)(over ?? _padPanel);
     }
@@ -167,7 +167,7 @@ internal sealed partial class PlannerMode
         switch (panel)
         {
             case PadPanel.Left when onMap:
-                _g.WantFocus(last, $"L.tool.{(int)_tool}");
+                _g.WantFocus(last, _selectMode ? "L.select" : $"L.tool.{(int)_tool}");
                 break;
             case PadPanel.Left:
                 _g.WantFocus(last, "L.style", $"L.tool.{(int)_tool}");
@@ -239,8 +239,9 @@ internal sealed partial class PlannerMode
     private WheelEntry[] WheelEntries(PlannerClientConfig s)
     {
         var onMap = _tab == PlannerTab.Map;
-        WheelEntry Tool(PlannerTool tool) => new(ToolNames[(int)tool], _tool == tool ? "In use now" : onMap ? $"Draw {ToolNames[(int)tool].ToLowerInvariant()}" : "Their styles and parts",
-            ToolIcons[(int)tool], ToolColors[(int)tool], _tool == tool, () =>
+        bool InUse(PlannerTool tool) => _tool == tool && !(onMap && _selectMode);
+        WheelEntry Tool(PlannerTool tool) => new(ToolNames[(int)tool], InUse(tool) ? "In use now" : onMap ? $"Draw {ToolNames[(int)tool].ToLowerInvariant()}" : "Their styles and parts",
+            ToolIcons[(int)tool], ToolColors[(int)tool], InUse(tool), () =>
             {
                 SetActiveTool(tool);
                 _padPanel = PadPanel.Middle;
@@ -249,7 +250,11 @@ internal sealed partial class PlannerMode
         return
         [
             Tool(PlannerTool.Roads), Tool(PlannerTool.Canals), Tool(PlannerTool.Bridges), Tool(PlannerTool.Plots),
-            onMap ? new("Details", "Parts, sizes and materials", Icon.Details, GameLook.Trim, false, () => OpenTab(DetailsTabOf(_tool)))
+            onMap ? new("Select", _selectMode ? "In use now" : "Select and change what is there", Icon.Pointer, GameLook.Ink, _selectMode, () =>
+                {
+                    SetSelectMode(s, true);
+                    _padPanel = PadPanel.Middle;
+                })
                 : new("Map", "Back to the map", Icon.Map2d, GameLook.Trim, false, () => OpenTab(PlannerTab.Map)),
             s.View3D ? new("2D Map", "The drawn map", Icon.Map2d, GameLook.Trim, false, onMap ? () => Set3DView(s, false) : null)
                 : new("3D View", "Your base from above", Icon.View3d, GameLook.Trim, false, onMap && BirdsEyeCamera.Available ? () => Set3DView(s, true) : null),
@@ -389,6 +394,7 @@ internal sealed partial class PlannerMode
         }
         if (!pressed || IsDraggingHandle || PadPointer(s, map, f) is not { } at) return MapClickAction.None;
         var action = PressMap(at);
+        _dragPressed = null;
         _padDragging = IsDraggingHandle;
         return action;
     }
@@ -461,11 +467,12 @@ internal sealed partial class PlannerMode
             return;
         }
         if (d.Plot is not { } plot) return;
-        var (inside, height, thick) = (plot.StepsInside, plot.ElevationOffsetCells, plot.PadThicknessCells);
+        var (inside, height, thick, shore) = (plot.StepsInside, plot.ElevationOffsetCells, plot.PadThicknessCells, plot.ShoreCells);
         if (_part == PartSteps && dx != 0 && plot.StepsGoInside != dx < 0) plot.StepsInside = dx < 0;
-        else if (_part == PartPad) plot.ElevationOffsetCells = Math.Clamp(height + dy, PlotProfile.MinOffsetCells, PlotProfile.MaxOffsetCells);
+        else if (_part == PartPad) plot.ElevationOffsetCells = plot.ClampOffset(height + dy);
+        else if (_part == PartFoundation && plot.IsPond) plot.ShoreCells = Math.Clamp(shore - dx, PlotProfile.MinShoreCells, PlotProfile.MaxShoreCells);
         else if (_part == PartFoundation) plot.PadThicknessCells = Math.Clamp(thick - dy, 1, 4);
-        if ((plot.StepsInside, plot.ElevationOffsetCells, plot.PadThicknessCells) != (inside, height, thick)) ApplyDraft(s, d, name: null);
+        if ((plot.StepsInside, plot.ElevationOffsetCells, plot.PadThicknessCells, plot.ShoreCells) != (inside, height, thick, shore)) ApplyDraft(s, d, name: null);
     }
 
     // ---- hints ----
@@ -475,7 +482,7 @@ internal sealed partial class PlannerMode
         static Hint Pad(UiPadButton button, string label, int rank, UiPadButton? also = null) => new(null, [], button, label, rank, also);
         if (_typing is not null)
             return [Pad(UiPadButton.Dpad, "Choose a letter", 1), Pad(UiPadButton.FaceBottom, "Type", 0), Pad(UiPadButton.FaceRight, "Cancel", 0)];
-        if (_partMenu is not null)
+        if (IsMenuOver)
             return [Pad(UiPadButton.Dpad, "Choose", 1), Pad(UiPadButton.FaceBottom, "Use", 0), Pad(UiPadButton.FaceRight, "Close", 0)];
         if (_wheelOpen) return [Pad(UiPadButton.LeftStick, "Point", 0, UiPadButton.RightStick), Pad(UiPadButton.FaceRight, "Cancel", 0)];
 
@@ -490,10 +497,10 @@ internal sealed partial class PlannerMode
             list.Add(Pad(UiPadButton.LeftStick, "Move", 5));
             list.Add(Pad(UiPadButton.RightStick, Is3DViewActive(config.Value) ? "Turn" : "Pan", 7));
             list.Add(Pad(UiPadButton.TriggerLeft, "Zoom", 6, UiPadButton.TriggerRight));
-            list.Add(Pad(UiPadButton.FaceBottom, _connectNode is not null ? "Join" : over ? "Edit, hold to move" : "Place", 0));
+            list.Add(Pad(UiPadButton.FaceBottom, IsChoosing ? _hoverKind != DragKind.None ? "Select, hold to move" : "Select" : _connectNode is not null ? "Join" : over ? "Edit, hold to move" : "Place", 0));
             list.Add(Pad(UiPadButton.FaceRight, drawing ? "Finish" : IsEditing ? "Done" : "Close", 0));
             list.Add(Pad(UiPadButton.FaceLeft, _hoverKind == DragKind.PlotGate ? "Remove gate" : TotalWaypointCount() > 0 && !UndoesPart ? "Undo point" : _undoCount > 0 ? "Undo build" : "Refresh", 3));
-            list.Add(Pad(UiPadButton.FaceTop, "Grid", 8));
+            list.Add(IsChoosing ? Pad(UiPadButton.FaceTop, "List what is there", 1) : Pad(UiPadButton.FaceTop, "Grid", 8));
             if (BirdsEyeCamera.Available) list.Add(Pad(UiPadButton.RightStickPress, config.Value.View3D ? "2D map" : "3D view", 2));
         }
         else if (middle)

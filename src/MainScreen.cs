@@ -68,6 +68,7 @@ internal sealed partial class PlannerMode
         FollowAllowedMaterials(s);
         SyncEditing(s);
         FollowLists(s);
+        _altDown = !gamepad && _tab == PlannerTab.Map && ui.HeldMods.HasFlag(KeyMods.Alt);
         if (!HandleMenuKeys(ui, s, gamepad, out var padPlace)) return;
 
         float w = ui.Width, h = ui.Height;
@@ -127,7 +128,7 @@ internal sealed partial class PlannerMode
         }
         FillScreenEdge(ui, w, h, GameLook.Page);
 
-        var covered = _partMenu is not null || _typing is not null || _picker != Picker.None; // something lies over the whole page
+        var covered = IsMenuOver || _typing is not null || _picker != Picker.None; // something lies over the whole page
         if (onMap)
         {
             _g.Inert = covered || _viewMenuOpen;
@@ -156,6 +157,7 @@ internal sealed partial class PlannerMode
         _g.Inert = false;
         _g.Inert = _typing is not null;
         if (_partMenu is not null && !onMap) DrawPartMenu(s, creative);
+        if (onMap) DrawLayerMenu(s);
         _g.Inert = false;
         DrawPickerList(s);
         DrawMadeOfCard(s);
@@ -277,6 +279,14 @@ internal sealed partial class PlannerMode
             _dpad = default;
             return true;
         }
+        if (_layerMenu is not null)
+        {
+            MoveWithPad(gamepad);
+            MoveWithArrows(ui, s, buildKey);
+            _pad = default;
+            _dpad = default;
+            return true;
+        }
         if (padB && _padPanel != PadPanel.Middle && _tab == PlannerTab.Map)
         {
             UsePanel(s, PadPanel.Middle);
@@ -308,7 +318,10 @@ internal sealed partial class PlannerMode
             if (!IsChosen(row)) ChoosePart(row, add: false);
             OpenPartMenuAtPart(_g.At);
         }
-        if ((padY && onMap && !PadMarksFavorite()) || ui.KeyPressed(UiKey.G, claim: true)) Flip(s.GridEnabled, v => s.GridEnabled = v);
+        if (padY && onMap && IsChoosing && _padPanel == PadPanel.Middle) _layersWanted = true;
+        else if (padY && onMap && !PadMarksFavorite()) Flip(s.GridEnabled, v => s.GridEnabled = v);
+        if (ui.KeyPressed(UiKey.G, claim: true)) Flip(s.GridEnabled, v => s.GridEnabled = v);
+        if (ui.KeyPressed(UiKey.T, claim: true) && onMap && !IsDraggingHandle) SetSelectMode(s, !_selectMode);
         if (padX && !onMap)
         {
             UndoStyleChange(s);
@@ -340,7 +353,7 @@ internal sealed partial class PlannerMode
             else if (keyV) PasteParts(s, DraftOf(s, _tool), _emptySpotX);
         }
         if (!ctrl && keyC && onMap) ClearRoadPlan();
-        if (!ctrl && keyV && onMap) SetSecondShape(s, _tool == PlannerTool.Plots ? !s.PolygonPlots : !s.CurvedRoads);
+        if (!ctrl && keyV && onMap && !_selectMode) SetSecondShape(s, _tool == PlannerTool.Plots ? !s.PolygonPlots : !s.CurvedRoads);
         if (ui.KeyPressed(UiKey.O, claim: true) && onMap)
         {
             _mapOptionsTab = _panelsHidden || !_mapOptionsTab;
@@ -402,6 +415,11 @@ internal sealed partial class PlannerMode
             if (menu.Opener.Length > 0) _g.WantFocus(menu.Opener);
             return true;
         }
+        if (_layerMenu is not null)
+        {
+            CloseLayerMenu();
+            return true;
+        }
         var open = _viewMenuOpen || _picker != Picker.None;
         _viewMenuOpen = false;
         _picker = Picker.None;
@@ -421,7 +439,10 @@ internal sealed partial class PlannerMode
     };
 
     /// <summary>A list or a menu that is open over the page: keys and buttons for the page behind it wait.</summary>
-    private bool IsListOpen => _picker != Picker.None || _viewMenuOpen;
+    private bool IsListOpen => _picker != Picker.None || _viewMenuOpen || _layerMenu is not null;
+
+    /// <summary>A menu of a part, or the list of what is at a spot.</summary>
+    private bool IsMenuOver => _partMenu is not null || _layerMenu is not null;
 
     private void OpenTab(PlannerTab tab)
     {
@@ -437,6 +458,7 @@ internal sealed partial class PlannerMode
         _picker = Picker.None;
         _viewMenuOpen = false;
         _partMenu = null;
+        CloseLayerMenu();
     }
 
     private void Flip(bool on, Action<bool> set)
@@ -555,21 +577,34 @@ internal sealed partial class PlannerMode
     private void DrawToolTabs()
     {
         var g = _g;
-        for (var i = 0; i < 4; i++)
+        // The Details page has the styles, and there is nothing to select.
+        var onMap = _tab == PlannerTab.Map;
+        // Each as wide as its name needs, with the same room between them.
+        float WidthOf(string name) => g.Measure(name.ToUpperInvariant(), 15.5f, bold: true);
+        const string selectName = "Select";
+        var room = (LeftW - (onMap ? WidthOf(selectName) : 0) - ToolNames.Sum(WidthOf)) / (onMap ? 5 : 4);
+        var tx = LeftX;
+        bool Tab(string id, ArtPiece icon, string name, Color color, bool on)
         {
-            const float tw = LeftW / 4;
-            var tx = LeftX + i * tw;
-            var on = (int)_tool == i;
-            var hit = g.Hit($"L.tool.{i}", tx, 97, tw, 74);
-            if (on) g.Piece(ArtSheet.FadeDown, tx, 97, tw, 74, ToolColors[i].WithAlpha(56));
+            var tw = WidthOf(name) + room;
+            var hit = g.Hit(id, tx, 97, tw, 74);
+            if (on) g.Piece(ArtSheet.FadeDown, tx, 97, tw, 74, color.WithAlpha(56));
             else if (hit.Hovered) g.Rect(tx, 97, tw, 74, GameLook.Hover);
-            if (on) g.Rect(tx, 170, tw, 4, ToolColors[i]);
-            g.Icon(ToolIcons[i], tx + tw / 2, 122, 32, on || hit.Hovered ? ToolColors[i] : ToolColors[i].WithAlpha(190));
-            g.Text(ToolNames[i].ToUpperInvariant(), tx + tw / 2, 151, 15.5f, on ? GameLook.Ink : GameLook.Muted, bold: true, align: 0.5f);
+            if (on) g.Rect(tx, 170, tw, 4, color);
+            g.Icon(icon, tx + tw / 2, 122, 32, on || hit.Hovered ? color : color.WithAlpha(190));
+            g.Text(name.ToUpperInvariant(), tx + tw / 2, 151, 15.5f, on ? GameLook.Ink : GameLook.Muted, bold: true, align: 0.5f);
             if (hit.Focused) g.FocusRing(tx + 3, 100, tw - 6, 68);
-            if (hit.Clicked) SetActiveTool((PlannerTool)i);
+            tx += tw;
+            return hit.Clicked;
         }
+        var chosen = -1;
+        var select = onMap && Tab("L.select", Icon.Pointer, selectName, GameLook.Ink, _selectMode);
+        if (onMap && !_selectMode) g.Tooltip("Select and change what is there", "T");
+        for (var i = 0; i < 4; i++)
+            if (Tab($"L.tool.{i}", ToolIcons[i], ToolNames[i], ToolColors[i], (int)_tool == i && !(onMap && _selectMode))) chosen = i;
         g.Line(LeftX, 173, LeftW, GameLook.Rule);
+        if (select) SetSelectMode(config.Value, true);
+        else if (chosen >= 0) SetActiveTool((PlannerTool)chosen);
     }
 
     private void DrawLeftPanel(PlannerClientConfig s, bool creative)
@@ -579,10 +614,15 @@ internal sealed partial class PlannerMode
         g.Frame(12, PanelTop, 404, _bottom - PanelTop, IsLit(PadPanel.Left, 12, PanelTop, 404, _bottom - PanelTop));
 
         DrawToolTabs();
+        var last = _bottom - 67; // the button at the foot
+        if (_selectMode && !IsEditing)
+        {
+            DrawSelectSide(s, last);
+            return;
+        }
 
         var y = DrawStyleCard(s, 186) + 24;
         var editedName = _edited is { } edited ? ItemName(edited) : "";
-        var last = _bottom - 67; // the button at the foot
 
         var from = y - 14;
         var room = last - 8 - from - (IsEditing ? 126 : 0);
@@ -630,7 +670,7 @@ internal sealed partial class PlannerMode
             if (g.Button("L.done", LeftX + 207, last, LeftW - 207, 44, "Done", pad: UiPadButton.FaceRight))
                 EndEditing(s);
         }
-        else if (g.Button("L.done", LeftX, last, LeftW, 44, $"Done, draw a new {ToolNoun(_tool).ToLowerInvariant()}", icon: Icon.Check,
+        else if (g.Button("L.done", LeftX, last, LeftW, 44, _selectMode ? "Done" : $"Done, draw a new {ToolNoun(_drawTool ?? _tool).ToLowerInvariant()}", icon: Icon.Check,
                      pad: UiPadButton.FaceRight, size: 19))
         {
             EndEditing(s);
@@ -660,7 +700,18 @@ internal sealed partial class PlannerMode
             g.Rect(LeftX, y, LeftW, 39, GameLook.Gold);
             g.Icon(Icon.Edit, LeftX + 24, y + 19, 21, GameLook.FocusInk);
             g.Text($"Editing {ItemName(item)}", LeftX + 43, y + 19, 19, GameLook.FocusInk, bold: true);
-            g.Text(ReplacingId(item) != 0 ? "Built" : IsJustDrawn ? "Just drawn" : "Planned", LeftX + LeftW - 13, y + 19, 16, GameLook.FocusInk, align: 1);
+            var right = LeftX + LeftW - 13;
+            if (_tab == PlannerTab.Map && IsOnlyUntouched(item) && !_building)
+            {
+                right -= 27;
+                var hit = g.Hit("L.lock", right - 6, y + 2, 36, 35);
+                g.Tooltip("Lock: it can't be selected, changed or undone");
+                g.Icon(Icon.Unlock, right + 13, y + 19, 21, hit.Hovered || hit.Focused ? GameLook.FocusInk : GameLook.FocusInk.WithAlpha(170));
+                if (hit.Focused) g.Outline(right - 6, y + 2, 36, 35, GameLook.FocusInk, 2);
+                if (hit.Clicked) SetLocked(ReplacingId(item), true);
+                right -= 12;
+            }
+            g.Text(ReplacingId(item) != 0 ? "Built" : IsJustDrawn ? "Just drawn" : "Planned", right, y + 19, 16, GameLook.FocusInk, align: 1);
         }
         else
         {
@@ -724,6 +775,34 @@ internal sealed partial class PlannerMode
                 var shape = Choice("L.shape", s.PolygonPlots ? Icon.Polygon : Icon.Rect, "Shape", ["Rectangle", "Polygon"], s.PolygonPlots ? 1 : 0);
                 if (shape >= 0) SetSecondShape(s, shape == 1);
             }
+            if (plot.IsPond)
+            {
+                var higher = Step("L.water", Icon.Canal, "Water level", plot.WaterLevelText, plot.WaterDownCells < PlotProfile.MaxWaterCells, plot.WaterDownCells > PlotProfile.MinWaterCells);
+                g.Tooltip(plot.IsLevelPool ? "How high the water stands, from the edge" : "How high the water stands, from the lowest point of the shore");
+                var deeper = Step("L.depth", Icon.Depth, "Depth", $"{plot.PondDepthCells * 0.5f:0.#} m", plot.PondDepthCells > PlotProfile.MinPondCells, plot.PondDepthCells < -PlotProfile.MinOffsetCells);
+                var shore = Step("L.shore", Icon.Width, "Shore", $"{plot.ShoreCells * 0.5f:0.#} m", plot.ShoreCells > PlotProfile.MinShoreCells, plot.ShoreCells < PlotProfile.MaxShoreCells);
+                g.Tooltip("How far it slopes from the edge down to the bed. At 0 it goes straight down.");
+                var edge = Choice("L.edge", plot.Straight ? Icon.Straight : Icon.Curved, "Edge", ["Rounded", "Straight"], plot.Straight ? 1 : 0);
+                g.Tooltip("Straight keeps the shape as you draw it, with its corners.");
+                var uneven = plot.Uneven;
+                if (!plot.Straight)
+                {
+                    g.Row("L.uneven", x, y, w, Icon.Polygon, "Uneven edge");
+                    uneven = g.Slider("L.uneven", right - 146, y + 5, 146, 36, plot.Uneven, PlotProfile.MostUneven, $"{plot.Uneven * 100 / PlotProfile.MostUneven}%");
+                    y += GameLook.RowHeight;
+                }
+                if (higher != 0 || deeper != 0 || shore != 0 || edge >= 0 || uneven != plot.Uneven)
+                {
+                    var sliding = uneven != plot.Uneven;
+                    if (higher != 0) plot.SetWater(plot.WaterDownCells - higher);
+                    plot.Uneven = uneven;
+                    if (edge >= 0) plot.Straight = edge == 1;
+                    plot.ElevationOffsetCells = plot.ClampOffset(plot.ElevationOffsetCells - deeper);
+                    plot.ShoreCells += shore;
+                    ApplyPlotProfileChange(s, plot, immediatePreview: !sliding, presetName: null);
+                }
+                return y;
+            }
             var raise = Step("L.height", Icon.Offset, "Height", $"{plot.ElevationOffsetMetres:+0.#;-0.#;0} m",
                 plot.ElevationOffsetCells > PlotProfile.MinOffsetCells, plot.ElevationOffsetCells < PlotProfile.MaxOffsetCells);
             var gate = Step("L.gate", Icon.Gate, "Gate width", plot.GateWidthCells > 0 ? $"{plot.GateWidthMetres:0.#} m" : "None",
@@ -744,8 +823,15 @@ internal sealed partial class PlannerMode
             }
             if (plot.HighestPart is not null)
                 posts = Switched("L.posts", Icon.Elevation, "Posts", plot.Posts, "Posts on the corners and on both sides of each gate, a little higher than the wall.");
-            if (raise != 0 || gate != 0 || steps >= 0 || side >= 0 || posts)
+            var corners = -1;
+            if (plot.HasWater)
             {
+                corners = Choice("L.corners", plot.Straight ? Icon.Straight : Icon.Curved, "Moat corners", ["Rounded", "Straight"], plot.Straight ? 1 : 0);
+                g.Tooltip("Whether the moat, and what lies around it, goes around the corners in a curve or in a right angle.");
+            }
+            if (raise != 0 || gate != 0 || steps >= 0 || side >= 0 || posts || corners >= 0)
+            {
+                if (corners >= 0) plot.Straight = corners == 1;
                 if (posts) plot.Posts = !plot.Posts;
                 if (side >= 0) plot.StepsInside = side == 1;
                 if (steps >= 0)
@@ -1122,7 +1208,9 @@ internal sealed partial class PlannerMode
 
         // Warnings and the last build keep their room; the materials scroll in what is left.
         var warnings = new List<string>(3);
-        if (preview.BuildingConflicts > 0) warnings.Add($"{preview.BuildingConflicts:N0} cells overlap buildings (preserved)");
+        if (preview.BuildingConflicts > 0) warnings.Add(preview.InTheWay is { Count: > 0 }
+            ? $"Blocks in the way at {preview.BuildingConflicts:N0} {(preview.BuildingConflicts == 1 ? "place" : "places")}, marked red. They stay."
+            : $"{preview.BuildingConflicts:N0} cells overlap buildings (preserved)");
         if (preview.OutsideBaseColumns > 0) warnings.Add($"{preview.OutsideBaseColumns:N0} cells outside Flame Altar (skipped)");
         if (preview.WaterWarning.Length > 0) warnings.Add(preview.WaterWarning);
         var warnH = 0f;
@@ -1408,7 +1496,7 @@ internal sealed partial class PlannerMode
 
     private (ArtPiece Icon, string Name, string Tip, int Count, bool On) Layer(PlannerClientConfig s, int i) => i switch
     {
-        0 => (Icon.Network, "Network", Tell("What you have built with City Planner. Click one on the map to change it."), _networkItems.Count, s.ShowNetwork),
+        0 => (Icon.Network, "Network", "What you have built with City Planner. The Select tool changes it.", _networkItems.Count, s.ShowNetwork),
         1 => (Icon.Trees, "Trees", "Trees and saplings", _trees, s.ShowTrees),
         2 => (Icon.Landmarks, "Landmarks", "Flame Altar, workstations, chests, beds and feeders", _landmarks, s.ShowLandmarks),
         3 => (Icon.Crops, "Crops", "What you have planted", _crops, s.ShowCrops),
@@ -1537,7 +1625,7 @@ internal sealed partial class PlannerMode
     /// <summary>What to do first, while nothing is planned.</summary>
     private void DrawStartHint(PlannerClientConfig s, float x, float y, float w, float h)
     {
-        if (_chains.Count > 0 || _plots.Count > 0 || _activePlotPoints.Count > 0 || _building || _map is null) return;
+        if (_chains.Count > 0 || _plots.Count > 0 || _activePlotPoints.Count > 0 || _building || _map is null || IsChoosing) return;
         var g = _g;
         var (first, then) = _tool == PlannerTool.Plots
             ? s.PolygonPlots
@@ -1546,8 +1634,8 @@ internal sealed partial class PlannerMode
             : ($"Click the map to start a {ToolNoun(_tool).ToLowerInvariant()}",
                 s.CurvedRoads ? "Then click where it bends, and where it ends. Right-click to finish." : "Click again for each point. Right-click to finish.");
         if (g.Pad && _tool == PlannerTool.Plots && !s.PolygonPlots) then = "Move with the left stick.";
-        if (_networkItems.Count > 0 && s.ShowNetwork) then += " Click a built one to change it.";
         (first, then) = (Tell(first), Tell(then));
+        if (_networkItems.Count > 0 && s.ShowNetwork) then += g.Pad ? " Select changes built ones." : " Alt-click a built one to change it.";
         var tw = Math.Max(g.Measure(first, 20, bold: true), g.Measure(then, 17));
         var bw = Math.Min(tw + 86, w - 40);
         float bx = x + (w - bw) / 2, by = y + h - 92;
@@ -1562,7 +1650,13 @@ internal sealed partial class PlannerMode
     /// <summary>The road, canal, bridge or plot under the pointer: what it is and how it looks cut across.</summary>
     private void DrawHoverCard(float x, float y, float w, float h)
     {
-        if (IsDraggingHandle || _hoverKind != DragKind.None || (PadOnMap ? _padAt : _g.Ui.Pointer) is not { } p) return;
+        if (IsDraggingHandle || _layerMenu is not null || (PadOnMap ? _padAt : _g.Ui.Pointer) is not { } p) return;
+        if (IsChoosing && _hoverKind != DragKind.PlotGateAdd && _under.Exists(IsSelected))
+        {
+            DrawNextTag(p, x, y, w, h);
+            return;
+        }
+        if (_hoverKind != DragKind.None) return;
         var part = 0f;
         object? item = _hoverPlanEdgeKind switch
         {
@@ -1726,6 +1820,7 @@ internal sealed partial class PlannerMode
         if (_tab != PlannerTab.Map)
             return _edited is { } changing ? $"Changes here go to {ItemName(changing)}" : $"The style for new {ToolNames[(int)_tool].ToLowerInvariant()}";
         if (_edited is { } item) return IsDraggingHandle ? $"Moving a point of {ItemName(item)}" : $"Editing {ItemName(item)}";
+        if (IsChoosing) return "Click a road, canal, bridge or plot to select it";
         if (_tool == PlannerTool.Plots)
         {
             var plot = NextItemName(PlannerTool.Plots);
@@ -1810,6 +1905,22 @@ internal sealed partial class PlannerMode
             ];
         var in3D = Is3DViewActive(s);
         var drawing = _activeChain is not null || _activePlotPoints.Count > 0;
+        if (_layerMenu is not null) return [Mouse(_icons.MouseLeft, "Select", 0), Key("Esc", "Close the list", 0)];
+        if (IsChoosing)
+        {
+            List<Hint> choosing =
+            [
+                Mouse(_icons.MouseLeft, IsEditing ? "Select, or move a point" : "Select", 0), Mouse(_icons.MouseRight, "List what is there, drag to pan", 1),
+                Mouse(_icons.MouseWheel, in3D ? "Zoom, hold to turn" : "Zoom", 4), new Hint(null, ["W", "A", "S", "D"], null, "Pan", 8),
+            ];
+            if (IsEditing) choosing.Add(Key("Del", "Delete", 3));
+            if (_selectMode) choosing.Add(Key("T", "Draw", 2));
+            choosing.Add(Key("M", in3D ? "2D" : "3D", 5));
+            choosing.Add(Key("H", _panelsHidden ? "Show panels" : "Big map", 4));
+            choosing.Add(Key("Space", "Build", 2));
+            choosing.Add(CloseHint());
+            return choosing;
+        }
         var list = new List<Hint>
         {
             Mouse(_icons.MouseLeft, IsEditing ? "Move a point" : "Place", 0),
@@ -1819,6 +1930,7 @@ internal sealed partial class PlannerMode
         list.Add(new Hint(null, ["W", "A", "S", "D"], null, "Pan", 8));
         list.Add(Key("Shift", _tool == PlannerTool.Plots && !s.PolygonPlots ? "Square" : "Lock direction", drawing ? 1 : 7));
         if (!IsEditing || IsJustDrawn) list.Add(Key("V", _tool == PlannerTool.Plots ? "Shape" : "Straight or curved", 5));
+        if (!drawing) list.Add(Key("Alt", "Select", 2));
         list.Add(Key("G", "Grid", 9));
         if (in3D) list.Add(Key("Q", "Tilt", 6));
         list.Add(Key("M", in3D ? "2D" : "3D", 4));

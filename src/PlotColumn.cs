@@ -29,12 +29,19 @@ internal sealed class PlotColumn
         CarveHi = WaterHi = CheckHi = int.MinValue;
         (_minY, _maxY, _solid) = (minY, maxY, solid);
 
+        if (col.Part == PlotPart.Pond)
+        {
+            Pond(col, p);
+            return;
+        }
         if (col.InsidePlot && col.Part != PlotPart.Step) Pad(col.PadY, p);
         foreach (var box in p.PerimeterBoxes)
         {
-            if (!box.OwnsLateral(col.SignedEdgeDistCells)) continue;
+            if (!box.OwnsLateral(col.SignedEdgeDistCells) || (p.IsPond && box.IsFluidOrAir)) continue;
             if (box.IsFluidOrAir ? col.Part is PlotPart.Post or PlotPart.StepWall : col.Part == PlotPart.Step || (col.InGate && box.MaxY > 1)) continue;
             Part(col, p, box);
+            // A pool on a slope is cut into the higher ground, all the way up.
+            if (p.IsPond && p.CarvePadAbove && col.NaturalY > col.PadY) Clear(col.PadY + box.MaxY, col.NaturalY);
         }
         var overMoat = Lining(col, p);
 
@@ -70,6 +77,35 @@ internal sealed class PlotColumn
                 if (overMoat) Put(Math.Max(y, col.GroundY), crossing);
                 break;
         }
+    }
+
+    /// <summary>The bed goes up to the waterline, and the shore is above it.</summary>
+    private void Pond(PlotColumnEntry col, PlotProfile p)
+    {
+        int top = col.PadY, level = col.GroundY;
+        byte MaterialAt(int y) => y >= level ? p.EffectiveFoundationMaterial : p.EffectivePadMaterial;
+        for (var y = col.PartTop; y <= top; y++)
+        {
+            // The part of the highest cell that is filled makes the slope smooth. On blocks it would leave holes.
+            var fill = 255f;
+            if (y == top && MaterialAt(y - 1) < 128)
+                fill = col.AsItWas ? MathF.Max(64f, (col.SurfaceY - top) * 255f) : MathF.Max(136f, 136f + (col.SurfaceY - top) * 119f);
+            Put(y, MaterialAt(y), (byte)Math.Min(255, (int)MathF.Round(fill)));
+        }
+        FillDown(col.PartTop - 1, p.EffectivePadMaterial);
+
+        foreach (var box in p.PerimeterBoxes)
+            if (!box.IsFluidOrAir && box.OwnsLateral(col.SignedEdgeDistCells))
+                for (var y = top + box.MinY; y < top + box.MaxY; y++) Put(y, p.EffectivePerimeterMaterial(box));
+
+        for (var y = top + 1; y < level; y++)
+            if (!Cells.ContainsKey(y)) Set(y, 0, 0);
+        if (top + 1 < level)
+        {
+            WaterLo = Math.Max(_minY, top + 1);
+            WaterHi = Math.Min(_maxY + 1, level);
+        }
+        if (p.CarvePadAbove && col.NaturalY > top) Clear(top + 1, col.NaturalY);
     }
 
     private void Pad(int top, PlotProfile p)
@@ -109,7 +145,7 @@ internal sealed class PlotColumn
         var over = false;
         foreach (var b in p.PerimeterBoxes)
         {
-            if (b.Kind != RoadBoxKind.Water) continue;
+            if (b.Kind != RoadBoxKind.Water || p.IsPond) continue;
             var bed = col.GroundY + b.MinY - 1;
             var rim = Math.Max(col.GroundY + b.MaxY - 1, col.GroundY);
             var material = p.LiningMaterial(b);

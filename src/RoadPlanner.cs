@@ -27,6 +27,7 @@ internal sealed partial class RoadPlanner(
     private const int MaxFootprintColumns = 32_768;
     private const int PatchBlocksPerTick = 16;
     private const int MaxUndoDepth = 20;
+    private const int LowestRoomCells = 4; // a player needs 2 m to stand
 
     private readonly record struct PaidMaterial(byte MaterialId, uint ItemId, int Count);
 
@@ -39,7 +40,11 @@ internal sealed partial class RoadPlanner(
         WorldPosition At,
         PaidCell[] PaidCells,
         PlannedItems? PlanBefore = null, // when it was a part of a plan
-        PlannedItems? Rest = null);      // what stayed planned then
+        PlannedItems? Rest = null)       // what stayed planned then
+    {
+        /// <summary>Where a canal, moat or pond that was changed or deleted had its water.</summary>
+        public List<CellBox> WaterBefore { get; init; } = [];
+    }
 
     private readonly record struct MaterialDemand(byte MaterialId, uint ItemId, int ItemsNeeded);
 
@@ -65,6 +70,8 @@ internal sealed partial class RoadPlanner(
         public int CellsToCarve { get; init; }
         public int WaterCellsToFill { get; init; }
         public int BuildingConflicts { get; init; }
+        /// <summary>The columns where blocks that a player built stay and are seen, and the highest such block.</summary>
+        public IReadOnlyDictionary<(int X, int Z), (int Y, byte Material)> InTheWay { get; init; } = new Dictionary<(int X, int Z), (int Y, byte Material)>();
         public int OutsideBaseColumns { get; init; }
         public float TotalLengthMetres { get; init; }
         public float MaxSlopePercent { get; init; }
@@ -75,6 +82,8 @@ internal sealed partial class RoadPlanner(
         public List<PaidCell> PaidCells { get; init; } = [];
         public BuildPatchSet? Patches { get; init; }
         public List<CellBox> WaterRuns { get; init; } = [];
+        /// <summary>Everything that was dug out for the canals, moats and ponds that are being changed.</summary>
+        public List<CellBox> WasDug { get; init; } = [];
         public List<CellBox> OldWater { get; init; } = [];
         public HashSet<long> ReplacedEntryIds { get; init; } = [];
         public List<PlannerRegistry.BuiltItemCapture> NetworkCaptures { get; init; } = [];
@@ -215,14 +224,14 @@ internal sealed partial class RoadPlanner(
             log.Info($"player {player.Entity.Value}: {kindLabel} preview {eval.FootprintColumns} cols, " +
                      $"place {eval.CellsToPlace}, carve {eval.CellsToCarve}, water {eval.WaterCellsToFill}, " +
                      $"buildings {eval.BuildingConflicts}, mats {costLines.Count}, affordable {allAffordable}" +
-                     $" in {sw.Elapsed.TotalMilliseconds:0.0} ms");
+                     $" in {sw.Elapsed.TotalMilliseconds:0.0} ms{(eval.InTheWay.Count > 0 ? $", in the way at {string.Join(' ', eval.InTheWay.Take(8).Select(b => $"({b.Key.X}, {b.Value.Y}, {b.Key.Z}: {b.Value.Material})"))}" : "")}");
         }
 
         return new RoadPreviewResult(
             seq, true, "", eval.Creative,
             eval.FootprintColumns, eval.CellsToPlace, eval.CellsToCarve, eval.WaterCellsToFill, eval.BuildingConflicts, eval.OutsideBaseColumns,
             eval.TotalLengthMetres, eval.MaxSlopePercent,
-            allAffordable, anyNeedsCraft, eval.WaterWarning, costLines);
+            allAffordable, anyNeedsCraft, eval.WaterWarning, costLines, InTheWay: [.. eval.InTheWay.Keys.Take(RoadPreviewResult.MaxInTheWay)]);
     }
 
     // ---- Build ----
@@ -272,7 +281,17 @@ internal sealed partial class RoadPlanner(
             baseZone.Center.X + baseZone.Half.X - 0.01,
             baseZone.Center.Y + baseZone.Half.Y - 0.01,
             baseZone.Center.Z + baseZone.Half.Z - 0.01));
-        return registry.GetItemsInBounds(bMin.X, bMax.X, bMin.Z, bMax.Z);
+        return registry.InLayers(registry.GetItemsInBounds(bMin.X, bMax.X, bMin.Z, bMax.Z));
+    }
+
+    /// <summary>Locks a built item or unlocks it. Gives the reason when that can't be.</summary>
+    public string? LockNetworkItem(Player player, NetworkLockRequest req)
+    {
+        if (player.Position is not { } pos || FindBase(pos) is null) return "Stand inside a Flame Altar base to edit built items.";
+        if (Refusal(player.Entity, pos) is { } refusal) return refusal;
+        if (!registry.SetLocked(req.EntryId, req.Locked)) return "That built item is no longer in the registry.";
+        log.Info($"player {player.Entity.Value}: {(req.Locked ? "locked" : "unlocked")} network item #{req.EntryId}");
+        return null;
     }
 
     public async Task<RoadBuildResult> RemoveNetworkItemAsync(Player player, NetworkRemoveRequest req)
@@ -288,6 +307,8 @@ internal sealed partial class RoadPlanner(
             return new RoadBuildResult(req.Seq, false, refusal, 0, 0, 0, UndoCount(player.Entity));
         if (!registry.TryGetRecord(req.EntryId, out var rec) || rec is null)
             return new RoadBuildResult(req.Seq, false, "That built item is no longer in the registry.", 0, 0, 0, UndoCount(player.Entity));
+        if (rec.Locked)
+            return new RoadBuildResult(req.Seq, false, $"{rec.StyleName} is locked. Unlock it to delete it.", 0, 0, 0, UndoCount(player.Entity));
 
         if (!registry.KnowsCells(req.EntryId))
         {
@@ -337,6 +358,7 @@ internal sealed partial class RoadPlanner(
             Build.CellOf(new WorldPosition(baseZone.Center.X - baseZone.Half.X, baseZone.Center.Y - baseZone.Half.Y, baseZone.Center.Z - baseZone.Half.Z)),
             Build.CellOf(new WorldPosition(baseZone.Center.X + baseZone.Half.X - 0.01, baseZone.Center.Y + baseZone.Half.Y - 0.01, baseZone.Center.Z + baseZone.Half.Z - 0.01)));
 
+        var waterBefore = await WetIn(oldWater);
         long journalId = 0;
         if (reverted > 0 || oldWater.Count > 0)
         {
@@ -356,7 +378,7 @@ internal sealed partial class RoadPlanner(
                             Actor = player.Entity, Flags = tx.Options.Flags, Transaction = tx, Journal = true, Label = "city-planner remove", ColumnsPerStep = 64,
                         });
                     if (reverted > 0)
-                        (abortReason, _, _) = await Apply(patches, tx, player.Entity, "Remove");
+                        (abortReason, _, _) = await Apply(patches, tx.Options, player.Entity, "Remove");
                 }
                 catch (Exception e)
                 {
@@ -368,12 +390,13 @@ internal sealed partial class RoadPlanner(
             if (abortReason is not null)
             {
                 if (journalId != 0) await Build.UndoEntry(journalId);
+                await PourBack(player.Entity, waterBefore);
                 return new RoadBuildResult(req.Seq, false, abortReason, 0, 0, 0, UndoCount(player.Entity));
             }
         }
 
         if (journalId != 0)
-            RememberBuild(player.Entity, new BuiltRoad(journalId, [], pos, []));
+            RememberBuild(player.Entity, new BuiltRoad(journalId, [], pos, []) { WaterBefore = waterBefore });
         registry.RecordBlueprintBuild(journalId, [req.EntryId], []);
         sw.Stop();
         log.Info($"player {player.Entity.Value}: removed network item #{req.EntryId} ({rec.StyleName}), reverted {reverted} voxels (kept {kept} player edits), journal {journalId} in {sw.Elapsed.TotalMilliseconds:0.0} ms");
@@ -385,12 +408,12 @@ internal sealed partial class RoadPlanner(
     }
 
     /// <summary>Puts prepared changes into the world, some every tick. Gives the reason when it had to stop halfway.</summary>
-    private async Task<(string? Stopped, long Changed, int Ticks)> Apply(BuildPatchSet patches, BuildTransaction tx, EntityId player, string what)
+    private async Task<(string? Stopped, long Changed, int Ticks)> Apply(BuildPatchSet patches, BuildOptions options, EntityId player, string what)
     {
         var waitTicks = 0;
         for (var ticks = 1; ; ticks++)
         {
-            var progress = Build.ApplyPatches(patches, PatchBlocksPerTick, tx.Options);
+            var progress = Build.ApplyPatches(patches, PatchBlocksPerTick, options);
             if (progress.Refused) return ($"{what} refused: {progress.Reason}", progress.CellsChanged, ticks);
             if (progress.Done) return (null, progress.CellsChanged, ticks);
             if (progress.Waiting && ++waitTicks > 200) return ("Timed out waiting for base terrain to load.", progress.CellsChanged, ticks);
@@ -530,9 +553,11 @@ internal sealed partial class RoadPlanner(
                 Label = $"city-planner {buildKindLabel}",
             };
 
+            var waterBefore = await WetIn(eval.WasDug);
             long journalId;
             long totalChanged = 0;
             double totalWaterAdded = 0;
+            var isFull = true;
             var ticks = 1;
             string? abortReason = null;
             using (var tx = Build.BeginTransaction(options))
@@ -548,7 +573,7 @@ internal sealed partial class RoadPlanner(
 
                     if (hasVoxelChanges && eval.Patches is not null)
                     {
-                        var (stopped, changedCells, spentTicks) = await Apply(eval.Patches, tx, player.Entity, "Build");
+                        var (stopped, changedCells, spentTicks) = await Apply(eval.Patches, tx.Options, player.Entity, "Build");
                         (abortReason, totalChanged, ticks) = (stopped, changedCells, spentTicks);
                     }
 
@@ -567,34 +592,7 @@ internal sealed partial class RoadPlanner(
                             ColumnsPerStep = 32,
                         };
 
-                        var waterRefusedRuns = 0;
-                        string? firstWaterRefusal = null;
-                        foreach (var run in eval.WaterRuns)
-                        {
-                            if (Players.Find(player.Entity) is null)
-                            {
-                                abortReason = "Player left during water fill.";
-                                break;
-                            }
-                            var wr = await Water.Fill(run, waterOpts);
-                            totalWaterAdded += wr.CellsAdded;
-                            if (!wr.Ok)
-                            {
-                                waterRefusedRuns++;
-                                firstWaterRefusal ??= $"{run}: {wr.Reason}";
-                                if (wr.Reason.Contains("server stopped", StringComparison.OrdinalIgnoreCase))
-                                {
-                                    abortReason = wr.Reason;
-                                    break;
-                                }
-                            }
-                        }
-                        if (eval.WaterCellsToFill > 0 && (waterRefusedRuns > 0 || totalWaterAdded < eval.WaterCellsToFill * 0.5))
-                        {
-                            log.Info($"player {player.Entity.Value}: water fill summary: {eval.WaterRuns.Count} run(s), " +
-                                     $"requested {eval.WaterCellsToFill} cells, added {totalWaterAdded:0.#}, refused {waterRefusedRuns}" +
-                                     (firstWaterRefusal is not null ? $" (first: {firstWaterRefusal})" : ""));
-                        }
+                        (abortReason, totalWaterAdded, isFull) = await Pour(eval.WaterRuns, waterOpts, player.Entity, "build");
                     }
                 }
                 catch (Exception e)
@@ -611,6 +609,7 @@ internal sealed partial class RoadPlanner(
             {
                 if (journalId != 0)
                     await Build.UndoEntry(journalId);
+                await PourBack(player.Entity, waterBefore);
                 await ledger.Rollback();
                 return new RoadBuildResult(seq, false, abortReason, 0, 0, 0, UndoCount(player.Entity));
             }
@@ -622,7 +621,7 @@ internal sealed partial class RoadPlanner(
             }
 
             built = true;
-            RememberBuild(player.Entity, new BuiltRoad(journalId, paidItems, eval.At, [.. eval.PaidCells], planBefore));
+            RememberBuild(player.Entity, new BuiltRoad(journalId, paidItems, eval.At, [.. eval.PaidCells], planBefore) { WaterBefore = waterBefore });
             registry.RecordBlueprintBuild(journalId, eval.ReplacedEntryIds, eval.NetworkCaptures, eval.Given);
             sw.Stop();
 
@@ -645,6 +644,7 @@ internal sealed partial class RoadPlanner(
                     ? $"Crafted {totalCrafted} & built {metricLabel} ({totalPaid} items{waterBadge})."
                     : $"Built {metricLabel} ({totalPaid} items{waterBadge}).";
 
+            if (!isFull) summary += " Not all of the water went in yet.";
             return new RoadBuildResult(seq, true, summary, eval.CellsToPlace, eval.CellsToCarve, totalPaid, UndoCount(player.Entity));
         }
         catch (Exception e)
@@ -685,6 +685,14 @@ internal sealed partial class RoadPlanner(
             return Error("Part of the plan lies outside the world.", creative);
 
         var drainingMats = new List<string>();
+        void NoteDrain(byte material)
+        {
+            // Soils take up a little of the water that first spreads over them, but what stands on them stays.
+            if (Water.BehaviourOf(material) is not WaterBehaviour.Boil) return;
+            var itemId = catalog.ItemIdFor(material);
+            var name = itemId != 0 ? Items.DisplayName(new ItemId(itemId)) ?? $"Mat {material}" : $"Mat {material}";
+            if (!drainingMats.Contains(name)) drainingMats.Add(name);
+        }
         var anyWater = false;
 
         // Validate every planned chain's profile materials.
@@ -706,17 +714,7 @@ internal sealed partial class RoadPlanner(
                 if (!creative && catalog.ItemIdFor(m) == 0)
                     return Error($"Material {m} ({b.Name}) cannot be placed in survival mode.", creative);
 
-                if (chWater && b.Kind is RoadBoxKind.Foundation or RoadBoxKind.Wall or RoadBoxKind.Curb)
-                {
-                    var behav = Water.BehaviourOf(m);
-                    if (behav is WaterBehaviour.SlowDrain or WaterBehaviour.FastDrain or WaterBehaviour.Boil)
-                    {
-                        var itemId = catalog.ItemIdFor(m);
-                        var matName = itemId != 0 ? Items.DisplayName(new ItemId(itemId)) ?? $"Mat {m}" : $"Mat {m}";
-                        if (!drainingMats.Contains(matName))
-                            drainingMats.Add(matName);
-                    }
-                }
+                if (chWater && b.Kind is RoadBoxKind.Foundation or RoadBoxKind.Wall or RoadBoxKind.Curb) NoteDrain(m);
             }
             if (pc.Profile.IsBridge)
             {
@@ -744,25 +742,16 @@ internal sealed partial class RoadPlanner(
                 return Error($"Material {foundMat} (Pad Foundation) cannot be placed in survival mode.", creative);
 
             if (prof.HasWater) anyWater = true;
+            if (prof.IsPond) NoteDrain(prof.EffectivePadMaterial);
             foreach (var b in prof.PerimeterBoxes)
             {
-                if (b.Kind == RoadBoxKind.Carve) continue;
+                if (b.Kind == RoadBoxKind.Carve || (prof.IsPond && b.IsFluidOrAir)) continue;
                 var m = b.IsFluidOrAir ? prof.LiningMaterial(b) : prof.EffectivePerimeterMaterial(b);
                 if (m == 0)
                     return Error($"Pick a material for plot \"{b.Name}\" first.", creative);
                 if (!creative && catalog.ItemIdFor(m) == 0)
                     return Error($"Material {m} ({b.Name}) cannot be placed in survival mode.", creative);
-                if (b.Kind == RoadBoxKind.Water)
-                {
-                    var behav = Water.BehaviourOf(m);
-                    if (behav is WaterBehaviour.SlowDrain or WaterBehaviour.FastDrain or WaterBehaviour.Boil)
-                    {
-                        var itemId = catalog.ItemIdFor(m);
-                        var matName = itemId != 0 ? Items.DisplayName(new ItemId(itemId)) ?? $"Mat {m}" : $"Mat {m}";
-                        if (!drainingMats.Contains(matName))
-                            drainingMats.Add(matName);
-                    }
-                }
+                if (b.Kind == RoadBoxKind.Water) NoteDrain(m);
             }
         }
 
@@ -770,7 +759,7 @@ internal sealed partial class RoadPlanner(
         if (anyWater && !Water.Available)
             waterWarning = "Water filling is unavailable on this server (channels will be carved dry).";
         else if (drainingMats.Count > 0)
-            waterWarning = $"Note: {string.Join(", ", drainingMats)} drains water — use stone blocks for waterproof walls/bed.";
+            waterWarning = $"Water boils away on {string.Join(" and ", drainingMats)}.";
 
         // Collect any previously built Network items being updated/replaced in this blueprint.
         var replacedIds = new HashSet<long>();
@@ -778,7 +767,14 @@ internal sealed partial class RoadPlanner(
             if (pc.ReplacingEntryId != 0) replacedIds.Add(pc.ReplacingEntryId);
         foreach (var pp in plots)
             if (pp.ReplacingEntryId != 0) replacedIds.Add(pp.ReplacingEntryId);
+        // A pond that lies in one of the plots is built with it again, or the pad would close it.
+        var ownPlots = plots.Count;
+        var pondIn = PondsIn(plots, replacedIds);
+        plots = [.. plots, .. pondIn.Select(p => p.Pond)];
+        replacedIds.UnionWith(pondIn.Select(p => p.Pond.ReplacingEntryId));
 
+        if (registry.LockedIn(replacedIds) is { } locked)
+            return Error($"{locked} is locked. Unlock it to change it.", creative);
         if (!replacedIds.All(registry.KnowsCells))
             return Error("This was too large for an earlier version to remember what was there before, so it can't be changed. Delete takes it off the map.", creative);
 
@@ -802,6 +798,12 @@ internal sealed partial class RoadPlanner(
         if (hasChainBounds) { rawMinX = Math.Min(rawMinX, cMinX); rawMaxX = Math.Max(rawMaxX, cMaxX); rawMinZ = Math.Min(rawMinZ, cMinZ); rawMaxZ = Math.Max(rawMaxZ, cMaxZ); }
         if (hasPlotBounds) { rawMinX = Math.Min(rawMinX, pMinX); rawMaxX = Math.Max(rawMaxX, pMaxX); rawMinZ = Math.Min(rawMinZ, pMinZ); rawMaxZ = Math.Max(rawMaxZ, pMaxZ); }
         if (hasReplaceBounds) { rawMinX = Math.Min(rawMinX, rMinX); rawMaxX = Math.Max(rawMaxX, rMaxX); rawMinZ = Math.Min(rawMinZ, rMinZ); rawMaxZ = Math.Max(rawMaxZ, rMaxZ); }
+        // An arcade that gets cut has its new end posts beside the plan.
+        const int postRoom = CrossSectionBox.MaxPostCells + 2;
+        if (Math.Max(rawMaxX - rawMinX, rawMaxZ - rawMinZ) + 2 * postRoom < MaxSpanCells &&
+            registry.GetItemsInBounds(rawMinX - postRoom, rawMaxX + postRoom, rawMinZ - postRoom, rawMaxZ + postRoom)
+                .Exists(i => i.Chain is { } road && PartSpans.HasAny(road.Profile) && !replacedIds.Contains(i.EntryId)))
+            (rawMinX, rawMaxX, rawMinZ, rawMaxZ) = (rawMinX - postRoom, rawMaxX + postRoom, rawMinZ - postRoom, rawMaxZ + postRoom);
 
         var minX = Math.Clamp(rawMinX, 0, grid.CellsX - 1);
         var maxX = Math.Clamp(rawMaxX, minX, grid.CellsX - 1);
@@ -934,8 +936,28 @@ internal sealed partial class RoadPlanner(
         var ours = new BitArray(voxels.Length);
         var shared = new BitArray(voxels.Length);
         registry.Mark(new CellBox(minX, minY, minZ, spanX, sizeY, spanZ), replacedIds, ours, shared);
+        // A block that the replaced item had taken the place of is dug out as its own are, also where only ground was put there.
+        foreach (var ((x, y, z), (_, before)) in pendingReverts)
+            if (before.IsBuilding) ours[((z - minZ) * sizeY + y - minY) * spanX + x - minX] = true;
         bool IsOurs(int cx, int cy, int cz) =>
             cy >= minY && cy <= maxY && ours[((cz - minZ) * sizeY + cy - minY) * spanX + cx - minX];
+
+        // Whether the ground around a player's block is as high as the block, on two sides at least: on a slope it isn't on the others.
+        bool IsInTheGround(int cx, int cz, int top)
+        {
+            var sides = 0;
+            foreach (var (dx, dz) in (ReadOnlySpan<(int, int)>)[(1, 0), (-1, 0), (0, 1), (0, -1)])
+                for (int x = cx - minX + dx, z = cz - minZ + dz; x >= 0 && z >= 0 && x < spanX && z < spanZ; x += dx, z += dz)
+                {
+                    var isBlock = false; // more of the same thing
+                    for (var y = Math.Max(minY, top - 1); y <= Math.Min(maxY, top + LowestRoomCells) && !isBlock; y++)
+                        isBlock = voxels[(z * sizeY + y - minY) * spanX + x].IsBuilding && !IsOurs(x + minX, y, z + minZ);
+                    if (isBlock) continue;
+                    if (surfaceY[z * spanX + x] >= top + 1) sides++;
+                    break;
+                }
+            return sides >= 2;
+        }
 
         // Detect existing built canals (from PlannerRegistry — works even if dry/shallow!) AND live water
         // (Queries.WaterAt — covers natural water / older builds) so connecting canals always lock onto the
@@ -1126,7 +1148,64 @@ internal sealed partial class RoadPlanner(
             }
         }
 
-        float? SampleSurface(int cx, int cz)
+        // Built roads with posts, arches or a roof, and how high the ground or the road itself is there.
+        var roofed = new List<(PlannedChain Road, Dictionary<(int X, int Z), MultiRoadCell> Columns)>();
+        var underRoof = new Dictionary<(int X, int Z), float>();
+        foreach (var item in registry.GetItemsInBounds(minX, maxX, minZ, maxZ))
+        {
+            if (item.Chain is not { } road || replacedIds.Contains(item.EntryId) || !road.Profile.Boxes.Exists(road.Profile.StandsOnRoad)) continue;
+            if (PartSpans.Lay(RoadGeometry.RasterizeMulti([road], (_, _) => 0f), [road]).Columns is not { } columns) continue;
+            roofed.Add((road, columns));
+            foreach (var (key, col) in columns)
+                if (UnderRoof(road.Profile, col.Primary, key.X, key.Z) is { } height && !(underRoof.TryGetValue(key, out var had) && had <= height))
+                    underRoof[key] = height;
+        }
+
+        // The road's own cell in a column of it, found by the blocks that stand there: the posts and rafters of a road aren't
+        // always where they would be if it were built now.
+        int? FootOf(RoadProfile profile, RoadCell cell, int cx, int cz)
+        {
+            if (SampleTop(cx, cz) is not { } top) return null;
+            var parts = profile.Boxes.Where(b => !b.IsFluidOrAir && profile.Builds(b, cell)).OrderByDescending(b => b.MaxY).ToList();
+            var plain = parts.Find(b => !profile.StandsOnRoad(b));
+            var col = (cz - minZ) * sizeY * spanX + cx - minX;
+            bool Is(int cy, CrossSectionBox box) =>
+                cy >= minY && cy <= maxY && voxels[col + (cy - minY) * spanX] is var v && IsSolid(v) && v.Material == profile.EffectiveMaterial(box) && (!v.IsBuilding || IsOurs(cx, cy, cz));
+            for (var wy = (int)MathF.Floor(top - 0.001f); wy >= minY; wy--)
+            {
+                var v = voxels[col + (wy - minY) * spanX];
+                if (!IsSolid(v)) continue;
+                foreach (var box in parts)
+                    if (Is(wy, box) && wy - box.MaxY + 1 is var foot && (plain is null || Is(foot + plain.MaxY - 1, plain))) return foot;
+                if (!v.IsBuilding) return null;
+            }
+            return null;
+        }
+
+        float? UnderRoof(RoadProfile profile, RoadCell cell, int cx, int cz)
+        {
+            if (!profile.Boxes.Exists(b => profile.StandsOnRoad(b) && profile.Builds(b, cell)) || FootOf(profile, cell, cx, cz) is not { } foot) return null;
+            var col = (cz - minZ) * sizeY * spanX + cx - minX;
+            Voxel At(int cy) => voxels[col + (cy - minY) * spanX];
+            int wy;
+            if (profile.Boxes.Exists(b => !b.IsFluidOrAir && !profile.StandsOnRoad(b) && profile.Builds(b, cell)))
+            {
+                wy = foot + RoadGeometry.TopCells(profile, cell);
+            }
+            else
+            {
+                // Only an eave: what is below it, but for the pier that holds it.
+                wy = foot + profile.Boxes.Where(b => profile.Builds(b, cell)).Min(b => b.MinY) - 1;
+                while (wy >= minY && wy <= maxY && IsSolid(At(wy)) && IsOurs(cx, wy, cz)) wy--;
+                while (wy >= minY && wy <= maxY && !IsSolid(At(wy))) wy--;
+            }
+            if (wy < minY || wy > maxY) return null;
+            return wy + (At(wy).IsBuilding ? 1f : Math.Clamp(At(wy).Fill / 255f, 0.25f, 1f));
+        }
+
+        float? SampleSurface(int cx, int cz) => underRoof.TryGetValue((cx, cz), out var h) ? h : SampleTop(cx, cz);
+
+        float? SampleTop(int cx, int cz)
         {
             var lx = cx - minX;
             var lz = cz - minZ;
@@ -1168,9 +1247,9 @@ internal sealed partial class RoadPlanner(
                     besideIds[road] = item.EntryId;
                 }
 
-        var roadFp = hasChainBounds
-            ? RoadGeometry.RasterizeMulti(chains, SampleSurface, lockedCanalSurfaceY, openCanalEnds.Count > 0 ? openCanalEnds.Contains : null, SampleGround, beside)
-            : default;
+        RoadGeometry.MultiFootprint RoadsOf(List<PlannedChain> roads) =>
+            RoadGeometry.RasterizeMulti(roads, SampleSurface, lockedCanalSurfaceY, openCanalEnds.Count > 0 ? openCanalEnds.Contains : null, SampleGround, beside);
+        var roadFp = hasChainBounds ? RoadsOf(chains) : default;
         var plotFp = hasPlotBounds ? PlotGeometry.RasterizeMulti(plots, SampleSurface) : default;
 
         var given = new List<(long EntryId, PlannerRegistry.StoredVoxelDiff Cell)>();
@@ -1189,6 +1268,94 @@ internal sealed partial class RoadPlanner(
                         }
         }
 
+        roadFp = PartSpans.Lay(roadFp, chains, all => RoadGeometry.JoinBuiltRoads(RoadsOf(all), all, beside, SampleSurface));
+
+        // Arcades that are built already: where the new roads run through them they are cut all the way up, and what stays
+        // gets a post at its end. The new road notes both, so that without it the arcade is whole again.
+        var standing = new Dictionary<(int X, int Z), (int Slot, List<(int From, int To, byte Material, bool Post)> Parts)>();
+        var postAt = new Dictionary<(int X, int Z), (int X, int Z)>(); // the column of the new road that an end post is for
+        if (roadFp.Columns is { Count: > 0 } newColumns)
+            foreach (var (road, columns) in roofed)
+            {
+                var cut = new HashSet<(int X, int Z)>();
+                foreach (var key in columns.Keys)
+                    // Of two canals that cross, only the water of the new one goes through the other.
+                    if (newColumns.TryGetValue(key, out var there) && (there.Primary.Zone == RoadZone.Water || !road.Profile.IsCanal || !chains[there.Primary.ChainIndex].Profile.IsCanal) &&
+                        IsInTheWay(there.Primary, key))
+                        cut.Add(key);
+                if (cut.Count == 0) continue;
+
+                int? Foot((int X, int Z) key) => FootOf(road.Profile, columns[key].Primary, key.X, key.Z) ??
+                    (SampleSurface(key.X, key.Z) is { } top ? (int)MathF.Floor(top - 0.001f) - RoadGeometry.TopCells(road.Profile, columns[key].Primary) : null);
+
+                // A road far below a covered bridge, or a bridge far above an arcade, leaves it whole.
+                bool IsInTheWay(RoadCell now, (int X, int Z) key)
+                {
+                    if (Foot(key) is not { } foot) return true;
+                    var made = chains[now.ChainIndex];
+                    var at = (int)MathF.Floor(now.SurfaceY - 0.001f);
+                    if (now.IsBridgeDeck && at + made.Profile.Boxes.Min(b => b.MinY) > foot + road.Profile.Boxes.Max(b => b.MaxY)) return false;
+                    var headroom = Math.Max(0, -made.HeightCells) + (made.Profile.IsCanal ? RoadGeometry.CanalHeadroomCells : RoadGeometry.HeadroomCells);
+                    var lowest = road.Profile.Boxes.Where(b => !b.IsFluidOrAir && !road.Profile.StandsOnRoad(b)).Select(b => b.MinY).DefaultIfEmpty(0).Min();
+                    return foot + lowest <= at + headroom + 1;
+                }
+
+                void Note((int X, int Z) key, int slot, CrossSectionBox box, bool post)
+                {
+                    if (Foot(key) is not { } foot) return;
+                    if (!standing.TryGetValue(key, out var parts)) standing[key] = parts = (slot, []);
+                    parts.Parts.Add((foot + box.MinY, foot + box.MaxY, road.Profile.EffectiveMaterial(box), post));
+                }
+                foreach (var key in cut)
+                    foreach (var box in road.Profile.Boxes)
+                        if (road.Profile.StandsOnRoad(box) && road.Profile.Builds(box, columns[key].Primary))
+                            Note(key, newColumns[key].Primary.ChainIndex, box, post: false);
+                foreach (var (key, box) in PartSpans.PostsAtCuts(road, columns, cut))
+                {
+                    var by = cut.Where(c => Math.Abs(c.X - key.X) <= 8 && Math.Abs(c.Z - key.Z) <= 8).MinBy(c => (c.X - key.X) * (c.X - key.X) + (c.Z - key.Z) * (c.Z - key.Z));
+                    if (!newColumns.TryGetValue(by, out var beside2)) continue;
+                    Note(key, beside2.Primary.ChainIndex, box, post: true);
+                    postAt[key] = by;
+                }
+            }
+
+        if (PondMeetsWater())
+            return Error("A pond would meet another pond, a canal or a moat here, and the water would run out. Leave some ground between them.", creative);
+
+        // Ponds have a water level of their own, so they can't share a place with other water, planned or built.
+        bool PondMeetsWater()
+        {
+            var built = registry.GetItemsInBounds(minX, maxX, minZ, maxZ).Where(i => !replacedIds.Contains(i.EntryId)).ToList();
+            if (!plots.Exists(p => p.Profile.IsPond) && !built.Exists(i => i.Plot is { Profile.IsPond: true })) return false;
+
+            var ponds = new HashSet<(int X, int Z)>();
+            var others = new HashSet<(int X, int Z)>();
+            bool Meets(PlannedChain? chain, PlannedPlot? plot, bool isPlanned)
+            {
+                IEnumerable<(int X, int Z)> at = [];
+                if (chain is not null && (chain.Profile.HasWater || chain.Profile.LevelElevation))
+                    at = RoadGeometry.RasterizeMulti([chain], (_, _) => 0f).Columns?.Keys ?? at;
+                else if (plot is { Profile.HasWater: true })
+                    at = PlotGeometry.RasterizeMulti([plot], (_, _) => 0f).Columns?.Where(c => c.Value.Part == PlotPart.Pond || !(c.Value.InsidePlot || plot.Profile.IsPond)).Select(c => c.Key) ?? at;
+                var isPond = plot is { Profile.IsPond: true };
+                foreach (var key in at)
+                {
+                    // Two that are both built already are no matter of this plan.
+                    if (isPlanned && (ponds.Contains(key) || (isPond && others.Contains(key)))) return true;
+                    (isPond ? ponds : others).Add(key);
+                }
+                return false;
+            }
+            foreach (var item in built) Meets(item.Chain, item.Plot, false);
+            // What lies around a pool is cut into higher ground, and would open the water that is there.
+            foreach (var (key, col) in plotFp.Columns ?? [])
+                if (col is { InsidePlot: false, Part: PlotPart.None } && plots[col.PlotIndex].Profile.IsLevelPool && col.NaturalY > col.PadY &&
+                    (ponds.Contains(key) || others.Contains(key))) return true;
+            foreach (var pond in plots.Skip(ownPlots)) Meets(null, pond, false);
+            // One at a time: each one's own columns must not count against it.
+            return plots.Take(ownPlots).Any(p => Meets(null, p, true)) || chains.Exists(c => Meets(c, null, true));
+        }
+
         // A canal that isn't finished keeps out of what has water: that would run out into it.
         var watery = new HashSet<(int X, int Z)>();
         if (hasChainBounds && chains.Any(IsOpenCanal))
@@ -1204,6 +1371,13 @@ internal sealed partial class RoadPlanner(
             if (plotFp.Columns is not null)
                 watery.UnionWith(plotFp.Columns.Where(c => plots[c.Value.PlotIndex].Profile.HasWater).Select(c => c.Key));
         }
+        // A canal that is there stays open when a plot goes around it.
+        var canals = new HashSet<(int X, int Z)>();
+        if (hasPlotBounds)
+            foreach (var item in registry.GetItemsInBounds(minX, maxX, minZ, maxZ))
+                if (item.Chain is { Profile.IsCanal: true } canal && !replacedIds.Contains(item.EntryId) && RoadGeometry.RasterizeMulti([canal], (_, _) => 0f).Columns is { } itsColumns)
+                    canals.UnionWith(itsColumns.Keys);
+
         static bool IsOpenCanal(PlannedChain c) => c.Reach > 0 && (c.Profile.HasWater || c.Profile.LevelElevation);
 
         // Collect all unique (cx, cz) touched by plots and/or chains.
@@ -1212,6 +1386,7 @@ internal sealed partial class RoadPlanner(
             foreach (var k in plotFp.Columns.Keys) allKeys.Add(k);
         if (roadFp.Columns is not null)
             foreach (var k in roadFp.Columns.Keys) allKeys.Add(k);
+        allKeys.UnionWith(standing.Keys);
 
         if (allKeys.Count == 0)
             return new EvaluatedPlan { Creative = creative, At = pos, Grid = grid };
@@ -1232,7 +1407,10 @@ internal sealed partial class RoadPlanner(
         var colWrites = new Dictionary<int, (Voxel Voxel, int OwnerSlot)>(32);
         var plotColumn = new PlotColumn();
         var waterCols = buildPatches ? new List<(int X, int Z, int YMin, int YMax)>() : null;
-        var skipped = new HashSet<(int X, int Z)>(); // columns left as they are because a player built there
+        // Where a player built: that column is left as it is, up to this height. In the way are those that are seen.
+        var leftUpTo = new Dictionary<(int X, int Z), int>();
+        var inTheWay = new Dictionary<(int X, int Z), (int Y, byte Material)>();
+        bool Stays(int cx, int wy, int cz) => leftUpTo.TryGetValue((cx, cz), out var upTo) && wy <= upTo;
 
         // Per-item diff & footprint captures so each built chain/plot becomes an independently editable Network entry.
         List<PlannerRegistry.BuiltItemCapture>? chainCaptures = null;
@@ -1299,7 +1477,7 @@ internal sealed partial class RoadPlanner(
             var waterOwner = int.MinValue;
 
             // Helper to apply one RoadCell layer using its own PlannedChain's RoadProfile.
-            void ApplyRoadLayer(RoadCell rCell)
+            void ApplyRoadLayer(RoadCell rCell, bool under = false)
             {
                 var ownerSlot = rCell.ChainIndex;
                 var profile = chains[rCell.ChainIndex].Profile;
@@ -1307,6 +1485,7 @@ internal sealed partial class RoadPlanner(
                 var baseCellY = (int)MathF.Floor(rCell.SurfaceY - 0.001f);
                 var frac = rCell.SurfaceY - baseCellY;
                 var minSolidDeckY = int.MaxValue;
+                var vaultFrom = int.MaxValue; // the same without a roof
 
                 // When joining a new canal into an already-built canal in a separate build:
                 // 1) Avoid damming the existing canal's open water channel with our side quay walls / coping / promenades
@@ -1393,12 +1572,14 @@ internal sealed partial class RoadPlanner(
                 for (var bi = 0; bi < profile.Boxes.Count; bi++)
                 {
                     var box = profile.Boxes[bi];
-                    if (!profile.Builds(box, rCell)) continue;
+                    if (!profile.Builds(box, rCell, out var boxMinY)) continue;
+                    // The roof of a quay ends where a bridge goes over it.
+                    if (under && profile.StandsOnRoad(box)) continue;
                     if (inExistingOpenWater &&
                         box.Kind is not (RoadBoxKind.Roadway or RoadBoxKind.Water or RoadBoxKind.Carve or RoadBoxKind.Foundation))
                         continue;
 
-                    var yLo = baseCellY + box.MinY;
+                    var yLo = baseCellY + boxMinY;
                     var yHi = baseCellY + box.MaxY - 1;
 
                     // Preserve an already-built canal's raised coping / quay wall when a crossing canal's flat Promenade overlaps it.
@@ -1457,6 +1638,7 @@ internal sealed partial class RoadPlanner(
                         var mat = profile.EffectiveMaterial(box);
                         if (mat == 0) continue;
                         if (yLo < minSolidDeckY) minSolidDeckY = yLo;
+                        if (yLo < vaultFrom && !profile.IsOverhead(box)) vaultFrom = yLo;
                         var isBlock = mat >= 128;
                         // Terrain voxels with Fill < 128 drop below Enshrouded's marching-cubes isosurface threshold,
                         // opening rectangular holes over stone-block foundations (Cobble Street, City Avenue, etc.).
@@ -1487,7 +1669,7 @@ internal sealed partial class RoadPlanner(
                             }
                         }
 
-                        if (box.FillToGround)
+                        if (box.FillToGround && boxMinY == box.MinY)
                         {
                             var embBottom = Math.Max(minY, yLo - RoadGeometry.MaxEmbankmentCells - raised);
                             for (var wy = yLo - 1; wy >= embBottom; wy--)
@@ -1528,12 +1710,12 @@ internal sealed partial class RoadPlanner(
                         var pierVox = Voxel.Of(pierMat, pierIsBlock ? (byte)0 : (byte)255);
                         var overWater = waterHi > waterLo;
 
-                        if (rCell.BridgeVaultDrop > 0)
+                        if (rCell.BridgeVaultDrop > 0 && vaultFrom < int.MaxValue)
                         {
-                            var vLo = Math.Max(minY, minSolidDeckY - rCell.BridgeVaultDrop);
+                            var vLo = Math.Max(minY, vaultFrom - rCell.BridgeVaultDrop);
                             // Keep underside arch vault cleanly above any canal waterline so it never dams the canal!
                             if (overWater) vLo = Math.Max(vLo, waterHi);
-                            for (var wy = minSolidDeckY - 1; wy >= vLo; wy--)
+                            for (var wy = vaultFrom - 1; wy >= vLo; wy--)
                             {
                                 if (wy <= roofY) break;
                                 if (wy > maxY) continue;
@@ -1594,16 +1776,53 @@ internal sealed partial class RoadPlanner(
 
             // 1. Apply plot column first (if any), so intersecting roads/canals take clean precedence over outer plot aprons.
             var plotOwnerSlot = int.MinValue;
+            var plotUnderSlot = int.MinValue;
+            Dictionary<int, Voxel>? plotUnderByY = null;
+            int plotUnderLo = int.MaxValue, plotUnderHi = int.MinValue;
             if (plotFp.Columns is not null && plotFp.Columns.TryGetValue((cx, cz), out var pCol))
             {
+                bool IsFilled(int y) => voxels[colOffset + (y - minY) * spanX] is var old && (IsSolid(old) || old.IsBuilding);
+                // The plot that a pond lies in comes first, as if it had been there before.
+                if (plotFp.UnderPonds?.TryGetValue((cx, cz), out var uCol) == true)
+                {
+                    plotUnderSlot = -(uCol.PlotIndex + 1);
+                    plotColumn.Build(uCol, plots[uCol.PlotIndex].Profile, minY, maxY, IsFilled);
+                    plotUnderByY = [];
+                    foreach (var (y, (material, fill)) in plotColumn.Cells)
+                    {
+                        plotUnderByY[y] = material == 0 ? Voxel.Air : Voxel.Of(material, fill);
+                        colWrites[y] = (plotUnderByY[y], plotUnderSlot);
+                    }
+                    (plotUnderLo, plotUnderHi) = (carveLo, carveHi) = (plotColumn.CarveLo, plotColumn.CarveHi);
+                    (checkLo, checkHi) = (plotColumn.CheckLo, plotColumn.CheckHi);
+                }
+                var here = plotUnderByY;
                 plotOwnerSlot = -(pCol.PlotIndex + 1);
-                plotColumn.Build(pCol, plots[pCol.PlotIndex].Profile, minY, maxY, y => voxels[colOffset + (y - minY) * spanX] is var old && (IsSolid(old) || old.IsBuilding));
-                foreach (var (y, (material, fill)) in plotColumn.Cells)
-                    colWrites[y] = (material == 0 ? Voxel.Air : Voxel.Of(material, fill), plotOwnerSlot);
-                (carveLo, carveHi) = (plotColumn.CarveLo, plotColumn.CarveHi);
-                (waterLo, waterHi) = (plotColumn.WaterLo, plotColumn.WaterHi);
-                waterOwner = plotOwnerSlot;
-                (checkLo, checkHi) = (plotColumn.CheckLo, plotColumn.CheckHi);
+                var overCanal = pCol is { InsidePlot: true, Part: PlotPart.None } && canals.Contains((cx, cz));
+                plotColumn.Build(pCol, plots[pCol.PlotIndex].Profile, minY, maxY, y =>
+                    here is null ? IsFilled(y) && !(overCanal && shared[colOffset + (y - minY) * spanX])
+                    : here.TryGetValue(y, out var made) ? IsSolid(made) : IsFilled(y) && !(y >= plotUnderLo && y <= plotUnderHi));
+                if (overCanal)
+                {
+                    // Only what the plot has below the canal's bed.
+                    var bed = minY;
+                    while (bed <= maxY && !shared[colOffset + (bed - minY) * spanX]) bed++;
+                    foreach (var (y, (material, fill)) in plotColumn.Cells)
+                        if (y < bed && bed <= maxY && material != 0) colWrites[y] = (Voxel.Of(material, fill), plotOwnerSlot);
+                }
+                else
+                {
+                    // What the plot has where the pond is dug out goes again.
+                    if (here is not null)
+                        for (var y = Math.Max(minY, plotColumn.CarveLo); y <= Math.Min(maxY, plotColumn.CarveHi); y++)
+                            if (here.TryGetValue(y, out var made) && IsSolid(made)) colWrites[y] = (Voxel.Air, plotOwnerSlot);
+                    foreach (var (y, (material, fill)) in plotColumn.Cells)
+                        colWrites[y] = (material == 0 ? Voxel.Air : Voxel.Of(material, fill), plotOwnerSlot);
+                    (carveLo, carveHi) = (Math.Min(carveLo, plotColumn.CarveLo), Math.Max(carveHi, plotColumn.CarveHi));
+                    (waterLo, waterHi) = (plotColumn.WaterLo, plotColumn.WaterHi);
+                    waterOwner = plotOwnerSlot;
+                    (checkLo, checkHi) = (Math.Min(checkLo, plotColumn.CheckLo), Math.Max(checkHi, plotColumn.CheckHi));
+                }
                 anyCarve = carveHi >= carveLo;
                 anyWork = anyCarve || colWrites.Count > 0;
             }
@@ -1621,7 +1840,7 @@ internal sealed partial class RoadPlanner(
                 if (mCol.Underpass is { } under)
                 {
                     underOwnerSlot = under.ChainIndex;
-                    ApplyRoadLayer(under);
+                    ApplyRoadLayer(under, under: true);
                     if (buildPatches)
                     {
                         underpassByY = new Dictionary<int, Voxel>(colWrites.Count);
@@ -1638,13 +1857,34 @@ internal sealed partial class RoadPlanner(
                 primaryOwnerSlot = mCol.Primary.ChainIndex;
                 isBridgePrimary = mCol.Primary.IsBridgeDeck;
             }
+            else if (plotUnderByY is not null)
+            {
+                // Noted as for a bridge over a canal: without the pond the plot is whole again.
+                (underOwnerSlot, underpassByY) = (plotUnderSlot, plotUnderByY);
+                (underCarveLo, underCarveHi) = (plotUnderLo, plotUnderHi);
+            }
 
+            if (standing.TryGetValue((cx, cz), out var arcade))
+                foreach (var (from, to, material, post) in arcade.Parts)
+                {
+                    // Not where something else stands by now.
+                    if (post && !(IsOurs(cx, to - 1, cz) || IsOurs(cx, from - 1, cz))) continue;
+                    for (var wy = Math.Max(minY, from); wy < Math.Min(maxY + 1, to); wy++)
+                    {
+                        var old = voxels[colOffset + (wy - minY) * spanX];
+                        if (colWrites.ContainsKey(wy) || (post ? IsSolid(old) && !shared[colOffset + (wy - minY) * spanX] : old.Material != material || !IsOurs(cx, wy, cz))) continue;
+                        colWrites[wy] = (post ? Voxel.Of(material, material >= 128 ? (byte)0 : (byte)255) : Voxel.Air, arcade.Slot);
+                        anyWork = true;
+                    }
+                }
             if (!anyWork) continue;
 
             // Preserve hand-built player buildings, while allowing new roads/canals/bridges to cut cleanly through
             // previously City Planner-built sidewalks, curbs, and quay walls (recorded in WorldData).
             // Bridges skip only the building voxels themselves instead of dropping the whole column, so skybridges and
             // roof-to-ground ramps connect onto rooftops and over parapets; the overlap still counts for the warning.
+            // Of blocks that lie buried, or below the waterline, only they stay, and what is below them: not the ground
+            // on top of them. Right in the floor or the bed they'd be seen, so there they are replaced.
             var hasBuildingConflict = false;
             var bLo = Math.Max(minY, checkLo);
             var bHi = Math.Min(maxY, checkHi);
@@ -1656,23 +1896,44 @@ internal sealed partial class RoadPlanner(
                     break;
                 }
             }
-            if (hasBuildingConflict)
+            var lowest = int.MinValue; // nothing changes below this
+            if (hasBuildingConflict && isBridgePrimary) buildingConflicts++;
+            else if (hasBuildingConflict)
             {
-                buildingConflicts++;
-                if (!isBridgePrimary)
+                var top = maxY;
+                while (!voxels[colOffset + (top - minY) * spanX].IsBuilding || IsOurs(cx, top, cz)) top--;
+                // A gap that is too low to stand in doesn't make it a room.
+                var isCovered = waterHi > waterLo && top < waterHi;
+                if (!isCovered)
                 {
-                    skipped.Add((cx, cz));
-                    continue;
+                    int lowestOver = int.MaxValue, highestOver = top;
+                    for (var wy = top + 1; wy <= maxY; wy++)
+                        if (IsSolid(voxels[colOffset + (wy - minY) * spanX])) (lowestOver, highestOver) = (Math.Min(lowestOver, wy), wy);
+                    // A little ground on a block that stands out is a bed or a roof garden, not a hill.
+                    var standsOut = top >= carveLo && top <= carveHi && !(colWrites.TryGetValue(top, out var own) && own.Voxel.Material != 0);
+                    isCovered = lowestOver <= top + LowestRoomCells && !(standsOut && highestOver <= top + LowestRoomCells && !IsInTheGround(cx, cz, top));
                 }
+                lowest = isCovered ? top + 1 : int.MaxValue;
+                while (isCovered && lowest > minY && colWrites.TryGetValue(lowest - 1, out var floor) && floor.Voxel.Material != 0 &&
+                       voxels[colOffset + (lowest - 1 - minY) * spanX].IsBuilding && !IsOurs(cx, lowest - 1, cz)) lowest--;
+                leftUpTo.Add((cx, cz), lowest == int.MaxValue ? lowest : lowest - 1);
+                if (lowest > top && (lowest > maxY || (colWrites.TryGetValue(lowest, out var over) ? over.Voxel.Material == 0
+                        : (lowest >= carveLo && lowest <= carveHi) || !IsSolid(voxels[colOffset + (lowest - minY) * spanX]))))
+                {
+                    buildingConflicts++;
+                    inTheWay.Add((cx, cz), (top, voxels[colOffset + (top - minY) * spanX].Material));
+                }
+                if (lowest > maxY) continue;
             }
 
             foreach (var (wy, entry) in colWrites)
             {
+                if (wy < lowest) continue;
                 var target = entry.Voxel;
                 var ownerSlot = entry.OwnerSlot;
                 var idx = colOffset + (wy - minY) * spanX;
                 var old = voxels[idx];
-                if (old.IsBuilding && !ours[idx]) continue;
+                if (old.IsBuilding && !ours[idx] && lowest == int.MinValue) continue;
 
                 var hasRevert = pendingReverts.Remove((cx, wy, cz), out var revPair);
                 var patchOld = hasRevert ? revPair.WorldOld : old;
@@ -1692,7 +1953,7 @@ internal sealed partial class RoadPlanner(
                 if (target.Material == 0)
                 {
                     // Also what the replaced item had dug out already: removing the new one must bring that ground back.
-                    if (note || IsSolid(patchOld)) RecordOwnerVoxel(ownerSlot, cx, wy, cz, recordedOld, 0, placedWater: false);
+                    if (note || IsSolid(patchOld) || IsSolid(recordedOld)) RecordOwnerVoxel(ownerSlot, cx, wy, cz, recordedOld, 0, placedWater: false);
                     if (!IsSolid(patchOld)) continue;
                     cellsToCarve++;
                     patches?.Add(new CellPos(cx, wy, cz), Voxel.Air, patchOld);
@@ -1700,6 +1961,14 @@ internal sealed partial class RoadPlanner(
                 }
 
                 var isBlock = target.Material >= 128;
+                if (!isBlock && patchOld.Material == target.Material && patchOld.Fill > target.Fill && ownerSlot == plotOwnerSlot && plots[-ownerSlot - 1].Profile.IsPond)
+                {
+                    // The slope of a pond that is changed gets lower here: ground is taken away, so it costs nothing.
+                    RecordOwnerVoxel(ownerSlot, cx, wy, cz, recordedOld, target.Material, placedWater: false);
+                    cellsToCarve++;
+                    patches?.Add(new CellPos(cx, wy, cz), target, patchOld);
+                    continue;
+                }
                 if (patchOld.Material == target.Material && (isBlock || patchOld.Fill >= target.Fill))
                 {
                     if (note)
@@ -1710,7 +1979,9 @@ internal sealed partial class RoadPlanner(
                 Tally(target.Material, target.Fill);
                 if (along is not null)
                 {
-                    var part = (ownerSlot, ownerSlot < 0 ? 0 : StepAt(along[ownerSlot].GetValueOrDefault((cx, cz))), target.Material);
+                    // What a pond that is there already costs is a part of what its plot costs.
+                    var payer = -ownerSlot - 1 >= ownPlots ? -pondIn[-ownerSlot - 1 - ownPlots].Plot - 1 : ownerSlot;
+                    var part = (payer, ownerSlot < 0 ? 0 : StepAt(along[ownerSlot].GetValueOrDefault(postAt.GetValueOrDefault((cx, cz), (cx, cz)))), target.Material);
                     var (blocks, ground) = costs.GetValueOrDefault(part);
                     costs[part] = isBlock ? (blocks + 1, ground) : (blocks, ground + target.Fill);
                 }
@@ -1726,7 +1997,7 @@ internal sealed partial class RoadPlanner(
                 var wStart = -1;
                 for (var wy = waterLo; wy <= waterHi; wy++)
                 {
-                    var isWaterCell = wy < waterHi && (!colWrites.TryGetValue(wy, out var written) || written.Voxel.Material == 0);
+                    var isWaterCell = wy < waterHi && wy >= lowest && (!colWrites.TryGetValue(wy, out var written) || written.Voxel.Material == 0);
                     if (isWaterCell)
                     {
                         // Where there was only air nothing is dug, but removing the item must take the water out there too.
@@ -1745,7 +2016,7 @@ internal sealed partial class RoadPlanner(
 
             if (anyCarve)
             {
-                var cLo = Math.Max(minY, carveLo);
+                var cLo = Math.Max(Math.Max(minY, lowest), carveLo);
                 var cHi = Math.Min(maxY, carveHi);
                 for (var wy = cLo; wy <= cHi; wy++)
                 {
@@ -1772,7 +2043,7 @@ internal sealed partial class RoadPlanner(
         // Emit any leftover voxels from replaced Network entries that weren't overwritten by the replacement item.
         foreach (var ((rx, ry, rz), (worldOld, revTarget)) in pendingReverts)
         {
-            if (skipped.Contains((rx, rz)) || IsAsBefore(worldOld, revTarget)) continue;
+            if (Stays(rx, ry, rz) || IsAsBefore(worldOld, revTarget)) continue;
             if (!IsSolid(revTarget)) cellsToCarve++;
             patches?.Add(new CellPos(rx, ry, rz), revTarget, worldOld);
         }
@@ -1783,7 +2054,7 @@ internal sealed partial class RoadPlanner(
             // What stays of a replaced item belongs to the one that replaces it.
             foreach (var (rid, cells) in taken.Reverts)
                 foreach (var d in cells)
-                    if (skipped.Contains((d.X, d.Z))) staying.Add((rid, d));
+                    if (Stays(d.X, d.Y, d.Z)) staying.Add((rid, d));
             foreach (var (rid, d) in staying)
             {
                 var chain = chains.FindIndex(c => c.ReplacingEntryId == rid);
@@ -1792,13 +2063,15 @@ internal sealed partial class RoadPlanner(
             // What passes over another item comes after it: it stands on what the other one made.
             chainCaptures.RemoveAll(c => c.Chain is not { } road || road.Reach == PlannedChain.NotYet);
             networkCaptures.AddRange(chainCaptures.Where(c => !RoadGeometry.IsFloatingProfile(c.Chain!.Profile)));
-            networkCaptures.AddRange(plotCaptures.Where(p => p.Plot is not null));
+            networkCaptures.AddRange(plotCaptures.Where(p => p.Plot is { Profile.IsPond: false }));
+            networkCaptures.AddRange(plotCaptures.Where(p => p.Plot is { Profile.IsPond: true })); // they lie in the plots
             networkCaptures.AddRange(chainCaptures.Where(c => RoadGeometry.IsFloatingProfile(c.Chain!.Profile)));
         }
 
-        List<CellBox> oldWater = [];
+        List<CellBox> oldWater = [], wasDug = [];
         if (buildPatches && Water.Available && taken.Wet.Count > 0)
         {
+            wasDug = OldWaterRuns(taken.Wet, [], baseMin, baseMax);
             var stays = new HashSet<(int X, int Y, int Z)>();
             foreach (var (x, z, lo, hi) in waterCols!)
                 for (var y = lo; y < hi; y++) stays.Add((x, y, z));
@@ -1833,6 +2106,7 @@ internal sealed partial class RoadPlanner(
             CellsToCarve = cellsToCarve,
             WaterCellsToFill = waterCellsToFill,
             BuildingConflicts = buildingConflicts,
+            InTheWay = inTheWay,
             OutsideBaseColumns = outsideBase,
             TotalLengthMetres = metricPrimary,
             MaxSlopePercent = metricSecondary,
@@ -1843,6 +2117,7 @@ internal sealed partial class RoadPlanner(
             Patches = patches,
             WaterRuns = waterRuns,
             OldWater = oldWater,
+            WasDug = wasDug,
             ReplacedEntryIds = replacedIds,
             NetworkCaptures = networkCaptures,
             Given = given,
@@ -1858,6 +2133,8 @@ internal sealed partial class RoadPlanner(
             return new RoadUndoResult(req.Seq, false, "No builds to undo.", 0);
 
         var last = list[^1];
+        if (registry.LockedOf(last.JournalId) is { } locked)
+            return new RoadUndoResult(req.Seq, false, $"{locked} is locked. Unlock it to undo.", list.Count);
         var sw = Stopwatch.StartNew();
         // Only what the undo takes out of the world is given back: what was dug out since is in someone's bag already.
         var standing = new Dictionary<PaidCell, Voxel>();
@@ -1899,8 +2176,12 @@ internal sealed partial class RoadPlanner(
             return new RoadUndoResult(req.Seq, false, "That build is no longer in the session undo journal.", list.Count);
         }
 
+        var kept = undone.CellsKept;
+        var cells = kept > 0 ? registry.CellsOf(last.JournalId) : [];
         list.RemoveAt(list.Count - 1);
         registry.RemoveJournal(last.JournalId);
+        if (cells.Count > 0) kept -= await TakeOutRests(player.Entity, cells);
+        await PourBack(player.Entity, last.WaterBefore);
 
         var takenOut = new HashSet<PaidCell>(standing.Keys);
         if (standing.Count > 0)
@@ -1934,10 +2215,10 @@ internal sealed partial class RoadPlanner(
 
         sw.Stop();
         log.Info($"player {player.Entity.Value}: undid journal {last.JournalId} in {sw.Elapsed.TotalMilliseconds:0.0} ms " +
-                 $"(kept {undone.CellsKept} newer cells, refunded {totalReturned}/{totalPaid}){refundNote}");
+                 $"(kept {kept} newer cells of {undone.CellsKept}, refunded {totalReturned}/{totalPaid}){refundNote}");
 
-        var msg = undone.CellsKept > 0 && stayed == 0
-            ? $"Undid last build (kept {undone.CellsKept} blocks you edited since).{refundNote}"
+        var msg = kept > 0 && stayed == 0
+            ? $"Undid last build (kept {kept} blocks you edited since).{refundNote}"
             : $"Undid last build.{refundNote}";
         // The plan is for the base it was made in.
         var isHere = player.Position is { } here && FindBase(here) is { } zone && zone.Contains(last.At);
@@ -1946,6 +2227,33 @@ internal sealed partial class RoadPlanner(
         {
             Elsewhere = !isHere && last.PlanBefore is { } gone ? new UndonePlan(gone, last.At, [.. last.PaidItems.Where(p => p.ItemId != 0).Select(p => (p.ItemId, p.Count))]) : null,
         };
+    }
+
+    /// <summary>
+    /// An undo leaves every cell that isn't exactly as it was built, so where someone dug away a part of the ground, the rest of
+    /// it would stay behind. That goes too, as when it's deleted. Returns how many cells that were.
+    /// </summary>
+    private async Task<long> TakeOutRests(EntityId player, List<PlannerRegistry.StoredVoxelDiff> cells)
+    {
+        if (Build.Grid is not { } grid) return 0;
+        var before = new Dictionary<PaidCell, Voxel>(cells.Count);
+        foreach (var d in cells) before[new(d.X, (short)d.Y, d.Z, d.PlacedMaterial)] = d.Old;
+        var patches = new BuildPatchSet(grid);
+        var rests = 0;
+        var all = await ReadCells(before.Keys, (cell, now) =>
+        {
+            if (!PlannerRegistry.StoredVoxelDiff.Has(now, cell.Material) || IsAsBefore(now, before[cell])) return;
+            patches.Add(new CellPos(cell.X, cell.Y, cell.Z), before[cell], now);
+            rests++;
+        });
+        if (!all || rests == 0) return 0;
+        var (stopped, _, _) = await Apply(patches, new BuildOptions
+        {
+            Actor = player, Flags = BuildFlags.InBases | BuildFlags.GameSave | BuildFlags.RespectZones, Journal = false, Label = "city-planner undo",
+        }, player, "Undo");
+        if (stopped is null) return rests;
+        log.Warn($"player {player.Value}: {rests} cells that were dug into stay after the undo: {stopped}");
+        return 0;
     }
 
     /// <summary>How much of each paid material comes back when <paramref name="takenOut"/> is taken out of the world.</summary>
@@ -1972,6 +2280,141 @@ internal sealed partial class RoadPlanner(
 
     private static bool HasAnyOf(PlannedItems plan, List<PlannedChain> chains, List<PlannedPlot> plots) =>
         chains.Any(c => plan.Chains.Any(p => PlannerRegistry.IsSame(p, c))) || plots.Any(q => plan.Plots.Any(p => PlannerRegistry.IsSame(p, q)));
+
+    /// <summary>The ponds that are built and lie wholly on the pads of <paramref name="plots"/>, as plans that replace them, and which plot
+    /// each is in.</summary>
+    private List<(PlannedPlot Pond, int Plot)> PondsIn(List<PlannedPlot> plots, HashSet<long> replaced)
+    {
+        var found = new List<(PlannedPlot Pond, int Plot)>();
+        if (!PlotGeometry.TryBoundsMulti(plots, out var x0, out var x1, out var z0, out var z1)) return found;
+        Dictionary<(int X, int Z), PlotColumnEntry>? pads = null;
+        foreach (var item in registry.GetItemsInBounds(x0, x1, z0, z1))
+        {
+            if (item.Plot is not { Profile.IsPond: true } pond || replaced.Contains(item.EntryId) || !registry.KnowsCells(item.EntryId)) continue;
+            pads ??= PlotGeometry.RasterizeMulti([.. plots.Select(p => p.Profile.IsPond ? new PlannedPlot(p.Profile, new PlotShape(false)) : p)], (_, _) => 0f).Columns;
+            var columns = PlotGeometry.RasterizeMulti([pond], (_, _) => 0f).Columns;
+            if (columns.Count == 0 || !columns.Keys.All(key => pads.TryGetValue(key, out var pad) && pad.InsidePlot)) continue;
+            found.Add((new PlannedPlot(pond.Profile, pond.Shape, pond.StyleName, item.EntryId), pads[columns.Keys.First()].PlotIndex));
+        }
+        return found;
+    }
+
+    // ---- Water ----
+
+    /// <summary>
+    /// Fills <paramref name="runs"/> until they are full. The game's water sees dug ground a little late, and takes no
+    /// water where it still sees the old ground, one water tile at a time. So what is missing is poured again a moment later.
+    /// </summary>
+    /// <returns>Why the build has to stop, how much was added in cells, and whether it's full.</returns>
+    private async Task<(string? Stopped, double Added, bool Full)> Pour(List<CellBox> runs, WaterOptions options, EntityId player, string what)
+    {
+        const int ticksBetween = 10, most = 40, patience = 4;
+        const double nearly = 0.03; // what the game says about a full cell isn't more exact than this
+        var watch = Stopwatch.StartNew();
+        var room = runs.Sum(r => (double)r.SizeX * r.SizeY * r.SizeZ);
+        double added = 0, missing = 0, firstMissing = 0, least = double.MaxValue;
+        var leastAt = 1;
+        var refusals = 0;
+        string? refusal = null;
+        var toFill = runs;
+        var round = 1;
+        for (; ; round++)
+        {
+            foreach (var run in toFill)
+            {
+                if (Players.Find(player) is null) return ("Player left during water fill.", added, false);
+                var poured = await Water.Fill(run, options);
+                added += poured.CellsAdded;
+                if (poured.Ok) continue;
+                refusals++;
+                refusal ??= $"{run}: {poured.Reason}";
+                if (poured.Reason.Contains("server stopped", StringComparison.OrdinalIgnoreCase)) return (poured.Reason, added, false);
+            }
+            (missing, toFill) = await Missing(runs);
+            if (round == 1) firstMissing = missing;
+            if (missing < least * 0.95) (least, leastAt) = (missing, round);
+            // If it runs out somewhere, more of it doesn't help.
+            if (missing <= 1 || (missing <= room * nearly && round - leastAt >= patience) || round == most || added > room * 2) break;
+            for (var i = 0; i < ticksBetween; i++) await scheduler.NextTick();
+        }
+        var full = missing <= Math.Max(1, room * nearly);
+        if (round > 1 || refusals > 0)
+            log.Info($"player {player.Value}: water for {what}: room for {room:0} cells, added {added:0.#}, missing {firstMissing:0} at first and {missing:0} " +
+                     $"after {round} times in {watch.Elapsed.TotalSeconds:0.0} s, refused {refusals}{(refusal is null ? "" : $" (first: {refusal})")}");
+        return (null, added, full);
+    }
+
+    /// <summary>The water that was there before a build or a deletion: undoing brings back the ground, but often not the water.</summary>
+    private async Task PourBack(EntityId player, List<CellBox> runs)
+    {
+        if (runs.Count == 0 || !Water.Available) return;
+        // The build it belongs to has its own record of this water, so undoing that one takes it out.
+        await Pour(runs, new WaterOptions
+        {
+            Actor = player, Flags = BuildFlags.InBases | BuildFlags.GameSave | BuildFlags.RespectZones, Journal = false, Label = "city-planner undo", ColumnsPerStep = 32,
+        }, player, "undo");
+    }
+
+    /// <summary>How much water <paramref name="runs"/> still lack, in cells, and which of them.</summary>
+    private async Task<(double Cells, List<CellBox> Runs)> Missing(List<CellBox> runs)
+    {
+        long units = 0;
+        var lacking = new List<CellBox>();
+        await EachColumn(runs, (run, x, cells, water) =>
+        {
+            long lacks = 0;
+            for (var y = 0; y < run.SizeY; y++)
+                if (cells[y * run.SizeX + x] is { IsAir: true, IsBuilding: false }) lacks += Math.Max(0, Water.UnitsPerCell - water[y]);
+            units += lacks;
+            if (lacks > 0 && (lacking.Count == 0 || lacking[^1] != run)) lacking.Add(run);
+        });
+        return (units / (double)Water.UnitsPerCell, lacking);
+    }
+
+    /// <summary>Where there is water in <paramref name="runs"/>.</summary>
+    private async Task<List<CellBox>> WetIn(List<CellBox> runs)
+    {
+        if (runs.Count == 0 || !Water.Available) return [];
+        var wet = new List<(int X, int Z, int YMin, int YMax)>();
+        await EachColumn(runs, (run, x, _, water) =>
+        {
+            for (var y = 0; y < run.SizeY; y++)
+            {
+                if (water[y] < Water.UnitsPerCell / 2) continue;
+                var from = y;
+                while (y + 1 < run.SizeY && water[y + 1] >= Water.UnitsPerCell / 2) y++;
+                wet.Add((run.X + x, run.Z, run.Y + from, run.Y + y + 1));
+            }
+        });
+        return CoalesceWaterRuns(wet);
+    }
+
+    /// <summary>Reads the ground and the water of each column. One that can't be read is left out.</summary>
+    private async Task EachColumn(List<CellBox> runs, Action<CellBox, int, Voxel[], IReadOnlyList<ushort>> seen)
+    {
+        var slice = Stopwatch.StartNew();
+        foreach (var run in runs)
+        {
+            if (!Build.TryRead(run, out var cells)) continue;
+            for (var x = 0; x < run.SizeX; x++)
+            {
+                if (slice.Elapsed.TotalMilliseconds >= SliceMs)
+                {
+                    await scheduler.NextTick();
+                    slice.Restart();
+                }
+                var column = Water.Column(run.X + x, run.Z, run.Y, run.Y + run.SizeY);
+                // Only so much water can be read in one tick.
+                for (var i = 0; i < 20 && !column.Ok; i++)
+                {
+                    await scheduler.NextTick();
+                    slice.Restart();
+                    column = Water.Column(run.X + x, run.Z, run.Y, run.Y + run.SizeY);
+                }
+                if (column.Ok) seen(run, x, cells, column.Units);
+            }
+        }
+    }
 
     // ---- Helpers ----
 

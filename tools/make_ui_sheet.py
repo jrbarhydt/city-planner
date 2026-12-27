@@ -105,6 +105,8 @@ ICONS = {
     "stairs": 'M3 20h5v-5h5v-5h5V5h3',
     "variant": 'M9 9h12v12H9z|M3 3h12v4H7v8H3z',
     "pin": 'M12 15v7M8 3h8M9 3v6l-3 3.500V15h12v-2.500L15 9V3|M9 3h6v6l3 3.500V15H6v-2.500L9 9z',
+    "lock": 'M8 11V7.500a4 4 0 0 1 8 0V11|M5 10.500h14V21H5z',
+    "unlock": 'M5 11h14v9.500H5zM8 11V6.500a4 4 0 0 1 7.700-1.500|M11 14h2v4h-2z',
 }
 
 pieces = {}      # name: (x, y, w, h)

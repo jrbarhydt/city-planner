@@ -83,6 +83,7 @@ internal sealed partial class PlannerMode
         foreach (var (part, _) in parts)
         {
             var b = part with { MinY = part.MinY + up, MaxY = part.MaxY + up, Mirror = d.Plot is null && (part.Mirror || from == PlannerTool.Plots) };
+            if (d.Plot is not null) b = b with { Run = PartRun.Solid };
             boxes.Add(b.HasDistinctMirror && b.MinX + b.MaxX < 0 ? b with { MinX = -b.MaxX, MaxX = -b.MinX } : b);
         }
 
@@ -227,11 +228,15 @@ internal sealed partial class PlannerMode
                 if (part == PartFoundation)
                 {
                     plot.PadFoundationMaterial = old.PadFoundationMaterial;
+                    plot.ShoreCells = old.ShoreCells;
+                    plot.Uneven = old.Uneven;
+                    if (plot.IsPond) plot.Straight = old.Straight;
                     continue;
                 }
                 plot.PadMaterial = old.PadMaterial;
                 plot.PadThicknessCells = old.PadThicknessCells;
                 plot.CarvePadAbove = old.CarvePadAbove;
+                plot.SetWater(old.WaterDownCells);
                 plot.ElevationOffsetCells = old.ElevationOffsetCells;
             }
         }
@@ -244,8 +249,8 @@ internal sealed partial class PlannerMode
         var material = MaterialOfPart(d, part) ?? 0;
         return part switch
         {
-            PartPad => (material, d.Plot!.PadThicknessCells, d.Plot.CarvePadAbove, d.Plot.FillPadToGround, d.Plot.ElevationOffsetCells),
-            PartFoundation => (material, d.Plot!.FillPadToGround),
+            PartPad => (material, d.Plot!.PadThicknessCells, d.Plot.CarvePadAbove, d.Plot.FillPadToGround, d.Plot.ElevationOffsetCells, d.Plot.WaterDownCells),
+            PartFoundation => (material, d.Plot!.FillPadToGround, d.Plot.ShoreCells, d.Plot.Uneven, d.Plot.IsPond && d.Plot.Straight),
             PartSteps => (material, d.Plot!.Steps, d.Plot.StepsInside),
             PartPiers => (material, d.Road!.Bridge!.PierSpacingCells, d.Road.Bridge.PierWidthCells),
             _ => d.Parts[part] with { MaterialId = material },

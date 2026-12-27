@@ -119,6 +119,11 @@ internal sealed partial class PlannerMode
         }
         if (d.Plot is { } now && was.Plot is { } before)
         {
+            if (now.WaterDownCells != before.WaterDownCells) return now.WaterDownCells < before.WaterDownCells ? "Higher Water" : "Lower Water";
+            if (now.IsPond && now.ElevationOffsetCells != before.ElevationOffsetCells) return $"{Size(now.PondDepthCells)} Deep";
+            if (now.ShoreCells != before.ShoreCells) return now.ShoreCells == 0 ? "no Shore" : $"{Size(now.ShoreCells)} Shore";
+            if (now.Straight != before.Straight) return $"{(now.Straight ? "Straight" : "Rounded")} {(now.IsPond ? "Edge" : "Corners")}";
+            if (now.Uneven != before.Uneven) return now.Uneven < before.Uneven ? "Smoother" : "Wilder";
             if (now.ElevationOffsetCells != before.ElevationOffsetCells)
                 return now.ElevationOffsetCells == 0 ? "Level" : now.ElevationOffsetCells > 0 ? $"Raised {Size(now.ElevationOffsetCells)}" : $"Lowered {Size(-now.ElevationOffsetCells)}";
             for (var i = 0; i < d.Parts.Count; i++)
@@ -141,6 +146,12 @@ internal sealed partial class PlannerMode
                 if (b.VaultedUnderside != o.VaultedUnderside) return b.VaultedUnderside ? "Vaulted" : "no Vault";
                 if (b.PierWidthCells != o.PierWidthCells) return $"{Size(b.PierWidthCells)} Piers";
             }
+        }
+        for (var i = 0; i < d.Parts.Count; i++)
+        {
+            var (part, old) = (d.Parts[i], was.Parts[i]);
+            if (part.Run != old.Run) return part.Run == PartRun.Solid ? $"Solid {part.Name}" : $"with {part.Run}";
+            if (part.EveryCells != old.EveryCells || part.PostCells != old.PostCells) return $"{part.Run} {Size(part.EveryCells)}";
         }
         for (var i = 0; i < d.Parts.Count; i++)
             if (d.Parts[i] with { MaterialId = 0, Name = "" } != was.Parts[i] with { MaterialId = 0, Name = "" }) return $"New {d.Parts[i].Name}";
@@ -167,8 +178,8 @@ internal sealed partial class PlannerMode
         var was = new Draft(d.Tool, from.Road, from.Plot);
         if (d.Plot is { } plot && was.Plot is { } old)
         {
-            if ((plot.PadMaterial | old.PadMaterial) != 0 && plot.EffectivePadMaterial != old.EffectivePadMaterial) return $"{ShortName(plot.EffectivePadMaterial)} Pad";
-            if ((plot.PadFoundationMaterial | old.PadFoundationMaterial) != 0 && plot.EffectiveFoundationMaterial != old.EffectiveFoundationMaterial) return $"{ShortName(plot.EffectiveFoundationMaterial)} Foundation";
+            if ((plot.PadMaterial | old.PadMaterial) != 0 && plot.EffectivePadMaterial != old.EffectivePadMaterial) return $"{ShortName(plot.EffectivePadMaterial)} {(plot.IsPond ? "Bed" : "Pad")}";
+            if ((plot.PadFoundationMaterial | old.PadFoundationMaterial) != 0 && plot.EffectiveFoundationMaterial != old.EffectiveFoundationMaterial) return $"{ShortName(plot.EffectiveFoundationMaterial)} {(plot.IsPond ? "Shore" : "Foundation")}";
         }
         for (var i = 0; i < d.Parts.Count; i++)
         {

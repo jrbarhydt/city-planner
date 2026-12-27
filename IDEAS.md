@@ -3,11 +3,8 @@
 An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what the first version does and what has to be found out. When it's built and has been played, it goes to Implemented.
 
 ## To Do
-- **Ponds:** Draw a free shape and get a pond with sloping natural shores and a depth.
-  - *Later:* an island, a pond joined to a canal, and a pond as the middle of a cloister garden.
-  - *To find out:* what to do on a slope, where the lowest point of the shore sets the water level, and which soils hold water for good.
 - **Arcades and cloisters:**
-  - *First, arcades:* a roof over a sidewalk, quay or bridge, on posts or arches at even distances. The spaced piers of the bridges are a start, and roof tiles would suit it. Where roads cross, the arcade has to stop or go around the corner.
+  - *Arcades* (built and played): any part of a road, canal or bridge can go on posts or arches at even distances, with a post at each end, corner and crossing. Styles: Pergola Walk, Arcade Street, Arcade Quay and Covered Bridge, and an Arcade button on the Details page.
   - *Then, cloisters:* an arcade around the inside of a plot, open to the garden in the middle.
   - *Then, gardens for plots:* paths in a cross or a ring, flower beds, hedges, and a pond or tree in the middle. Today the inside of a plot is one flat material, so this is a layout of its own that any plot could use.
 - **Find a route:** Click where a road starts and ends, and get a curved road that goes around buildings, water and steep ground, to change by hand afterwards. The map already knows heights, buildings and water.
@@ -33,11 +30,16 @@ An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what t
 - Height for roads, canals and bridges in the main menu, as plots have it, with ramps at the ends of a road.
 - Shopping list: in Survival, what the plan still needs, how many are there and what the missing blocks are crafted from, while the Planner Hammer is in hand or always when it's pinned, under the plan's materials or in the settings. Plans that aren't built yet are kept with the world, one for each base.
 - Building in parts: a plan is built as far as the materials reach, and the rest stays a plan. Roads, canals and bridges from their first point on, plots whole or not at all. Each part has its own undo, which brings its plan back.
+- Ponds: a free shape becomes a pond with sloping shores, a depth, a water level and an edge from smooth to wild. On a slope the lowest point of the shore sets the water level. Any ground holds the water.
+- Select tool: click anywhere on what is built or planned, click again for what lies below it, right-click for a list, and a padlock that keeps something from being changed, deleted or undone. The drawing tools only draw.
 - Live 3D bird's-eye view (`Kiln.Camera`) with planning, Info Views and the snap grid drawn over the real base.
 
 ## Open Ideas
 - **More for building in parts:** Choose what is built first, and an undo that brings the plan back after any build, not only after a part.
 - **Closing a crossing:** When one of two crossing roads is deleted, the other keeps the opening in its curbs and sidewalks until it is changed and built again. Offer to close it, or close it at once.
+- **Things that are built keep each other whole:** Two cases still cut into what is there. A plot that is changed goes over the roads and bridges that run across it; they come back only when they are built again, also when they are locked. A canal that is dug under a finished low bridge cuts the bridge's deck. Layers (below) would solve both.
+- **Layers:** What is built last lies on top. Each built road, canal, bridge and plot would keep its place in that order when it is changed, and the list that a right-click with the Select tool opens gets Bring to Front and Send to Back: a road over a plot, or the plot over the road.
+- **Pools that touch:** Each pool takes its height from the ground around it, so where the paths of two pools on a slope overlap, one cuts into the other. Pools that touch could share one height and one path.
 - **Height for a single point:** Raise or lower one point of a road, so that a road can climb where the player wants it to.
 - **3D preview under roofs:** The map only knows the highest surface, so the 3D preview of a road under a roof is drawn on top of the roof and in red, even though it builds correctly on the ground. Send the ground height to the preview too.
 - **More in the right-click menu of a part:** swap a material in the whole style at once, copy the look of one part to another, and lock a part so it can't be moved by accident.
@@ -57,7 +59,15 @@ An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what t
 - **Parallel roads & canals:** Draw one spline and automatically lay a parallel road, promenade, or twin canal at a configurable lateral offset.
 - **Marquee select, move, rotate & duplicate (Move It style):** Box-select multiple planned or built roads, canals, bridges, and plots to reposition, rotate, or stamp copies of whole blocks/courtyards.
 - **Align heights tool:** Pick a reference road, canal, or plot and match other selected items to its exact elevation for level terraces and courtyards.
-- **Terrain tools (Extra Landscaping / Surface Painter style):** Top-down map brushes to flatten, level to a sampled height, smooth slopes, and paint ground/surface materials directly onto terrain.
+- **Terrain tool:** A fifth tool next to Roads, Canals, Bridges and Plots that shapes the ground itself, on the map and in the 3D view, with a preview, a cost and undo like everything else.
+  - *Brushes:* raise and lower, level to a height picked from the map, smooth, and an even slope between two points. A size, a strength, and an edge from soft to hard.
+  - *Paint the ground:* grass, gravel, dirt, sand or moss with a brush, without changing its height. Also a mix of two or three that are scattered.
+  - *Fill a hollow:* click a low place, slide the water level up and down while the map shows the shoreline, and fill it. It says where the water would run out.
+  - *Draw a stream:* click points and get a winding bed that follows the ground downhill, with the uneven edge that ponds have. Later with a small fall where it drops.
+  - *More for ponds:* an island, a pond joined to a canal, and a pond as the middle of a cloister garden.
+  - *While shaping:* contour lines, the height under the pointer, and how much is dug and how much is filled.
+  - *What people use in city builders (December 2026):* Cities: Skylines: Extra Landscaping Tools has 2.4 million subscribers (brushes for terrain, water and trees) and Surface Painter 1.2 million, far more than mods that only do water, tides or rain. In Cities: Skylines II, Water Features (streams and lakes with a chosen water level) is among the well-known ones. Citystate Metropolis: Lake It (fill a hollow, with a preview of the shoreline and a water level) has the most subscribers of its water mods, and contour lines have a mod of their own. So: brushes and painting first, then filling a hollow, then streams.
+  - *To find out:* how large an area can be shaped at once without a pause, whether ground that is taken away should be given to the player, and what happens to trees, buildings and what the planner built there. It could take in the ideas "Align heights tool", "Dry retaining walls" and "Forest & foliage brush".
 - **Forest & foliage brush:** Paint natural clusters of trees, saplings, bushes, and flower beds with configurable density, radius, and mix — plus a brush to clear foliage from build sites.
 - **Building plots snapped along roads or canals:** Snap and/or auto-subdivide rows of equal-sized building plots directly along road or canal edges, with entrance gates automatically placed on the street/quay side.
 - **Auto-staircase for steep roads:** Option to automatically convert steep road segments above walkable slope into stepped grand staircases with side curbs/balustrades.
