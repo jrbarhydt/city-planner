@@ -778,7 +778,7 @@ internal sealed partial class PlannerMode
             if (plot.IsPond)
             {
                 var higher = Step("L.water", Icon.Canal, "Water level", plot.WaterLevelText, plot.WaterDownCells < PlotProfile.MaxWaterCells, plot.WaterDownCells > PlotProfile.MinWaterCells);
-                g.Tooltip("How high the water stands, from the lowest point of the shore");
+                g.Tooltip(plot.IsLevelPool ? "How high the water stands, from the edge" : "How high the water stands, from the lowest point of the shore");
                 var deeper = Step("L.depth", Icon.Depth, "Depth", $"{plot.PondDepthCells * 0.5f:0.#} m", plot.PondDepthCells > PlotProfile.MinPondCells, plot.PondDepthCells < -PlotProfile.MinOffsetCells);
                 var shore = Step("L.shore", Icon.Width, "Shore", $"{plot.ShoreCells * 0.5f:0.#} m", plot.ShoreCells > PlotProfile.MinShoreCells, plot.ShoreCells < PlotProfile.MaxShoreCells);
                 g.Tooltip("How far it slopes from the edge down to the bed. At 0 it goes straight down.");
@@ -1208,7 +1208,9 @@ internal sealed partial class PlannerMode
 
         // Warnings and the last build keep their room; the materials scroll in what is left.
         var warnings = new List<string>(3);
-        if (preview.BuildingConflicts > 0) warnings.Add($"{preview.BuildingConflicts:N0} cells overlap buildings (preserved)");
+        if (preview.BuildingConflicts > 0) warnings.Add(preview.InTheWay is { Count: > 0 }
+            ? $"Blocks in the way at {preview.BuildingConflicts:N0} {(preview.BuildingConflicts == 1 ? "place" : "places")}, marked red. They stay, with the ground around them."
+            : $"{preview.BuildingConflicts:N0} cells overlap buildings (preserved)");
         if (preview.OutsideBaseColumns > 0) warnings.Add($"{preview.OutsideBaseColumns:N0} cells outside Flame Altar (skipped)");
         if (preview.WaterWarning.Length > 0) warnings.Add(preview.WaterWarning);
         var warnH = 0f;

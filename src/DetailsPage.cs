@@ -973,13 +973,16 @@ internal sealed partial class PlannerMode
             var away = side < 0 ? -b.MaxX : b.MinX;
             var move = StepRow("D.away", x, ref y, w, Icon.Center, plot ? "From the edge" : "From the middle", $"{away * 0.5f:0.#} m",
                 plot ? b.MinX > CrossSectionBox.MinCoordX : away > 0, side < 0 ? b.MinX > CrossSectionBox.MinCoordX : b.MaxX < CrossSectionBox.MaxCoordX);
+            g.Tooltip(plot ? "How far outside the drawn line this part begins. Below 0 it begins inside." : "How far from the middle line this part begins");
             if (move != 0) next = b with { MinX = b.MinX + move * side, MaxX = b.MaxX + move * side };
         }
         // A plot's walls are measured from the top of its pad, and its moat from the ground around it.
         var sunk = plot && b.IsFluidOrAir;
+        var pond = d.Plot is { IsPond: true };
         var level = sunk ? 1 - b.MaxY : plot ? b.MinY - 1 : b.MinY;
-        var lift = StepRow("D.above", x, ref y, w, Icon.Offset, sunk ? "Below the ground" : plot ? "Above the pad" : "Above ground", $"{level * 0.5f:0.#} m",
+        var lift = StepRow("D.above", x, ref y, w, Icon.Offset, sunk ? "Below the ground" : "Bottom at", $"{level * 0.5f:0.#} m",
             sunk ? b.MaxY < CrossSectionBox.MaxCoordY : b.MinY > CrossSectionBox.MinCoordY, sunk ? b.MinY > CrossSectionBox.MinCoordY : b.MaxY < CrossSectionBox.MaxCoordY);
+        g.Tooltip(sunk ? "How far below the ground its top is" : $"How high the bottom of this part is, from the top of the {(plot && !pond ? "plot's pad" : "ground")}. At 0 it stands on it, below 0 it goes into it.");
         if (lift != 0)
         {
             if (sunk) lift = -lift;
@@ -1013,7 +1016,7 @@ internal sealed partial class PlannerMode
             next = b with { MinX = from, MaxX = from + b.WidthCells };
         }
         var rest = sunk ? 1 - b.HeightCells : plot ? 1 : 0;
-        if (g.Button("D.ground", x + half + 8, y, half, 40, sunk ? "Fill to the Brim" : plot ? "Set on Pad" : "Set on Ground", icon: Icon.Ground, enabled: b.MinY != rest, size: 16.5f))
+        if (g.Button("D.ground", x + half + 8, y, half, 40, sunk ? "Fill to the Brim" : plot && !pond ? "Set on Pad" : "Set on Ground", icon: Icon.Ground, enabled: b.MinY != rest, size: 16.5f))
             next = b with { MinY = rest, MaxY = rest + b.HeightCells };
         y += 46;
         var order = 0;

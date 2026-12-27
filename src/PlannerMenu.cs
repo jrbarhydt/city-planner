@@ -64,6 +64,8 @@ internal sealed partial class PlannerMode
     private static readonly Color Gold = new(226, 196, 116, 255);
     private static readonly Color GoldSoft = new(226, 196, 116, 95);
     private static readonly Color White = new(246, 244, 238, 255);
+    private static readonly Color Selected = new(255, 226, 52, 255); // brighter than the lines of built roads
+    private static readonly Color SelectedRim = new(92, 70, 0, 255);
     private static readonly Color AccentBlue = new(96, 196, 255, 255);
     private static readonly Color CreativeGreen = new(132, 226, 112, 255);
     private static readonly Color WarnAmber = new(246, 196, 86, 255);
@@ -456,6 +458,7 @@ internal sealed partial class PlannerMode
             DrawBuiltNetworkOverlay(ui, map, drawX, drawY, drawW, drawH, u0, v0, u1, v1, u);
 
         // Draw BOTH plot and road/canal/bridge overlays so mixed blueprints stay fully visible and editable together.
+        DrawInTheWay(ui, map, drawX, drawY, drawW, drawH, u0, v0, u1, v1, u);
         DrawPlannedPlotsOverlay(ui, s, map, drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, _tool == PlannerTool.Plots ? cursorCell : null);
         DrawPlannedRoadsOverlay(ui, s, map, drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, _tool != PlannerTool.Plots ? cursorCell : null);
 
@@ -724,6 +727,46 @@ internal sealed partial class PlannerMode
     private static List<RoadPoint> PondLine(List<RoadPoint> corners, PlotProfile p) =>
         [.. PondGeometry.Outline(corners, p).Select(p => new RoadPoint((int)MathF.Round(p.X), (int)MathF.Round(p.Z))).Distinct()];
 
+    /// <summary>How large a plot is, and with what lies around it.</summary>
+    private static string PlotSize(PlotProfile p, float wide, float deep) => p.MaxOuterCells is > 0 and var outer
+        ? $"{wide:0.#} × {deep:0.#} m inside, {wide + outer:0.#} × {deep + outer:0.#} m in all"
+        : $"{wide:0.#} × {deep:0.#} m ({wide * deep:0.#} m²)";
+
+    /// <summary>How far what lies around a plot reaches, as roads show their width while they're drawn.</summary>
+    private void DrawOutsideLine(UiDraw ui, DecodedMap map, List<RoadPoint> corners, PlotProfile p,
+        float drawX, float drawY, float drawW, float drawH, float u0, float v0, float u1, float v1)
+    {
+        if (p.MaxOuterCells <= 0 || corners.Count < 3 || PlotGeometry.PolygonAreaCells(corners) < 4f) return;
+        var line = p.IsPond ? PondGeometry.Outline(corners, p) : [.. corners.Select(c => ((float)c.CellX, (float)c.CellZ))];
+        List<RoadPoint> around = [.. PlotGeometry.OutsideLine(line, p.MaxOuterCells, p.IsPond ? p.Straight : p.SquareOutside)
+            .Select(q => new RoadPoint((int)MathF.Round(q.X), (int)MathF.Round(q.Z))).Distinct()];
+        for (var i = 0; i < around.Count; i++)
+            DrawNetworkEdge(ui, map, around[i], null, around[(i + 1) % around.Count], drawX, drawY, drawW, drawH, u0, v0, u1, v1, new Color(AccentBlue.R, AccentBlue.G, AccentBlue.B, 190), 1.5f);
+    }
+
+    /// <summary>The lines of what is selected, on a dark edge so that they show on any ground.</summary>
+    private void DrawSelectedLine(UiDraw ui, DecodedMap map, IEnumerable<(RoadPoint A, RoadPoint? Control, RoadPoint B)> pieces,
+        float drawX, float drawY, float drawW, float drawH, float u0, float v0, float u1, float v1)
+    {
+        foreach (var (color, half) in new[] { (new Color(0, 0, 0, 190), 4.4f), (Selected, 2.7f) })
+            foreach (var (a, control, b) in pieces)
+                DrawNetworkEdge(ui, map, a, control, b, drawX, drawY, drawW, drawH, u0, v0, u1, v1, color, half);
+    }
+
+    /// <summary>Marks blocks that City Planner didn't put there: the ground around them stays as well, also when they are buried.</summary>
+    private void DrawInTheWay(UiDraw ui, DecodedMap map,
+        float drawX, float drawY, float drawW, float drawH, float u0, float v0, float u1, float v1, float u)
+    {
+        if (_preview is not { Ok: true, InTheWay: { Count: > 0 } there } || TotalWaypointCount() == 0) return;
+        var r = Math.Max(2.4f, 0.0026f * u);
+        foreach (var (x, z) in there)
+            if (WorldCellToScreen(map, x, z, drawX, drawY, drawW, drawH, u0, v0, u1, v1, out var sx, out var sy))
+                ui.DrawRect(UiLayer.Window, sx - r - 1.2f, sy - r - 1.2f, sx + r + 1.2f, sy + r + 1.2f, new Color(0, 0, 0, 210), 0, 0);
+        foreach (var (x, z) in there)
+            if (WorldCellToScreen(map, x, z, drawX, drawY, drawW, drawH, u0, v0, u1, v1, out var sx, out var sy))
+                ui.DrawRect(UiLayer.Window, sx - r, sy - r, sx + r, sy + r, ErrorCoral, 0, 0);
+    }
+
     private void DrawPlannedPlotsOverlay(
         UiDraw ui, PlannerClientConfig s, DecodedMap map,
         float drawX, float drawY, float drawW, float drawH,
@@ -737,25 +780,22 @@ internal sealed partial class PlannerMode
         if (!IsDraggingHandle && _activePlotPoints.Count > 0 && cursorCell is { } cur)
         {
             var target = new RoadPoint(cur.WorldX, cur.WorldZ);
-            if (PlotProfile.FromConfig(s) is { IsPond: true } drawn)
+            var drawn = PlotProfile.FromConfig(s);
+            List<RoadPoint> corners = s.PolygonPlots ? [.. _activePlotPoints] : PlotShape.FromRectangle(_activePlotPoints[0], target).Points;
+            if (s.PolygonPlots && corners[^1] != target) corners.Add(target);
+            DrawOutsideLine(ui, map, corners, drawn, drawX, drawY, drawW, drawH, u0, v0, u1, v1);
+            if (drawn.IsPond)
             {
-                List<RoadPoint> corners = s.PolygonPlots ? [.. _activePlotPoints] : PlotShape.FromRectangle(_activePlotPoints[0], target).Points;
-                if (s.PolygonPlots && corners[^1] != target) corners.Add(target);
                 if (corners.Count >= 3 && PlotGeometry.PolygonAreaCells(corners) >= 4f)
                 {
                     var shore = PondLine(corners, drawn);
                     for (var i = 0; i < shore.Count; i++)
-                        DrawGuideLine(ui, map, shore[i], shore[(i + 1) % shore.Count], drawX, drawY, drawW, drawH, u0, v0, u1, v1, White);
+                        DrawNetworkEdge(ui, map, shore[i], null, shore[(i + 1) % shore.Count], drawX, drawY, drawW, drawH, u0, v0, u1, v1, White, 1.5f);
                 }
             }
             if (!s.PolygonPlots)
             {
                 var a = _activePlotPoints[0];
-                var x0 = Math.Min(a.CellX, target.CellX);
-                var x1 = Math.Max(a.CellX, target.CellX);
-                var z0 = Math.Min(a.CellZ, target.CellZ);
-                var z1 = Math.Max(a.CellZ, target.CellZ);
-                var corners = new RoadPoint[] { new(x0, z0), new(x1, z0), new(x1, z1), new(x0, z1) };
                 for (var i = 0; i < 4; i++)
                     DrawGuideLine(ui, map, corners[i], corners[(i + 1) % 4], drawX, drawY, drawW, drawH, u0, v0, u1, v1, CreativeGreen);
 
@@ -763,7 +803,7 @@ internal sealed partial class PlannerMode
                 {
                     var wM = Math.Abs(target.CellX - a.CellX) * 0.5f;
                     var dM = Math.Abs(target.CellZ - a.CellZ) * 0.5f;
-                    DrawFloatingTag(ui, tx, ty, $"{wM:0.#} × {dM:0.#} m ({wM * dM:0.#} m²)", CreativeGreen, drawX, drawY, mapRight, mapBottom, u);
+                    DrawFloatingTag(ui, tx, ty, PlotSize(drawn, wM, dM), CreativeGreen, drawX, drawY, mapRight, mapBottom, u);
                 }
             }
             else
@@ -806,14 +846,13 @@ internal sealed partial class PlannerMode
 
             var isSel = _selPlanKind == SelectedPlanKind.Plot && _selPlanIdx == pi;
             var isEdgeHov = (_hoverPlanEdgeKind == SelectedPlanKind.Plot && _hoverPlanEdgeIdx == pi) || (_hoverKind == DragKind.PlotMove && _hoverChainIdx == pi);
-            var outlineCol = (_dragKind is DragKind.PlotCorner or DragKind.PlotMove or DragKind.PlotGate && _dragChainIdx == pi) || isSel
-                ? Gold
-                : isEdgeHov
-                    ? White
-                    : new Color(184, 242, 192, 210);
+            var outlineCol = isEdgeHov ? White : new Color(184, 242, 192, 210);
             var line = pp.Profile.IsPond ? PondLine(plot.Points, pp.Profile) : plot.Points;
-            for (var i = 0; i < line.Count; i++)
-                DrawGuideLine(ui, map, line[i], line[(i + 1) % line.Count], drawX, drawY, drawW, drawH, u0, v0, u1, v1, outlineCol);
+            if (isSel || (IsDraggingHandle && _dragChainIdx == pi && _dragKind is DragKind.PlotCorner or DragKind.PlotMove or DragKind.PlotGate))
+                DrawSelectedLine(ui, map, line.Select((a, i) => (a, (RoadPoint?)null, line[(i + 1) % line.Count])).ToList(), drawX, drawY, drawW, drawH, u0, v0, u1, v1);
+            else
+                for (var i = 0; i < line.Count; i++)
+                    DrawGuideLine(ui, map, line[i], line[(i + 1) % line.Count], drawX, drawY, drawW, drawH, u0, v0, u1, v1, outlineCol);
 
             if (_hoverKind == DragKind.PlotMove && _hoverChainIdx == pi && !IsDraggingHandle && !IsChoosing && (PadOnMap ? _padAt : ui.Pointer) is { } over)
                 DrawFloatingTag(ui, over.X, over.Y, Tell($"Drag to move {ItemName(pp)}"), Gold, drawX, drawY, mapRight, mapBottom, u);
@@ -856,13 +895,16 @@ internal sealed partial class PlannerMode
                 var isDragged = _dragKind == DragKind.PlotCorner && _dragChainIdx == pi && _dragIndex == ci;
                 var isHovered = _hoverKind == DragKind.PlotCorner && _hoverChainIdx == pi && _hoverIndex == ci;
                 var r = isDragged ? pinR * 1.45f : isHovered ? pinR * 1.3f : pinR;
-                var fill = isDragged || isHovered ? Gold : White;
-                var rim = isDragged || isHovered ? White : isSel ? Gold : CreativeGreen;
+                var fill = isSel || isDragged ? Selected : isHovered ? Gold : White;
+                var rim = isDragged || isHovered ? White : isSel ? SelectedRim : CreativeGreen;
 
                 ui.DrawRect(UiLayer.Window, wx - r - 1.5f, wy - r - 1.5f, wx + r + 1.5f, wy + r + 1.5f, new Color(0, 0, 0, 210), 2f, 0);
                 ui.DrawRect(UiLayer.Window, wx - r, wy - r, wx + r, wy + r, fill, 2f, 0);
                 ui.DrawRect(UiLayer.Window, wx - r - 1f, wy - r - 1f, wx + r + 1f, wy + r + 1f, rim, 2f, isDragged || isHovered || isSel ? 1.8f : 1.2f);
 
+                if (isDragged && plot.IsRectangle && n == 4)
+                    DrawFloatingTag(ui, wx, wy, PlotSize(pp.Profile, plot.Points.Max(q => q.CellX) * 0.5f - plot.Points.Min(q => q.CellX) * 0.5f,
+                        plot.Points.Max(q => q.CellZ) * 0.5f - plot.Points.Min(q => q.CellZ) * 0.5f), Selected, drawX, drawY, mapRight, mapBottom, u);
                 if (isHovered && !IsDraggingHandle)
                     DrawFloatingTag(ui, wx, wy, Tell($"Drag to reshape {ItemName(pp)}"), Gold, drawX, drawY, mapRight, mapBottom, u);
             }
@@ -977,10 +1019,14 @@ internal sealed partial class PlannerMode
             var isEdgeHov = _hoverPlanEdgeKind == SelectedPlanKind.Chain && _hoverPlanEdgeIdx == ci;
             if (!isSel && !isEdgeHov) continue;
 
-            var edgeCol = isEdgeHov || isSel ? White : new Color(Gold.R, Gold.G, Gold.B, 175);
-            var thick = isEdgeHov || isSel ? 2.6f : 1.7f;
+            if (isSel)
+            {
+                DrawSelectedLine(ui, map, Enumerable.Range(0, chain.SegmentCount).Select(si => (chain.Points[si], chain.ControlAt(si), chain.Points[si + 1])).ToList(),
+                    drawX, drawY, drawW, drawH, u0, v0, u1, v1);
+                continue;
+            }
             for (var si = 0; si < chain.SegmentCount; si++)
-                DrawNetworkEdge(ui, map, chain.Points[si], chain.ControlAt(si), chain.Points[si + 1], drawX, drawY, drawW, drawH, u0, v0, u1, v1, edgeCol, thick);
+                DrawNetworkEdge(ui, map, chain.Points[si], chain.ControlAt(si), chain.Points[si + 1], drawX, drawY, drawW, drawH, u0, v0, u1, v1, White, 2.6f);
         }
 
         DrawStageEnds(ui, map, drawX, drawY, drawW, drawH, u0, v0, u1, v1, u);
@@ -1003,8 +1049,8 @@ internal sealed partial class PlannerMode
                 var isJoin = _connectNode == wp;
                 var isActiveTail = ReferenceEquals(pc, _activeChain) && i == chain.Points.Count - 1;
                 var r = isDragged ? pinR * 1.45f : isHovered || isJoin ? pinR * 1.3f : isSel ? pinR * 1.12f : pinR;
-                var fill = isDragged || isHovered || isJoin ? Gold : isActiveTail ? AccentBlue : White;
-                var rim = isDragged || isHovered || isJoin || isActiveTail ? White : isSel ? Gold : pc.Profile.HasWater ? AccentBlue : GoldSoft;
+                var fill = isActiveTail && !(isDragged || isHovered || isJoin) ? AccentBlue : isSel || isDragged ? Selected : isHovered || isJoin ? Gold : White;
+                var rim = isDragged || isHovered || isJoin || isActiveTail ? White : isSel ? SelectedRim : pc.Profile.HasWater ? AccentBlue : GoldSoft;
 
                 ui.DrawRect(UiLayer.Window, wx - r - 1.5f, wy - r - 1.5f, wx + r + 1.5f, wy + r + 1.5f, new Color(0, 0, 0, 210), 2f, 0);
                 ui.DrawRect(UiLayer.Window, wx - r, wy - r, wx + r, wy + r, fill, 2f, 0);

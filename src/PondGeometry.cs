@@ -109,12 +109,14 @@ internal static class PondGeometry
     /// <summary>The highest cell of a surface at this height.</summary>
     public static int TopCell(float surface) => (int)MathF.Ceiling(surface - 0.001f) - 1;
 
-    /// <summary>The water ends below this cell: half a metre or less under the lowest place of the shore, or as far as it's lowered.</summary>
+    /// <summary>The water ends below this cell: half a metre or less under the lowest place of the shore, or as far as it's lowered.
+    /// A pool lies as high as the middle one of them, like a plot.</summary>
     /// <param name="shore">The heights of the ground along the shore.</param>
     public static int WaterLevel(List<float> shore, PlotProfile p)
     {
         if (shore.Count == 0) return -1;
         shore.Sort();
+        if (p.IsLevelPool) return TopCell(shore[shore.Count / 2]) - p.WaterDownCells;
         // Only a hole or a cliff at the edge gets closed with a wall. It would take the whole pond down with it.
         return Math.Max(TopCell(shore[0]), TopCell(shore[shore.Count / 2]) - DeepestCut) - p.WaterDownCells;
     }
@@ -158,11 +160,13 @@ internal static class PondGeometry
             }
         }
         var level = WaterLevel(shore, profile);
+        float? rim = profile.IsLevelPool ? level + profile.WaterDownCells + 1 : null;
 
         var heights = new Dictionary<(int X, int Z), float>(near.Count);
-        foreach (var ((x, z), (inside, ground)) in near)
+        foreach (var ((x, z), (inside, natural)) in near)
         {
             if (inside <= 0) continue;
+            var ground = rim ?? natural;
             heights[(x, z)] = inside <= Rim
                 ? MathF.Max(ground, profile.WaterDownCells < 0 ? level : level + 0.5f)
                 : HeightAt(Sloped(inside, x - first.CellX, z - first.CellZ, profile, sloped), ground, level, profile, wide);
@@ -183,11 +187,12 @@ internal static class PondGeometry
                 continue;
             }
             if (inside > 0 || !profile.TryClassifyPerimeterPreview(-inside, false, out var zone)) continue;
-            // What lies around the pond follows the ground.
+            // What lies around a pond follows the ground, but around a pool it's level.
+            var edge = rim ?? ground;
             var there = cols.TryGetValue((x, z), out var had);
             if (there && had.Part == PlotPart.None && had.PlotIndex != plotIndex) under.TryAdd((x, z), had);
             if (!there || had.Part == PlotPart.None)
-                cols[(x, z)] = new PlotColumnEntry(ground, -inside, false, false, zone, plotIndex, PadY: TopCell(ground), GroundY: level);
+                cols[(x, z)] = new PlotColumnEntry(edge, -inside, false, false, zone, plotIndex, PadY: TopCell(edge), GroundY: level, NaturalY: TopCell(ground));
         }
         return (MathF.Abs(area), around);
     }

@@ -160,6 +160,8 @@ public sealed class PlotProfile
     public bool IsPond => ShoreCells >= 0;
     /// <summary>How uneven a pond gets built: a straight edge has no bays.</summary>
     public int EdgeUneven => Straight ? 0 : Uneven;
+    /// <summary>A pool, straight or with upright walls, has one level all the way around, as a plot does. Else a pond's edge follows the ground.</summary>
+    public bool IsLevelPool => IsPond && (Straight || ShoreCells == 0);
     /// <summary>What lies around the plot has square corners, instead of ones that are as far from the plot everywhere.</summary>
     public bool SquareOutside => Straight && HasWater;
     public int PondDepthCells => Math.Clamp(-ElevationOffsetCells, MinPondCells, -MinOffsetCells);

@@ -69,6 +69,7 @@ internal sealed partial class RoadPlanner(
         public int CellsToCarve { get; init; }
         public int WaterCellsToFill { get; init; }
         public int BuildingConflicts { get; init; }
+        public IReadOnlyCollection<(int X, int Z)> InTheWay { get; init; } = []; // columns left as they are because of blocks there
         public int OutsideBaseColumns { get; init; }
         public float TotalLengthMetres { get; init; }
         public float MaxSlopePercent { get; init; }
@@ -221,14 +222,14 @@ internal sealed partial class RoadPlanner(
             log.Info($"player {player.Entity.Value}: {kindLabel} preview {eval.FootprintColumns} cols, " +
                      $"place {eval.CellsToPlace}, carve {eval.CellsToCarve}, water {eval.WaterCellsToFill}, " +
                      $"buildings {eval.BuildingConflicts}, mats {costLines.Count}, affordable {allAffordable}" +
-                     $" in {sw.Elapsed.TotalMilliseconds:0.0} ms");
+                     $" in {sw.Elapsed.TotalMilliseconds:0.0} ms{(eval.InTheWay.Count > 0 ? $", in the way at {string.Join(' ', eval.InTheWay.Take(8))}" : "")}");
         }
 
         return new RoadPreviewResult(
             seq, true, "", eval.Creative,
             eval.FootprintColumns, eval.CellsToPlace, eval.CellsToCarve, eval.WaterCellsToFill, eval.BuildingConflicts, eval.OutsideBaseColumns,
             eval.TotalLengthMetres, eval.MaxSlopePercent,
-            allAffordable, anyNeedsCraft, eval.WaterWarning, costLines);
+            allAffordable, anyNeedsCraft, eval.WaterWarning, costLines, InTheWay: [.. eval.InTheWay.Take(RoadPreviewResult.MaxInTheWay)]);
     }
 
     // ---- Build ----
@@ -2053,6 +2054,7 @@ internal sealed partial class RoadPlanner(
             CellsToCarve = cellsToCarve,
             WaterCellsToFill = waterCellsToFill,
             BuildingConflicts = buildingConflicts,
+            InTheWay = skipped,
             OutsideBaseColumns = outsideBase,
             TotalLengthMetres = metricPrimary,
             MaxSlopePercent = metricSecondary,

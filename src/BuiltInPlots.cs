@@ -245,6 +245,6 @@ internal sealed partial record PlotPreset
         [
             new("White Stone") { [Deck] = "Highly Polished Stone Block|Fancy Stone Block", [Trim] = "Red Marble Block|Fired Bricks Block", [Walk] = "Fancy Stone Block|Refined Stone Block" },
             new("Limestone") { [Deck] = "Limestone Block", [Trim] = "Fancy Stone Block", [Walk] = "Shell Limestone Block|Weathered Stone Block" },
-        ], lift: -4, shore: 3),
+        ], lift: -4, shore: 0),
     ];
 }

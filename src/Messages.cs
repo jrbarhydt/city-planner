@@ -329,9 +329,11 @@ public sealed record RoadPreviewResult(
     bool AnyNeedsCraft,
     string WaterWarning,
     List<MaterialCostLine> Materials,
-    PlanStage? Stage = null) : INetMessage<RoadPreviewResult>
+    PlanStage? Stage = null,
+    List<(int X, int Z)>? InTheWay = null) : INetMessage<RoadPreviewResult>
 {
     private const int MaxCostLines = 64;
+    public const int MaxInTheWay = 600;
 
     public void Encode(NetWriter w)
     {
@@ -368,6 +370,9 @@ public sealed record RoadPreviewResult(
         }
         w.Bool(Stage is not null);
         Stage?.Write(w);
+        var there = Math.Min(InTheWay?.Count ?? 0, MaxInTheWay);
+        w.UInt16((ushort)there);
+        for (var i = 0; i < there; i++) w.Int32(InTheWay![i].X).Int32(InTheWay[i].Z);
     }
 
     public static RoadPreviewResult Decode(ref NetReader r)
@@ -402,8 +407,10 @@ public sealed record RoadPreviewResult(
                 r.Int32(),
                 r.String(Names.MaxTextSent)));
         }
-        return new RoadPreviewResult(seq, ok, msg, creative, fp, place, carve, water, bldg, outside, len, slope, afford, craft, waterWarn, mats,
-            r.Bool() ? PlanStage.Read(ref r) : null);
+        var stage = r.Bool() ? PlanStage.Read(ref r) : null;
+        var there = new List<(int X, int Z)>();
+        for (var left = Math.Min((int)r.UInt16(), MaxInTheWay); left > 0; left--) there.Add((r.Int32(), r.Int32()));
+        return new RoadPreviewResult(seq, ok, msg, creative, fp, place, carve, water, bldg, outside, len, slope, afford, craft, waterWarn, mats, stage, there);
     }
 }
 

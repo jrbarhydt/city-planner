@@ -40,6 +40,8 @@ internal sealed class PlotColumn
             if (!box.OwnsLateral(col.SignedEdgeDistCells) || (p.IsPond && box.IsFluidOrAir)) continue;
             if (box.IsFluidOrAir ? col.Part is PlotPart.Post or PlotPart.StepWall : col.Part == PlotPart.Step || (col.InGate && box.MaxY > 1)) continue;
             Part(col, p, box);
+            // A pool on a slope is cut into the higher ground, all the way up.
+            if (p.IsPond && p.CarvePadAbove && col.NaturalY > col.PadY) Clear(col.PadY + box.MaxY, col.NaturalY);
         }
         var overMoat = Lining(col, p);
 

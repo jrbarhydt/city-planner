@@ -205,6 +205,47 @@ internal static class PlotGeometry
         return new PlotFootprint(cols, validPlots, totalArea, totalPerim) { UnderPonds = underPonds };
     }
 
+    /// <summary>The line around everything that lies outside a plot or pond, to show while it's drawn.</summary>
+    /// <param name="line">Its edge, either way around.</param>
+    /// <param name="square">Right-angled at the corners, instead of round.</param>
+    public static List<(float X, float Z)> OutsideLine(IReadOnlyList<(float X, float Z)> line, float margin, bool square)
+    {
+        var around = new List<(float X, float Z)>();
+        var n = line.Count;
+        var twice = 0f;
+        for (var i = 0; i < n; i++) twice += line[i].X * line[(i + 1) % n].Z - line[(i + 1) % n].X * line[i].Z;
+        var way = twice < 0 ? -1 : 1;
+        (float X, float Z) Out(int i)
+        {
+            var (a, b) = (line[i], line[(i + 1) % n]);
+            float dx = b.X - a.X, dz = b.Z - a.Z, length = float.Hypot(dx, dz);
+            return length < 1e-4f ? default : (dz / length * way, -dx / length * way);
+        }
+        for (var i = 0; i < n; i++)
+        {
+            var at = line[i];
+            var (before, after) = (Out((i + n - 1) % n), Out(i));
+            if (before == default || after == default) continue;
+            float cos = before.X * after.X + before.Z * after.Z, turn = (before.X * after.Z - before.Z * after.X) * way;
+            // To where the two sides meet, but not far out at a sharp corner.
+            var reach = MathF.Sqrt(2f / MathF.Max(0.01f, 1f + cos));
+            if (turn <= 0 || cos > 0.9f || (square && reach <= FurthestCorner))
+            {
+                float mx = before.X + after.X, mz = before.Z + after.Z, m = float.Hypot(mx, mz);
+                if (m > 1e-3f) around.Add((at.X + mx / m * margin * MathF.Min(reach, FurthestCorner), at.Z + mz / m * margin * MathF.Min(reach, FurthestCorner)));
+                continue;
+            }
+            float from = MathF.Atan2(before.Z, before.X), by = MathF.Atan2(turn, cos) * way;
+            const int steps = 6;
+            for (var k = 0; k <= steps; k++)
+            {
+                var (sin, c) = MathF.SinCos(from + by * k / steps);
+                around.Add((at.X + c * margin, at.Z + sin * margin));
+            }
+        }
+        return around;
+    }
+
     /// <summary>Where a gate ends up: its side, the middle measured along that side, and half its width, in cells.</summary>
     public readonly record struct GateSpot(int Edge, float Along, float Half, float X, float Z, float Ux, float Uz);
 
