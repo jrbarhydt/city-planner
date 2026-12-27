@@ -1,6 +1,8 @@
 # City Planner
 
-Plan and build roads across your Enshrouded bases from a top-down topographic map.
+Plan and build roads, canals, bridges, plots and ponds in your Enshrouded bases, from a map seen from above or in 3D. A mod for [Kiln](https://github.com/frostdev-ops/kiln).
+
+It is still being made: there is no version to download yet.
 
 ## Features
 
