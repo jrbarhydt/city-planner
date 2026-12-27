@@ -411,7 +411,6 @@ internal sealed partial class RoadPlanner(
     private async Task<(string? Stopped, long Changed, int Ticks)> Apply(BuildPatchSet patches, BuildOptions options, EntityId player, string what)
     {
         var waitTicks = 0;
-        _changes++;
         for (var ticks = 1; ; ticks++)
         {
             var progress = Build.ApplyPatches(patches, PatchBlocksPerTick, options);
@@ -645,7 +644,6 @@ internal sealed partial class RoadPlanner(
                     ? $"Crafted {totalCrafted} & built {metricLabel} ({totalPaid} items{waterBadge})."
                     : $"Built {metricLabel} ({totalPaid} items{waterBadge}).";
 
-            if (hasWaterFill) _ = WatchWater(eval.WaterRuns, player.Entity);
             if (!isFull) summary += " Not all of the water went in yet.";
             return new RoadBuildResult(seq, true, summary, eval.CellsToPlace, eval.CellsToCarve, totalPaid, UndoCount(player.Entity));
         }
@@ -2106,7 +2104,6 @@ internal sealed partial class RoadPlanner(
         if (registry.LockedOf(last.JournalId) is { } locked)
             return new RoadUndoResult(req.Seq, false, $"{locked} is locked. Unlock it to undo.", list.Count);
         var sw = Stopwatch.StartNew();
-        _changes++;
         // Only what the undo takes out of the world is given back: what was dug out since is in someone's bag already.
         var standing = new Dictionary<PaidCell, Voxel>();
         if (!await ReadCells(last.PaidCells, (cell, now) => { if (now.Material == cell.Material) standing[cell] = now; }))
