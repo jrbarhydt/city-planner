@@ -69,7 +69,8 @@ internal sealed partial class RoadPlanner(
         public int CellsToCarve { get; init; }
         public int WaterCellsToFill { get; init; }
         public int BuildingConflicts { get; init; }
-        public IReadOnlyCollection<(int X, int Z)> InTheWay { get; init; } = []; // columns left as they are because of blocks there
+        /// <summary>The columns with blocks that a player built there: up to which height they are left as they are, and the highest such block.</summary>
+        public IReadOnlyDictionary<(int X, int Z), (int UpTo, int Y, byte Material)> InTheWay { get; init; } = new Dictionary<(int X, int Z), (int UpTo, int Y, byte Material)>();
         public int OutsideBaseColumns { get; init; }
         public float TotalLengthMetres { get; init; }
         public float MaxSlopePercent { get; init; }
@@ -222,14 +223,14 @@ internal sealed partial class RoadPlanner(
             log.Info($"player {player.Entity.Value}: {kindLabel} preview {eval.FootprintColumns} cols, " +
                      $"place {eval.CellsToPlace}, carve {eval.CellsToCarve}, water {eval.WaterCellsToFill}, " +
                      $"buildings {eval.BuildingConflicts}, mats {costLines.Count}, affordable {allAffordable}" +
-                     $" in {sw.Elapsed.TotalMilliseconds:0.0} ms{(eval.InTheWay.Count > 0 ? $", in the way at {string.Join(' ', eval.InTheWay.Take(8))}" : "")}");
+                     $" in {sw.Elapsed.TotalMilliseconds:0.0} ms{(eval.InTheWay.Count > 0 ? $", in the way at {string.Join(' ', eval.InTheWay.Take(8).Select(b => $"({b.Key.X}, {b.Value.Y}, {b.Key.Z}: {b.Value.Material})"))}" : "")}");
         }
 
         return new RoadPreviewResult(
             seq, true, "", eval.Creative,
             eval.FootprintColumns, eval.CellsToPlace, eval.CellsToCarve, eval.WaterCellsToFill, eval.BuildingConflicts, eval.OutsideBaseColumns,
             eval.TotalLengthMetres, eval.MaxSlopePercent,
-            allAffordable, anyNeedsCraft, eval.WaterWarning, costLines, InTheWay: [.. eval.InTheWay.Take(RoadPreviewResult.MaxInTheWay)]);
+            allAffordable, anyNeedsCraft, eval.WaterWarning, costLines, InTheWay: [.. eval.InTheWay.Keys.Take(RoadPreviewResult.MaxInTheWay)]);
     }
 
     // ---- Build ----
@@ -1381,7 +1382,9 @@ internal sealed partial class RoadPlanner(
         var colWrites = new Dictionary<int, (Voxel Voxel, int OwnerSlot)>(32);
         var plotColumn = new PlotColumn();
         var waterCols = buildPatches ? new List<(int X, int Z, int YMin, int YMax)>() : null;
-        var skipped = new HashSet<(int X, int Z)>(); // columns left as they are because a player built there
+        // Where a player built: that column is left as it is, up to this height.
+        var inTheWay = new Dictionary<(int X, int Z), (int UpTo, int Y, byte Material)>();
+        bool Stays(int cx, int wy, int cz) => inTheWay.TryGetValue((cx, cz), out var there) && wy <= there.UpTo;
 
         // Per-item diff & footprint captures so each built chain/plot becomes an independently editable Network entry.
         List<PlannerRegistry.BuiltItemCapture>? chainCaptures = null;
@@ -1854,6 +1857,7 @@ internal sealed partial class RoadPlanner(
             // previously City Planner-built sidewalks, curbs, and quay walls (recorded in WorldData).
             // Bridges skip only the building voxels themselves instead of dropping the whole column, so skybridges and
             // roof-to-ground ramps connect onto rooftops and over parapets; the overlap still counts for the warning.
+            // Of blocks that lie buried, only they stay, and what is below them: not the ground on top of them.
             var hasBuildingConflict = false;
             var bLo = Math.Max(minY, checkLo);
             var bHi = Math.Min(maxY, checkHi);
@@ -1865,18 +1869,24 @@ internal sealed partial class RoadPlanner(
                     break;
                 }
             }
+            var lowest = int.MinValue; // nothing changes below this
             if (hasBuildingConflict)
             {
                 buildingConflicts++;
                 if (!isBridgePrimary)
                 {
-                    skipped.Add((cx, cz));
-                    continue;
+                    var top = maxY;
+                    while (!voxels[colOffset + (top - minY) * spanX].IsBuilding || IsOurs(cx, top, cz)) top--;
+                    var isBuried = top < maxY && IsSolid(voxels[colOffset + (top + 1 - minY) * spanX]);
+                    inTheWay.Add((cx, cz), (isBuried ? top : int.MaxValue, top, voxels[colOffset + (top - minY) * spanX].Material));
+                    if (!isBuried) continue;
+                    lowest = top + 1;
                 }
             }
 
             foreach (var (wy, entry) in colWrites)
             {
+                if (wy < lowest) continue;
                 var target = entry.Voxel;
                 var ownerSlot = entry.OwnerSlot;
                 var idx = colOffset + (wy - minY) * spanX;
@@ -1945,7 +1955,7 @@ internal sealed partial class RoadPlanner(
                 var wStart = -1;
                 for (var wy = waterLo; wy <= waterHi; wy++)
                 {
-                    var isWaterCell = wy < waterHi && (!colWrites.TryGetValue(wy, out var written) || written.Voxel.Material == 0);
+                    var isWaterCell = wy < waterHi && wy >= lowest && (!colWrites.TryGetValue(wy, out var written) || written.Voxel.Material == 0);
                     if (isWaterCell)
                     {
                         // Where there was only air nothing is dug, but removing the item must take the water out there too.
@@ -1964,7 +1974,7 @@ internal sealed partial class RoadPlanner(
 
             if (anyCarve)
             {
-                var cLo = Math.Max(minY, carveLo);
+                var cLo = Math.Max(Math.Max(minY, lowest), carveLo);
                 var cHi = Math.Min(maxY, carveHi);
                 for (var wy = cLo; wy <= cHi; wy++)
                 {
@@ -1991,7 +2001,7 @@ internal sealed partial class RoadPlanner(
         // Emit any leftover voxels from replaced Network entries that weren't overwritten by the replacement item.
         foreach (var ((rx, ry, rz), (worldOld, revTarget)) in pendingReverts)
         {
-            if (skipped.Contains((rx, rz)) || IsAsBefore(worldOld, revTarget)) continue;
+            if (Stays(rx, ry, rz) || IsAsBefore(worldOld, revTarget)) continue;
             if (!IsSolid(revTarget)) cellsToCarve++;
             patches?.Add(new CellPos(rx, ry, rz), revTarget, worldOld);
         }
@@ -2002,7 +2012,7 @@ internal sealed partial class RoadPlanner(
             // What stays of a replaced item belongs to the one that replaces it.
             foreach (var (rid, cells) in taken.Reverts)
                 foreach (var d in cells)
-                    if (skipped.Contains((d.X, d.Z))) staying.Add((rid, d));
+                    if (Stays(d.X, d.Y, d.Z)) staying.Add((rid, d));
             foreach (var (rid, d) in staying)
             {
                 var chain = chains.FindIndex(c => c.ReplacingEntryId == rid);
@@ -2054,7 +2064,7 @@ internal sealed partial class RoadPlanner(
             CellsToCarve = cellsToCarve,
             WaterCellsToFill = waterCellsToFill,
             BuildingConflicts = buildingConflicts,
-            InTheWay = skipped,
+            InTheWay = inTheWay,
             OutsideBaseColumns = outsideBase,
             TotalLengthMetres = metricPrimary,
             MaxSlopePercent = metricSecondary,
