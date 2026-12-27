@@ -936,8 +936,28 @@ internal sealed partial class RoadPlanner(
         var ours = new BitArray(voxels.Length);
         var shared = new BitArray(voxels.Length);
         registry.Mark(new CellBox(minX, minY, minZ, spanX, sizeY, spanZ), replacedIds, ours, shared);
+        // A block that the replaced item had taken the place of is dug out as its own are, also where only ground was put there.
+        foreach (var ((x, y, z), (_, before)) in pendingReverts)
+            if (before.IsBuilding) ours[((z - minZ) * sizeY + y - minY) * spanX + x - minX] = true;
         bool IsOurs(int cx, int cy, int cz) =>
             cy >= minY && cy <= maxY && ours[((cz - minZ) * sizeY + cy - minY) * spanX + cx - minX];
+
+        // Whether the ground around a player's block is as high as the block, on two sides at least: on a slope it isn't on the others.
+        bool IsInTheGround(int cx, int cz, int top)
+        {
+            var sides = 0;
+            foreach (var (dx, dz) in (ReadOnlySpan<(int, int)>)[(1, 0), (-1, 0), (0, 1), (0, -1)])
+                for (int x = cx - minX + dx, z = cz - minZ + dz; x >= 0 && z >= 0 && x < spanX && z < spanZ; x += dx, z += dz)
+                {
+                    var isBlock = false; // more of the same thing
+                    for (var y = Math.Max(minY, top - 1); y <= Math.Min(maxY, top + LowestRoomCells) && !isBlock; y++)
+                        isBlock = voxels[(z * sizeY + y - minY) * spanX + x].IsBuilding && !IsOurs(x + minX, y, z + minZ);
+                    if (isBlock) continue;
+                    if (surfaceY[z * spanX + x] >= top + 1) sides++;
+                    break;
+                }
+            return sides >= 2;
+        }
 
         // Detect existing built canals (from PlannerRegistry — works even if dry/shallow!) AND live water
         // (Queries.WaterAt — covers natural water / older builds) so connecting canals always lock onto the
@@ -1327,6 +1347,10 @@ internal sealed partial class RoadPlanner(
                 return false;
             }
             foreach (var item in built) Meets(item.Chain, item.Plot, false);
+            // What lies around a pool is cut into higher ground, and would open the water that is there.
+            foreach (var (key, col) in plotFp.Columns ?? [])
+                if (col is { InsidePlot: false, Part: PlotPart.None } && plots[col.PlotIndex].Profile.IsLevelPool && col.NaturalY > col.PadY &&
+                    (ponds.Contains(key) || others.Contains(key))) return true;
             foreach (var pond in plots.Skip(ownPlots)) Meets(null, pond, false);
             // One at a time: each one's own columns must not count against it.
             return plots.Take(ownPlots).Any(p => Meets(null, p, true)) || chains.Exists(c => Meets(c, null, true));
@@ -1880,7 +1904,15 @@ internal sealed partial class RoadPlanner(
                 while (!voxels[colOffset + (top - minY) * spanX].IsBuilding || IsOurs(cx, top, cz)) top--;
                 // A gap that is too low to stand in doesn't make it a room.
                 var isCovered = waterHi > waterLo && top < waterHi;
-                for (var wy = top + 1; wy <= Math.Min(maxY, top + LowestRoomCells) && !isCovered; wy++) isCovered = IsSolid(voxels[colOffset + (wy - minY) * spanX]);
+                if (!isCovered)
+                {
+                    int lowestOver = int.MaxValue, highestOver = top;
+                    for (var wy = top + 1; wy <= maxY; wy++)
+                        if (IsSolid(voxels[colOffset + (wy - minY) * spanX])) (lowestOver, highestOver) = (Math.Min(lowestOver, wy), wy);
+                    // A little ground on a block that stands out is a bed or a roof garden, not a hill.
+                    var standsOut = top >= carveLo && top <= carveHi && !(colWrites.TryGetValue(top, out var own) && own.Voxel.Material != 0);
+                    isCovered = lowestOver <= top + LowestRoomCells && !(standsOut && highestOver <= top + LowestRoomCells && !IsInTheGround(cx, cz, top));
+                }
                 lowest = isCovered ? top + 1 : int.MaxValue;
                 while (isCovered && lowest > minY && colWrites.TryGetValue(lowest - 1, out var floor) && floor.Voxel.Material != 0 &&
                        voxels[colOffset + (lowest - 1 - minY) * spanX].IsBuilding && !IsOurs(cx, lowest - 1, cz)) lowest--;

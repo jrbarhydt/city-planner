@@ -273,7 +273,7 @@ internal sealed partial class PlannerMode
 
     private void SetLocked(long entry, bool locked)
     {
-        if (_building || !CanLock(entry)) return;
+        if (_building || (locked && !CanLock(entry))) return;
         if (locked && IsAsBuilt(entry)) EndEditing(config.Value);
         _networkItems = [.. _networkItems.Select(i => i.EntryId == entry ? i with { Locked = locked } : i)];
         var request = new NetworkLockRequest(entry, locked);
@@ -304,7 +304,7 @@ internal sealed partial class PlannerMode
             g.Tooltip(item.Locked ? $"Unlock {name}" : $"Lock {name}");
             if (!hit.Clicked) continue;
             SetLocked(item.EntryId, !item.Locked);
-            if (item.Locked) SelectBuiltNetworkItem(item.EntryId);
+            if (item.Locked && !IsEntryBeingEdited(item.EntryId)) SelectBuiltNetworkItem(item.EntryId);
             return;
         }
     }
@@ -402,28 +402,32 @@ internal sealed partial class PlannerMode
             g.Icon(ToolIcons[(int)tool], x + 28, at + rowH / 2 - 1, 23, locked ? ToolColors[(int)tool].WithAlpha(110) : ToolColors[(int)tool]);
             var used = g.Text(ItemName(item), x + 48, at + rowH / 2 - 1, 18, locked ? GameLook.Muted : GameLook.Ink, bold: true) + 10;
             var state = layer.Planned is null ? "" : ReplacingId(item) != 0 ? "Changed" : "Planned";
-            var stateW = state.Length > 0 ? g.Text(state, x + w - 14, at + rowH / 2 - 1, 15.5f, GameLook.Gold, align: 1) + 10 : side + 4;
+            // What is planned has no padlock, unless the built one that it changes was locked in the meantime.
+            var entry = layer.Planned is null ? layer.Entry : FindNetworkItem(ReplacingId(item)) is { Locked: true } shut ? shut.EntryId : 0;
+            var lockW = entry != 0 ? side : 0;
+            var stateW = state.Length > 0 ? g.Text(state, x + w - 14 - lockW, at + rowH / 2 - 1, 15.5f, GameLook.Gold, align: 1) + 10 + lockW : side + 4;
             var style = (item as PlannedChain)?.StyleName ?? ((PlannedPlot)item).StyleName;
             g.Text(style, x + 48 + used, at + rowH / 2 - 1, 16, GameLook.Muted, maxW: w - 48 - used - stateW - 10);
             if (hit.Clicked && !locked) chosen = layer;
-            if (layer.Planned is not null) continue;
+            if (entry == 0) continue;
 
+            var isShut = locked || layer.Planned is not null;
             float bx = x + w - side - 2, by = at + 3;
             var press = g.Hit($"A.lock.{i}", bx, by, side - 4, rowH - 8);
-            g.Tooltip(locked ? "Unlock" : "Lock: it can't be selected, changed or undone");
+            g.Tooltip(isShut ? "Unlock" : "Lock: it can't be selected, changed or undone");
             if (press.Hovered || press.Focused)
             {
                 inMenu = layer;
                 g.Rect(bx, by, side - 4, rowH - 8, GameLook.Hover);
             }
             if (press.Focused) g.Outline(bx, by, side - 4, rowH - 8, GameLook.Gold, 2);
-            g.Icon(locked ? Icon.Lock : Icon.Unlock, bx + side / 2 - 2, by + rowH / 2 - 4, 21, locked ? GameLook.Gold : press.Hovered ? GameLook.Ink : GameLook.Caption);
-            if (press.Clicked) turned = (layer.Entry, !locked);
+            g.Icon(isShut ? Icon.Lock : Icon.Unlock, bx + side / 2 - 2, by + rowH / 2 - 4, 21, isShut ? GameLook.Gold : press.Hovered ? GameLook.Ink : GameLook.Caption);
+            if (press.Clicked) turned = (entry, !isShut);
         }
         ui.EndChild();
         _layerInMenu = inMenu;
 
-        if (turned is var (entry, on)) SetLocked(entry, on);
+        if (turned is var (turnedEntry, on)) SetLocked(turnedEntry, on);
         else if (chosen is { } layer) (_layerMenu, _layerInMenu) = (null, null);
         else if (_pressed && !PointerIn(x, y, w, h)) CloseLayerMenu();
         if (chosen is { } select) Select(select);

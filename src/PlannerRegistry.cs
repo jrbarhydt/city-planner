@@ -122,6 +122,10 @@ internal sealed class PlannerRegistry(Logger log)
     private readonly Dictionary<long, List<NetworkRecord>> _removedByJournal = [];
     private readonly Dictionary<long, List<FootprintRecord>> _removedFootprintsByJournal = [];
     private readonly Dictionary<long, List<(NetworkRecord Was, NetworkRecord Now)>> _changedByJournal = [];
+    // Kiln counts builds from 1 each time the game starts, but what was built stays with the world. So there each build has a number
+    // of its own, and an undo finds only what was built since the start.
+    private readonly Dictionary<long, long> _builds = [];
+    private long _lastBuild;
     private long _nextLocalId = 1;
 
     /// <summary>
@@ -213,7 +217,7 @@ internal sealed class PlannerRegistry(Logger log)
         var cells = new Dictionary<(int X, int Y, int Z), StoredVoxelDiff>();
         if (journalId == 0 || _removedByJournal.ContainsKey(journalId)) return [];
         // The newest first: a pond's cells had the plot's before, and that one's had the ground.
-        foreach (var (_, list) in TakeOut([.. _networkCache.Values.Where(r => r.JournalId == journalId).Select(r => r.Id)]).Reverts)
+        foreach (var (_, list) in TakeOut([.. BuiltBy(journalId).Select(r => r.Id)]).Reverts)
             foreach (var d in list)
                 cells[(d.X, d.Y, d.Z)] = cells.TryGetValue((d.X, d.Y, d.Z), out var above) ? above with { Old = d.Old } : d;
         return [.. cells.Values];
@@ -284,8 +288,11 @@ internal sealed class PlannerRegistry(Logger log)
     public string? LockedOf(long journalId)
     {
         EnsureLoaded();
-        return journalId == 0 ? null : _networkCache.Values.FirstOrDefault(r => r.JournalId == journalId && r.Locked)?.StyleName;
+        return BuiltBy(journalId).FirstOrDefault(r => r.Locked)?.StyleName;
     }
+
+    private IEnumerable<NetworkRecord> BuiltBy(long journalId) =>
+        _builds.TryGetValue(journalId, out var build) ? _networkCache.Values.Where(r => r.JournalId == build) : [];
 
     public bool TryGetRecord(long entryId, out NetworkRecord? record)
     {
@@ -491,9 +498,11 @@ internal sealed class PlannerRegistry(Logger log)
             if (changed.Count > 0) _changedByJournal[journalId] = changed;
         }
 
+        var build = 0L;
+        if (journalId != 0 && !_builds.TryGetValue(journalId, out build)) _builds[journalId] = build = ++_lastBuild;
         foreach (var cap in captures)
         {
-            if (PackNetworkRecord(_nextLocalId, journalId, cap) is not { } rec) continue;
+            if (PackNetworkRecord(_nextLocalId, build, cap) is not { } rec) continue;
             _nextLocalId++;
             cap.EntryId = rec.Id;
             _networkCache[rec.Id] = rec;
@@ -562,7 +571,8 @@ internal sealed class PlannerRegistry(Logger log)
                 Swap(now, was, netBook);
             }
 
-        var gone = _networkCache.Values.Where(r => r.JournalId == journalId).ToList();
+        var gone = BuiltBy(journalId).ToList();
+        _builds.Remove(journalId);
         // Another player may have built on it in the meantime.
         Change(TakeOut([.. gone.Select(r => r.Id)]).Changed, netBook);
         foreach (var rec in gone)
@@ -570,7 +580,7 @@ internal sealed class PlannerRegistry(Logger log)
             _networkCache.Remove(rec.Id);
             _rawCells.Remove(rec);
         }
-        netBook?.Entries.RemoveAll(e => e.JournalId == journalId);
+        netBook?.Entries.RemoveAll(e => gone.Exists(g => g.Id == e.Id));
         foreach (var rec in restoredEntries ?? [])
         {
             _networkCache[rec.Id] = rec;
@@ -578,9 +588,9 @@ internal sealed class PlannerRegistry(Logger log)
         }
 
         if (netBook is not null) WorldData.Set(NetworkKey, netBook);
-        if (fpBook is not null && fpBook.Records.RemoveAll(r => r.JournalId == journalId) + (restoredFootprints?.Count ?? 0) > 0)
+        if (fpBook is not null && restoredFootprints is { Count: > 0 })
         {
-            fpBook.Records.AddRange(restoredFootprints ?? []);
+            fpBook.Records.AddRange(restoredFootprints);
             WorldData.Set(FootprintsKey, fpBook);
             ReadOldFootprints(fpBook);
         }
@@ -595,6 +605,7 @@ internal sealed class PlannerRegistry(Logger log)
 
         var tellFailure = _loadedWorldId != currentWorld;
         _loaded = true;
+        if (_loadedWorldId is not null) _builds.Clear();
         _loadedWorldId = currentWorld; // null until a new world is saved for the first time
         _oldColumns.Clear();
         _withoutCells.Clear();
@@ -617,6 +628,7 @@ internal sealed class PlannerRegistry(Logger log)
                         (e.MinX, e.MaxX, e.MinZ, e.MaxZ) = b;
                     _networkCache[e.Id] = e;
                     if (e.Id >= _nextLocalId) _nextLocalId = e.Id + 1;
+                    _lastBuild = Math.Max(_lastBuild, e.JournalId);
                 }
                 if (_networkCache.Count > 0)
                     log.Info($"loaded {_networkCache.Count} City Planner network item(s) from WorldData");
