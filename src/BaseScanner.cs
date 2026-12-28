@@ -450,7 +450,7 @@ internal sealed class BaseScanner(MaterialCatalog catalog, Scheduler scheduler, 
         var off = (wz * width + wx) * 4;
         var hq = (ushort)(raw[off] | (raw[off + 1] << 8));
         if (hq == 0) return false;
-        var cellY = minY + (hq - 1) / 4;
+        var cellY = minY + (hq - 2) / 4; // the highest one with ground in it
         var above = Build.CenterOf(new CellPos(minX + wx, cellY + 1, minZ + wz));
         try
         {
