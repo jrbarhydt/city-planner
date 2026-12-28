@@ -327,6 +327,7 @@ internal sealed partial class PlannerMode
         if (material == 0) return;
         _search = "";
         if (_materials?.FirstOrDefault(m => m.MaterialId == material) is { } found && !IsOnTab(s, found, _filter)) _filter = MaterialFilter.All;
+        if (BiomeShown(s) is { Length: > 0 } biome && BiomeRank(material, biome) == 2) _biome = EveryBiome;
         _shownMaterial = material;
         _showMaterial = true;
         _shownAt = Environment.TickCount64;

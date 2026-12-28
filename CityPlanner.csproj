@@ -47,7 +47,10 @@
       <ModAsset Include="$(OutDir)assets\**" />
       <ModBlock Include="$(OutDir)blocks\**" />
       <ModTexture Include="$(OutDir)textures\**" />
+      <!-- Only for going through the materials: the filter by biome is there while this file is. KilnPack leaves it out. -->
+      <ModReview Include="review\biomes.txt" Condition="Exists('review\biomes.txt')" />
     </ItemGroup>
+    <Copy SourceFiles="@(ModReview)" DestinationFolder="$(KilnDir)\mods\$(KilnModId)\review" Condition="'@(ModReview)' != ''" />
     <Copy SourceFiles="@(ModFile)" DestinationFolder="$(KilnDir)\mods\$(KilnModId)" />
     <Copy SourceFiles="@(ModAsset)" DestinationFolder="$(KilnDir)\mods\$(KilnModId)\assets\%(RecursiveDir)" Condition="'@(ModAsset)' != ''" />
     <Copy SourceFiles="@(ModBlock)" DestinationFolder="$(KilnDir)\mods\$(KilnModId)\blocks\%(RecursiveDir)" Condition="'@(ModBlock)' != ''" />

@@ -33,7 +33,7 @@ internal sealed partial class PlannerMode
         const float midX = 428;
         var rightX = _w - 24 - RightW - 36;
         var midW = rightX - 12 - midX;
-        var materialsH = Math.Clamp((_bottom - PanelTop) * 0.33f, 306, 380);
+        var materialsH = Math.Clamp((_bottom - PanelTop) * 0.33f, 306, 380) + BiomeRowH;
         if (!DrawStylePanel(s, d)) return;
         DrawCrossSectionPanel(s, d, midX, PanelTop, midW, _bottom - PanelTop - materialsH - 12);
         DrawMaterialsPanel(s, d, midX, _bottom - materialsH, midW, materialsH, creative);
@@ -655,7 +655,7 @@ internal sealed partial class PlannerMode
             g.Outline(at, rowY, 42, 42, m == has ? GameLook.Gold : GameLook.FieldEdge, m == has ? 2 : 1);
             g.ItemIcon(FindMaterialItemId(m), at + 21, rowY + 21, 32);
             if (hit.Focused) g.FocusRing(at, rowY, 42, 42);
-            g.Tooltip(ResolveMaterialName(m));
+            g.Tooltip(NameWithBiomes(m));
             if (hit.Clicked && !_quickTwice)
             {
                 if (m != has) use = m;
@@ -696,22 +696,27 @@ internal sealed partial class PlannerMode
         // ---- all of them ----
         _shownMaterials.Clear();
         var query = _search.Trim();
+        var biome = BiomeShown(s);
         if (_materials is { } all)
         {
             foreach (var m in all)
             {
                 if (!IsOnTab(s, m, _filter)) continue;
                 if (!creative && !IsMaterialAllowed(m.MaterialId)) continue;
+                if (biome.Length > 0 && BiomeRank(m.MaterialId, biome) == 2) continue;
                 if (query.Length > 0 && !ResolveMaterialName(m.MaterialId).Contains(query, StringComparison.OrdinalIgnoreCase)) continue;
                 _shownMaterials.Add(m);
             }
         }
-        var gridY = rowY + 52;
+        if (biome.Length > 0) OwnFirst(_shownMaterials, biome);
+        if (_blockBiomes is not null) DrawBiomeRow(s, ix, rowY + 50, iw);
+        var gridY = rowY + 52 + BiomeRowH;
         var gridH = y + h - 20 - gridY;
         if (_shownMaterials.Count == 0)
         {
             g.Wrapped(_materials is null ? "Loading materials..."
                     : query.Length > 0 ? $"Nothing is called \"{query}\"."
+                    : biome.Length > 0 ? $"There are none of {biome} here."
                     : _filter == MaterialFilter.Favorites ? g.Pad ? "No favorites yet. Choose a material on another tab and press Y to mark it."
                         : "No favorites yet. Point at a material and click its star, or press F."
                     : "You haven't learned any of these yet. In Creative you can use them all.",
@@ -736,6 +741,7 @@ internal sealed partial class PlannerMode
             float cx = ix + i % columns * (cellW + gap), cy = top + i / columns * (cellH + gap);
             var star = StarHit($"D.material.{m.MaterialId}.star", cx + cellW - 27, cy + 1);
             var hit = g.Hit($"D.material.{m.MaterialId}", cx, cy, cellW, cellH);
+            if (_blockBiomes is not null) g.Tooltip(NameWithBiomes(m.MaterialId));
             if (hit.Clicked && m.MaterialId != has) use = m.MaterialId;
             if (star || (_favoritePressed && (hit.Hovered || hit.Focused))) marked = m.MaterialId;
             var shown = m.MaterialId == _shownMaterial;

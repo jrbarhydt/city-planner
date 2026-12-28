@@ -89,6 +89,7 @@ public sealed class CityPlannerMod : Mod
         if (_mode is not null)
         {
             _mode.Load(Context.DataDirectory);
+            if (Context.Files.Exists(PlannerMode.ReviewFile)) _mode.LoadReview(System.Text.Encoding.UTF8.GetString(Context.Files.ReadAllBytes(PlannerMode.ReviewFile)));
             Events.On<RenderFrameEvent>(_ => _mode.Follow());
             Events.On<RenderFrameEvent>(_mode.OnRenderFrame);
             Events.On<RenderFrameEvent>(_mode.DrawUnderShoppingList);

@@ -69,7 +69,7 @@ internal sealed partial class PlannerMode
         const float midX = 428;
         var rightX = _w - 24 - RightW - 36;
         var midW = rightX - 12 - midX;
-        var lowH = Math.Clamp((_bottom - PanelTop) * 0.33f, 306, 380);
+        var lowH = Math.Clamp((_bottom - PanelTop) * 0.33f, 306, 380) + BiomeRowH;
         DrawInteriorsPanel(s);
 
         var plot = PlotProfile.FromConfig(s);
