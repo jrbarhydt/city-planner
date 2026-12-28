@@ -8,9 +8,10 @@ An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what t
   - *Then, cloisters:* an arcade around the inside of a plot, open to the garden in the middle.
 - **Interiors of plots:** A plot is a style (its edge) with a variant, and an interior (what lies inside) with a variant of its own.
   - *The split* (built and tried out): Plain, Flower Border and the three ponds can go into every plot style. "Same as Style" takes the plot's materials. The style "Plain" has no edge, and the ponds that were styles before are now that style with a pond in it.
-  - *The interior designer* (built, not played yet): the page Interior, where an interior is made of pieces that fit themselves to the plot: paths to the gates, in a cross or in a ring, borders, beds, crop rows, water, raised beds, graves, a plaza and a building site. Gardens, water, farms, a graveyard and a square come with it. What is made there is saved as an interior.
+  - *The interior designer* (built and played): the page Interior, where an interior is made of pieces that fit themselves to the plot: paths to the gates, in a cross or in a ring, borders, beds, crop rows, water, raised beds, graves, a plaza and a building site. Gardens, water, farms, a graveyard and a square come with it. What is made there is saved as an interior.
+  - *Covered buildings and pergolas* (built, not played yet): a flat roof, a gable roof, a vault or a pagoda, on posts, arches or walls, that other pieces can lie under, and beams with leaves over the paths. With them come Pergola Walk, Pagoda Garden, Water Pavilion, Vaulted Bathhouse, Mausoleum and Covered Market, and the Farmyard has a barn and the Churchyard a chapel.
+  - *Then, cloisters* (above).
   - *Then, a brush* for what the pieces can't do, by hand on one plot.
-  - *Then, covered buildings* that other pieces can stand under: a pagoda, a flat roof, a vaulted bathhouse, and pergolas over paths. Also a chapel and outbuildings.
   - *Later:* a floor that isn't leveled ("Natural Ground"), and trees.
 - **Find a route:** Click where a road starts and ends, and get a curved road that goes around buildings, water and steep ground, to change by hand afterwards. The map already knows heights, buildings and water.
   - *To find out:* how much of a detour is worth a gentler slope. Maybe a choice between short and gentle.
@@ -40,6 +41,7 @@ An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what t
 - Live 3D bird's-eye view (`Kiln.Camera`) with planning, Info Views and the snap grid drawn over the real base.
 
 ## Open Ideas
+- **A road through a plot in the same plan:** Built one after another, a road cuts the walls and hedges that it runs through. Planned together, they stay standing across the road. The roofs of covered buildings make room already.
 - **More for building in parts:** Choose what is built first, and an undo that brings the plan back after any build, not only after a part.
 - **Closing a crossing:** When one of two crossing roads is deleted, the other keeps the opening in its curbs and sidewalks until it is changed and built again. Offer to close it, or close it at once.
 - **Things that are built keep each other whole:** Two cases still cut into what is there. A plot that is changed goes over the roads and bridges that run across it; they come back only when they are built again, also when they are locked. A canal that is dug under a finished low bridge cuts the bridge's deck. Layers (below) would solve both.

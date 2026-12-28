@@ -26,6 +26,7 @@ internal sealed partial class PlannerMode
     private PieceDrag? _pieceDrag;
     private (Vector2 At, int Piece) _pieceClicked = (new(float.NaN), NoPiece); // the last click, and what it chose
     private bool _showsOtherPlots;   // instead of the materials
+    private bool _hidesRoofs;        // in the picture
     private TryShape _tryShape;
     private int _tryWidth = 26, _tryDepth = 18; // in metres
     private int _tryGates = 0b0101;  // one bit for each side: south, east, north, west
@@ -48,7 +49,9 @@ internal sealed partial class PlannerMode
         (PieceKind.Water, "Water", "A pond, a bathing pool or a basin"),
         (PieceKind.Planter, "Raised Bed", "A bed with an edge that stands on the floor"),
         (PieceKind.Graves, "Graves", "Rows of graves, each with a stone"),
-        (PieceKind.Site, "Building Site", "Level ground for your own building. Everything else goes around it."),
+        (PieceKind.Roof, "Building", "A roof on posts, arches or walls. Other pieces can lie under it."),
+        (PieceKind.Pergola, "Pergola", "Beams with leaves over the paths"),
+        (PieceKind.Site, "Site", "Level ground for your own building. Everything else goes around it."),
     ];
 
     private static string GroupName(InteriorGroup group) => group switch
@@ -245,6 +248,8 @@ internal sealed partial class PlannerMode
         PieceKind.Beds or PieceKind.Rows or PieceKind.Graves => 4,
         PieceKind.Edging => 5,
         PieceKind.Plaza => 6,
+        PieceKind.Roof => 8,
+        PieceKind.Pergola => 9,
         _ => 7,
     };
 
@@ -263,10 +268,25 @@ internal sealed partial class PlannerMode
             made.Place = PiecePlace.Corners;
             made[PieceNumber.Size] = 20;
         }
+        // A pond or a raised bed that is selected gets the roof, and so does a path the pergola.
+        if (made.IsOverhead && _piece >= 0 && layout.CanStandOver(made, _piece)) made[PieceNumber.Over] = _piece + 1;
         var at = layout.Pieces.FindLastIndex(p => RankOf(p.Kind) <= RankOf(kind)) + 1;
-        layout.Pieces.Insert(at, made);
+        layout.Insert(at, made);
+        FillBlocks(s, layout, made);
         _piece = at;
         ApplyLayout(s, layout);
+    }
+
+    /// <summary>One that was kept by a version without this piece has no blocks for it.</summary>
+    private void FillBlocks(PlannerClientConfig s, InteriorLayout layout, InteriorPiece piece)
+    {
+        if (!piece.Uses.Any(fill => fill != Fill.Water && layout[fill] == 0)) return;
+        var plot = PlotProfile.FromConfig(s);
+        var edge = EdgeInHand(s);
+        var look = PlainFloor(s, plot, edge);
+        var fills = FillsOf(s, look, edge, ChoiceOf(s, PlannerTool.Interiors, look.Style, look.Variant).Plot!, layout.Floor);
+        foreach (var fill in piece.Uses)
+            if (fill != Fill.Water && layout[fill] == 0) layout[fill] = fills(fill);
     }
 
     private static bool CanAddPiece(InteriorLayout layout, PieceKind kind) =>
@@ -283,7 +303,7 @@ internal sealed partial class PlannerMode
             Say("The floor is always there. Choose a piece to delete it.");
             return;
         }
-        layout.Pieces.RemoveAt(_piece);
+        layout.RemoveAt(_piece);
         _piece = Math.Min(_piece, layout.Pieces.Count - 1);
         ApplyLayout(s, layout);
     }
@@ -374,7 +394,7 @@ internal sealed partial class PlannerMode
             return OnTrial(both, TryShape.Rectangle, 26, 16, 0b1111);
         }
         g.Rect(x, y, w, h, GameLook.Page);
-        if (_pictures.Get(g.Ui, $"small {MathF.Round(wide * g.K)} {ShapeOf(inside)}", Plot, wide * g.K, aspect, small: true) is not { Image: { } image } made) return;
+        if (_pictures.Get(g.Ui, $"small {MathF.Round(wide * g.K)} {ShapeOf(inside)}", Plot, wide * g.K, aspect, small: true, RoofView.Solid) is not { Image: { } image } made) return;
         // As much of it as fits the place, from its middle.
         var has = made.Width / (float)made.Depth;
         float cutX = has > w / h ? (1 - w / h / has) / 2 : 0, cutY = has < w / h ? (1 - has / (w / h)) / 2 : 0;
@@ -420,7 +440,7 @@ internal sealed partial class PlannerMode
     {
         var wide = w * _g.K * (rough ? 0.5f : 1);
         var key = $"{(int)wide} {(int)(h * _g.K)} {string.Join(' ', plot.Shape.Points.Select(p => $"{p.CellX},{p.CellZ}"))} {plot.Shape.FormatGates()} {plot.Profile.FormatData(named: false)}";
-        return _pictures.Get(_g.Ui, key, () => plot, wide, w / h, small: false)!;
+        return _pictures.Get(_g.Ui, key, () => plot, wide, w / h, small: false, _hidesRoofs ? RoofView.Hidden : RoofView.Through)!;
     }
 
     private PlotPicture DrawFromAbovePanel(PlannerClientConfig s, PlotProfile plot, InteriorLayout layout, bool isPond, float x, float y, float w, float h)
@@ -468,7 +488,7 @@ internal sealed partial class PlannerMode
         else g.Text(isPond && plot.Pond is not null && !picture.Made.Columns.Values.Any(c => c.Inner) ? $"{size}The plot is too small for this pond." : $"{size}Everything fits.", ix, noteY, 17, GameLook.Sub, maxW: iw);
 
         // ---- adding a piece ----
-        const int columns = 7;
+        const int columns = 8;
         var addW = (iw - (columns - 1) * addGap) / columns;
         for (var i = 0; i < AddablePieces.Length; i++)
         {
@@ -480,11 +500,11 @@ internal sealed partial class PlannerMode
             if (hit.Hovered) g.Rect(bx, by, addW, addH, GameLook.Ink.WithAlpha(hit.Held ? (byte)12 : (byte)32));
             g.Outline(bx, by, addW, addH, GameLook.StepEdge);
             if (hit.Focused) g.FocusRing(bx, by, addW, addH);
-            var color = InteriorPicture.Shown(PieceRules.For(kind).Fills[0]);
-            var lw = Math.Min(addW - 38, g.Measure(label, 17));
-            var sx = bx + (addW - lw - 23) / 2;
+            var color = InteriorPicture.Shown(kind == PieceKind.Roof ? Fill.Roof : PieceRules.For(kind).Fills[0]);
+            var lw = Math.Min(addW - 30, g.Measure(label, 17));
+            var sx = bx + (addW - lw - 21) / 2;
             g.Box(sx, by + 12, 15, 15, can ? color : color.WithAlpha(90), new Color(255, 255, 255, can ? (byte)120 : (byte)50));
-            g.Text(label, sx + 23, by + 19, 17, can ? GameLook.ButtonInk : GameLook.ButtonInk.WithAlpha(80), maxW: addW - 38);
+            g.Text(label, sx + 21, by + 19, 17, can ? GameLook.ButtonInk : GameLook.ButtonInk.WithAlpha(80), maxW: addW - 30);
             g.Tooltip(can ? tip : layout.Pieces.Count >= InteriorLayout.MaxPieces ? $"An interior can have {InteriorLayout.MaxPieces} pieces" : "There is one already");
             if (hit.Clicked) AddPiece(s, layout, kind);
         }
@@ -501,11 +521,12 @@ internal sealed partial class PlannerMode
         note.Piece < 0 || note.Piece >= layout.Pieces.Count ? note.Text : $"{layout.Pieces[note.Piece].Name} ({note.Text})";
 
     /// <summary>Which piece shows at a cell.</summary>
-    private static int PieceAt(PlotPicture picture, int x, int z, bool isPond)
+    /// <param name="roofs">Whether a roof does.</param>
+    private static int PieceAt(PlotPicture picture, int x, int z, bool isPond, bool roofs)
     {
         if (!picture.Made.Columns.TryGetValue((x, z), out var c)) return NoPiece;
         if (isPond) return c.Part == PlotPart.Pond || c.Inner ? 0 : NoPiece;
-        if (c.Part == PlotPart.Laid) return c.Piece - 1;
+        if (c.Part == PlotPart.Laid) return (roofs && c.Roof > 0 ? c.Roof : c.Piece) - 1;
         return c is { Part: PlotPart.None, Zone: RoadZone.PlotPad } ? FloorPiece : NoPiece;
     }
 
@@ -517,7 +538,7 @@ internal sealed partial class PlannerMode
         int w = picture.Width, h = picture.Depth;
         var isIn = new bool[(w + 2) * (h + 2)];
         for (var z = 0; z < h; z++)
-            for (var x = 0; x < w; x++) isIn[(z + 1) * (w + 2) + x + 1] = PieceAt(picture, picture.X0 + x, picture.Z0 + z, isPond) == piece;
+            for (var x = 0; x < w; x++) isIn[(z + 1) * (w + 2) + x + 1] = PieceAt(picture, picture.X0 + x, picture.Z0 + z, isPond, roofs: !_hidesRoofs) == piece;
         var lines = new List<Vector4>();
         for (var z = 1; z <= h + 1; z++)
             for (int x = 1, from = -1; x <= w + 1; x++)
@@ -578,13 +599,22 @@ internal sealed partial class PlannerMode
             if (hit.Clicked) _tryGates ^= 1 << side;
         }
 
+        if (!isPond && layout.Pieces.Exists(p => p is { IsOverhead: true, Hidden: false }))
+        {
+            const float bw = 128, bh = 34;
+            float bx = x + w - bw - 8, by = y + 8;
+            if (g.Button("I.roofs", bx, by, bw, bh, _hidesRoofs ? "Show Roofs" : "Hide Roofs", size: 16)) _hidesRoofs = !_hidesRoofs;
+            g.Tooltip(_hidesRoofs ? "Draws the roofs again. They are built in any case." : "Only in this picture, to see and choose what is under them");
+            onGate |= PointerIn(bx, by, bw, bh);
+        }
+
         // ---- choosing and dragging ----
         PadOnInterior(s, layout, isPond);
         var hover = NoPiece;
         var over = !g.Inert && !g.Pad && !onGate && PointerIn(x, y, w, h);
         Vector2 pointer = default;
         if (g.Ui.Pointer is { } ptr) pointer = new(picture.X0 + (ptr.X / g.K - left) / cell, picture.Z0 + (bottom - ptr.Y / g.K) / cell);
-        if (over) hover = PieceAt(picture, (int)MathF.Floor(pointer.X), (int)MathF.Floor(pointer.Y), isPond);
+        if (over) hover = PieceAt(picture, (int)MathF.Floor(pointer.X), (int)MathF.Floor(pointer.Y), isPond, roofs: !_hidesRoofs);
         var onEdge = over && !isPond && _pieceDrag is null && _piece >= 0 && DragNumber(layout.Pieces[_piece]) is not null &&
             OutlineOf(picture, _piece, isPond).Exists(line => Distance(pointer - new Vector2(picture.X0, picture.Z0), line) * cell < 7);
         if (over && _pressed && (onEdge || hover != NoPiece))
@@ -653,7 +683,8 @@ internal sealed partial class PlannerMode
     /// <summary>What changes when the edge of a piece is dragged.</summary>
     private static PieceNumber? DragNumber(InteriorPiece piece) => piece.Kind switch
     {
-        PieceKind.Plaza or PieceKind.Water or PieceKind.Planter or PieceKind.Site => PieceNumber.Size,
+        PieceKind.Roof when piece[PieceNumber.Over] > 0 => PieceNumber.Around,
+        PieceKind.Plaza or PieceKind.Water or PieceKind.Planter or PieceKind.Site or PieceKind.Roof => PieceNumber.Size,
         PieceKind.Ring => PieceNumber.Edge,
         PieceKind.Border or PieceKind.Cross or PieceKind.Gates => PieceNumber.Width,
         _ => null,
@@ -665,13 +696,13 @@ internal sealed partial class PlannerMode
         var p = layout.Pieces[piece];
         Vector2 anchor = new(plan.X0 + plan.MiddleX, plan.Z0 + plan.MiddleZ), half = Vector2.One;
         var boxes = plan.Boxes.FindAll(b => b.Piece == piece);
-        if (number == PieceNumber.Size && boxes.Count > 0)
+        if (number is PieceNumber.Size or PieceNumber.Around && boxes.Count > 0)
         {
             Vector2 Middle(FloorBox b) => new(plan.X0 + b.X + b.Width / 2f, plan.Z0 + b.Z + b.Depth / 2f);
             var box = boxes.MinBy(b => Vector2.Distance(Middle(b.Box), at)).Box;
             (anchor, half) = (Middle(box), new(box.Width / 2f, box.Depth / 2f));
             // At a side of the plot it stays there, and gets larger towards the middle.
-            var (byX, byZ) = p.Place switch { PiecePlace.Top => (0, 1), PiecePlace.Bottom => (0, -1), PiecePlace.Left => (-1, 0), PiecePlace.Right => (1, 0), _ => (0, 0) };
+            var (byX, byZ) = number == PieceNumber.Around ? (0, 0) : p.Place switch { PiecePlace.Top => (0, 1), PiecePlace.Bottom => (0, -1), PiecePlace.Left => (-1, 0), PiecePlace.Right => (1, 0), _ => (0, 0) };
             anchor += new Vector2(byX, byZ) * half;
             half *= new Vector2(1 + Math.Abs(byX), 1 + Math.Abs(byZ));
         }
@@ -689,7 +720,7 @@ internal sealed partial class PlannerMode
         var (place, number) = (piece.Place, drag.Number is { } n ? piece[n] : 0);
         if (drag.Number is not { } what)
         {
-            if (!piece.Rules.HasPlace) return;
+            if (!piece.Rules.HasPlace || piece[PieceNumber.Over] > 0) return;
             int x0 = points.Min(p => p.CellX), x1 = points.Max(p => p.CellX), z0 = points.Min(p => p.CellZ), z1 = points.Max(p => p.CellZ);
             float u = (to.X - x0) / Math.Max(1, x1 - x0) - 0.5f, v = (to.Y - z0) / Math.Max(1, z1 - z0) - 0.5f;
             piece.Place = Math.Max(Math.Abs(u), Math.Abs(v)) < 0.17f ? PiecePlace.Middle : Math.Abs(u) > Math.Abs(v) ? u < 0 ? PiecePlace.Left : PiecePlace.Right : v > 0 ? PiecePlace.Top : PiecePlace.Bottom;
@@ -697,6 +728,10 @@ internal sealed partial class PlannerMode
         else if (what == PieceNumber.Size)
         {
             piece[what] = (int)MathF.Round(drag.Start * FromAnchor(to) / Math.Max(0.2f, FromAnchor(drag.From)) / 5) * 5;
+        }
+        else if (what == PieceNumber.Around)
+        {
+            piece[what] = drag.Start + (int)MathF.Round(Math.Max(Math.Abs(to.X - drag.Anchor.X), Math.Abs(to.Y - drag.Anchor.Y)) - Math.Max(Math.Abs(drag.From.X - drag.Anchor.X), Math.Abs(drag.From.Y - drag.Anchor.Y)));
         }
         else if (piece.Kind is PieceKind.Ring or PieceKind.Border)
         {
@@ -714,11 +749,13 @@ internal sealed partial class PlannerMode
     private static int Under(PlannedPlot shown, InteriorLayout layout, int piece, Vector2 at)
     {
         var bare = layout.Clone();
-        for (var i = piece; i < bare.Pieces.Count; i++) bare.Pieces[i].Hidden = true;
+        var roof = layout.Pieces[piece].IsOverhead;
+        for (var i = 0; i < bare.Pieces.Count; i++)
+            if (bare.Pieces[i].IsOverhead || (!roof && i >= piece)) bare.Pieces[i].Hidden = true;
         var profile = shown.Profile.Clone();
         profile.Layout = bare;
         var made = PlotGeometry.RasterizeMulti([new PlannedPlot(profile, shown.Shape)], (_, _) => 40f);
-        return Math.Max(FloorPiece, PieceAt(new PlotPicture(made, null, 0, 0, 0, 0), (int)MathF.Floor(at.X), (int)MathF.Floor(at.Y), isPond: false));
+        return Math.Max(FloorPiece, PieceAt(new PlotPicture(made, null, 0, 0, 0, 0), (int)MathF.Floor(at.X), (int)MathF.Floor(at.Y), isPond: false, roofs: false));
     }
 
     /// <summary>With a controller: the stick or up and down go from piece to piece, left and right change its size.</summary>
@@ -798,7 +835,7 @@ internal sealed partial class PlannerMode
             if (g.InView(at, rowH))
             {
                 var on = i == _piece;
-                var fill = piece?.Fill ?? layout.Floor;
+                var fill = piece?.Shows ?? layout.Floor;
                 if (on) g.Rect(ix, at, iw, rowH - 1, GameLook.SelBar.WithAlpha(58));
                 else if (hit.Hovered) g.Rect(ix, at, iw, rowH - 1, GameLook.Hover);
                 if (on || hit.Focused) g.Outline(ix, at, iw, rowH - 1, hit.Focused ? GameLook.Gold : GameLook.SelBar, hit.Focused ? 2 : 1);
@@ -856,6 +893,8 @@ internal sealed partial class PlannerMode
         PieceNumber.Size => Icon.Fit,
         PieceNumber.Row or PieceNumber.Depth => Icon.Depth,
         PieceNumber.Uneven => Icon.Polygon,
+        PieceNumber.Height => Icon.Clearance,
+        PieceNumber.Every => Icon.Piers,
         _ => Icon.Width,
     };
 
@@ -884,12 +923,37 @@ internal sealed partial class PlannerMode
                 piece.Water = Next(WaterKinds, piece.Water, kind);
                 changed = true;
             }
-            if (piece.Rules.Fills.Length > 1 && ArrowsRow("I.fill", x, ref y, w, Icon.Layers, "Made of", InteriorLayout.NameOf(piece.Fill)) is var fill and not 0)
+            if (piece.Kind == PieceKind.Roof)
+            {
+                if (ArrowsRow("I.roof", x, ref y, w, Icon.House, "Roof", piece.Name) is var roof and not 0)
+                {
+                    piece.Roof = Next(Enum.GetValues<RoofKind>(), piece.Roof, roof);
+                    changed = true;
+                }
+                if (ChoiceRow("I.sides", x, ref y, w, Icon.Arch, "Sides", ["Posts", "Arches", "Walls"], (int)piece.Sides) is var sides and >= 0)
+                {
+                    piece.Sides = (RoofSides)sides;
+                    changed = true;
+                }
+            }
+            if (piece.IsOverhead)
+            {
+                // A place of its own, or over one of the others.
+                List<int> places = [0, .. Enumerable.Range(1, layout.Pieces.Count).Where(n => layout.CanStandOver(piece, n - 1))];
+                var over = Math.Max(0, places.IndexOf(piece[PieceNumber.Over]));
+                var own = piece.Kind == PieceKind.Roof ? "Its own place" : "All paths";
+                if (places.Count > 1 && ArrowsRow("I.above", x, ref y, w, Icon.Topdown, "Stands over", over == 0 ? own : layout.Pieces[places[over] - 1].Name) is var by and not 0)
+                {
+                    piece[PieceNumber.Over] = places[(over + by + places.Count) % places.Count];
+                    changed = true;
+                }
+            }
+            if (piece.Rules.Fills.Length > 1 && ArrowsRow("I.fill", x, ref y, w, Icon.Layers, piece.Kind == PieceKind.Roof ? "Floor" : "Made of", InteriorLayout.NameOf(piece.Fill)) is var fill and not 0)
             {
                 piece.Fill = Next(piece.Rules.Fills, piece.Fill, fill);
                 changed = true;
             }
-            if (piece.Rules.HasPlace && ArrowsRow("I.place", x, ref y, w, Icon.Center, "Place", PlaceNames[(int)piece.Place]) is var place and not 0)
+            if (piece.Rules.HasPlace && piece[PieceNumber.Over] == 0 && ArrowsRow("I.place", x, ref y, w, Icon.Center, "Place", PlaceNames[(int)piece.Place]) is var place and not 0)
             {
                 piece.Place = (PiecePlace)(((int)piece.Place + place + PlaceNames.Length) % PlaceNames.Length);
                 changed = true;
@@ -944,13 +1008,13 @@ internal sealed partial class PlannerMode
         }
         else if (copy)
         {
-            layout.Pieces.Insert(_piece + 1, piece.Clone());
+            layout.Insert(_piece + 1, piece.Clone());
             _piece++;
             ApplyLayout(s, layout);
         }
         else if (order != 0)
         {
-            (layout.Pieces[_piece], layout.Pieces[_piece + order]) = (layout.Pieces[_piece + order], layout.Pieces[_piece]);
+            layout.Swap(_piece, _piece + order);
             _piece += order;
             ApplyLayout(s, layout);
         }

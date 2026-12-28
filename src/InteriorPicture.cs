@@ -3,6 +3,9 @@ using Kiln;
 
 namespace CityPlanner;
 
+/// <summary>How roofs are drawn: not at all, so that what is under them can be seen through them, or as they are.</summary>
+internal enum RoofView : byte { Hidden, Through, Solid }
+
 /// <summary>Draws a plot from above, as it comes out: what lies in it, its walls, and the ground around it.</summary>
 internal static class InteriorPicture
 {
@@ -20,17 +23,25 @@ internal static class InteriorPicture
     private static readonly Rgb[] Water = [new(98, 184, 214), new(64, 156, 204), new(44, 130, 184), new(32, 106, 160)];
     private static readonly Rgb[] Petals = [new(236, 120, 158), new(246, 214, 96), new(244, 240, 232), new(170, 118, 214)];
 
+    /// <summary>What the roofs look like, by their kind, and what is at their edges. Then what carries them, and the leaves on a pergola.</summary>
+    private static readonly (Rgb Roof, Rgb Ridge)[] Roofs = [(new(166, 143, 102), new(110, 78, 48)), (new(169, 85, 58), new(127, 62, 42)), (new(66, 122, 122), new(217, 164, 65)), (new(203, 196, 180), new(163, 156, 139))];
+    private static readonly Rgb Post = new(98, 68, 42), House = new(214, 200, 164), Leaves = new(74, 124, 54);
+
     /// <summary>What one cell looks like, and how high it is, for the shadows.</summary>
-    private readonly record struct Cell(Fill Fill, Rgb Color, float Height, bool Drawn);
+    /// <param name="Cover">How much of it a roof hides, from 0 to 1.</param>
+    private readonly record struct Cell(Fill Fill, Rgb Color, float Height, bool Drawn, float Cover = 0, Rgb Above = default, float AboveHeight = 0)
+    {
+        public float Highest => Cover >= 1 ? AboveHeight : Height;
+    }
 
     /// <summary>The pixels of a part of the footprint, from the north down, with <paramref name="dot"/> pixels to a cell.</summary>
-    public static byte[] Pixels(IReadOnlyList<PlannedPlot> plots, PlotGeometry.PlotFootprint made, int x0, int z0, int width, int depth, int dot)
+    public static byte[] Pixels(IReadOnlyList<PlannedPlot> plots, PlotGeometry.PlotFootprint made, int x0, int z0, int width, int depth, int dot, RoofView roofs = RoofView.Through)
     {
         // One more on the left and at the top: the light comes from there.
         var cells = new Cell[(width + 1) * (depth + 1)];
         for (var row = 0; row <= depth; row++)
             for (var x = 0; x <= width; x++)
-                cells[row * (width + 1) + x] = Look(plots, made.Columns, x0 + x - 1, z0 + depth - row);
+                cells[row * (width + 1) + x] = Look(plots, made.Columns, x0 + x - 1, z0 + depth - row, roofs);
 
         int w = width * dot, h = depth * dot;
         var pixels = new byte[w * h * 4];
@@ -41,11 +52,21 @@ internal static class InteriorPicture
                 int cx = px / dot, cy = py / dot, ix = px % dot, iy = py % dot;
                 ref readonly var cell = ref cells[(cy + 1) * (width + 1) + cx + 1];
                 var color = cell.Drawn ? Grain(cell, x0 + cx, z0 + depth - 1 - cy, (ix + 0.5f) / dot, (iy + 0.5f) / dot) : cell.Color.Plus(Noise(cx, cy, 7) / 30 - 4);
-                float left = cells[(cy + 1) * (width + 1) + cx].Height - cell.Height, above = cells[cy * (width + 1) + cx + 1].Height - cell.Height;
+                ref readonly var toLeft = ref cells[(cy + 1) * (width + 1) + cx];
+                ref readonly var toTop = ref cells[cy * (width + 1) + cx + 1];
+                float left = toLeft.Highest - cell.Height, above = toTop.Highest - cell.Height;
                 // The shadow of what stands to the left or above, and a light edge on what stands out itself.
                 if (left > 0.4f && ix < dot * Math.Min(0.75f, left * 0.2f)) color = color.By(0.72f);
                 else if (above > 0.4f && iy < dot * Math.Min(0.75f, above * 0.2f)) color = color.By(0.72f);
                 else if (dot >= 4 && cell.Fill is not Fill.Water && ((left < -0.4f && ix == 0) || (above < -0.4f && iy == 0))) color = color.By(1.22f);
+                if (cell.Cover > 0)
+                {
+                    // The sides of a roof that go up away from the light are lit, and each course of it can be told from the next.
+                    float byX = toLeft.Cover > 0 ? cell.AboveHeight - toLeft.AboveHeight : 1, byY = toTop.Cover > 0 ? cell.AboveHeight - toTop.AboveHeight : 1;
+                    var roof = cell.Above.By(1 + 0.09f * Math.Clamp(byX + byY, -2f, 2f)).Plus(Noise(x0 + cx, z0 - cy, 11) / 26 - 5);
+                    if ((MathF.Abs(byX) > 0.4f && ix == 0) || (MathF.Abs(byY) > 0.4f && iy == 0)) roof = roof.By(0.86f);
+                    color = color.To(roof, cell.Cover);
+                }
                 var at = (py * w + px) * 4;
                 (pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]) = ((byte)color.R, (byte)color.G, (byte)color.B, 255);
             }
@@ -53,7 +74,7 @@ internal static class InteriorPicture
         return pixels;
     }
 
-    private static Cell Look(IReadOnlyList<PlannedPlot> plots, Dictionary<(int X, int Z), PlotColumnEntry> columns, int x, int z)
+    private static Cell Look(IReadOnlyList<PlannedPlot> plots, Dictionary<(int X, int Z), PlotColumnEntry> columns, int x, int z, RoofView roofs)
     {
         if (!columns.TryGetValue((x, z), out var c)) return new(Fill.None, Outside, 0, false);
         Cell Of(Fill fill, float height) => new(fill, ColorOf(fill), height, true);
@@ -61,7 +82,8 @@ internal static class InteriorPicture
         switch (c.Part)
         {
             case PlotPart.Laid:
-                return c.Lay == Fill.Water ? Wet(c.Level - c.PartTop - 1, c.PadY) : Of(c.Lay, c.PartTop);
+                var floor = c.Lay == Fill.Water ? Wet(c.Level - c.PartTop - 1, c.PadY) : Of(c.Lay, c.PartTop);
+                return c.Over is { Length: > 0 } over ? Under(floor, over, c, profile.Layout!.Pieces[c.Roof - 1], roofs) : floor;
             case PlotPart.Pond:
                 return c.PadY + 1 < c.GroundY ? Wet(c.GroundY - c.PadY - 1, c.GroundY) : Of(Fill.Shore, c.PadY);
             case PlotPart.Post:
@@ -86,6 +108,21 @@ internal static class InteriorPicture
         };
     }
 
+    /// <summary>A floor with something over it. What stands on it shows in any case, but not higher than a person, and so does a wall with
+    /// a window in it.</summary>
+    private static Cell Under(Cell floor, OverPart[] over, PlotColumnEntry c, InteriorPiece piece, RoofView roofs)
+    {
+        const int shown = 3;
+        var top = over[^1];
+        var isStanding = over[0].From <= c.PartTop - c.PadY + 1;
+        if (isStanding && roofs != RoofView.Solid) return new(over[0].Fill, ColorOf(over[0].Fill), c.PadY + shown, true);
+        if (roofs == RoofView.Hidden) return floor;
+        var isPergola = piece.Kind == PieceKind.Pergola;
+        var (roof, ridge) = Roofs[(int)piece.Roof];
+        var color = top.Fill switch { Fill.Roof => roof, Fill.Ridge => ridge, Fill.Hedge => Leaves, Fill.House => House, _ => isPergola ? Post.By(1.45f) : Post };
+        return floor with { Cover = roofs == RoofView.Solid ? 1 : isPergola ? 0.85f : top.Fill == Fill.Ridge ? 0.72f : 0.45f, Above = color, AboveHeight = c.PadY + top.To };
+    }
+
     private static Cell Wet(int deep, float height) => new(Fill.Water, Water[Math.Clamp(deep - 1, 0, Water.Length - 1)], height, true);
 
     /// <summary>A floor that nothing is laid out on is shown as a lawn, or as what a layout says it is.</summary>
@@ -106,6 +143,10 @@ internal static class InteriorPicture
         Fill.PondBed => PondBed,
         Fill.Shore => Shore,
         Fill.Water => Water[1],
+        Fill.Post => Post,
+        Fill.Roof => Roofs[1].Roof,
+        Fill.Ridge => Roofs[1].Ridge,
+        Fill.House => House,
         _ => Lawn,
     };
 
@@ -182,20 +223,21 @@ internal sealed class PlotPictures : IDisposable
 
     /// <summary>The picture of a plot. Small ones are made one to a frame, so that a page with many of them opens at once: null until then.</summary>
     /// <param name="key">Everything that it depends on.</param>
-    public PlotPicture? Get(UiDraw ui, string key, Func<PlannedPlot> plot, float pixelsWide, float aspect, bool small)
+    public PlotPicture? Get(UiDraw ui, string key, Func<PlannedPlot> plot, float pixelsWide, float aspect, bool small, RoofView roofs = RoofView.Through)
     {
+        key = $"{roofs} {key}";
         if (!_pictures.TryGetValue(key, out var picture))
         {
             if (small && _drewAt == ui.FrameNumber) return null;
             if (small) _drewAt = ui.FrameNumber;
             Forget(ui.FrameNumber);
-            _pictures[key] = picture = Draw(plot(), pixelsWide, aspect, ui.FrameNumber);
+            _pictures[key] = picture = Draw(plot(), pixelsWide, aspect, ui.FrameNumber, roofs);
         }
         picture.UsedAt = ui.FrameNumber;
         return picture;
     }
 
-    private static PlotPicture Draw(PlannedPlot plot, float pixelsWide, float aspect, ulong now)
+    private static PlotPicture Draw(PlannedPlot plot, float pixelsWide, float aspect, ulong now, RoofView roofs)
     {
         PlannedPlot[] plots = [plot];
         var made = PlotGeometry.RasterizeMulti(plots, (_, _) => 40f);
@@ -215,7 +257,7 @@ internal sealed class PlotPictures : IDisposable
             (minZ, depth) = (minZ - more / 2, depth + more);
         }
         var dot = Math.Clamp((int)MathF.Ceiling(pixelsWide / width), 2, 16);
-        var pixels = InteriorPicture.Pixels(plots, made, minX, minZ, width, depth, dot);
+        var pixels = InteriorPicture.Pixels(plots, made, minX, minZ, width, depth, dot, roofs);
         return new(made, Ui.LoadImage(PngEncoder.EncodeRgba(width * dot, depth * dot, pixels)), minX, minZ, width, depth) { MadeAt = now };
     }
 

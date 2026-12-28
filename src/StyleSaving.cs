@@ -195,8 +195,11 @@ internal sealed partial class PlannerMode
             var (piece, old) = (now.Pieces[i], was.Pieces[i]);
             if (piece.Kind != old.Kind) return "Other Order";
             if (piece.Hidden != old.Hidden) return $"{(piece.Hidden ? "no" : "with")} {piece.Name}";
-            if (piece.Fill != old.Fill) return $"{InteriorLayout.NameOf(piece.Fill)} {piece.Name}";
-            if (piece.Water != old.Water) return $"with {piece.Name}";
+            if (piece.Water != old.Water || piece.Roof != old.Roof) return $"with {piece.Name}";
+            if (piece.Fill != old.Fill) return $"{InteriorLayout.NameOf(piece.Fill)} {(piece.Kind == PieceKind.Roof ? "under " : "")}{piece.Name}";
+            if (piece.Sides != old.Sides) return $"{piece.Name} with {piece.Sides}";
+            if (piece[PieceNumber.Over] is var over && over != old[PieceNumber.Over])
+                return over > 0 && over <= now.Pieces.Count ? $"{piece.Name} over {now.Pieces[over - 1].Name}" : piece.Kind == PieceKind.Roof ? $"Moved {piece.Name}" : $"{piece.Name} over all Paths";
             if (piece.Round != old.Round) return $"{(piece.Round ? "Round" : "Square")} {piece.Name}";
             foreach (var setting in piece.Rules.Settings)
                 if (piece[setting.Number] != old[setting.Number]) return $"{setting.Text(piece[setting.Number])} {piece.Name}";

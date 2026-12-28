@@ -131,6 +131,7 @@ internal sealed class PlotColumn
             for (var y = top + 1; y <= pad || y < col.Level; y++) Set(y, 0, 0);
             if (col.IsLaidWater) (WaterLo, WaterHi) = (Math.Max(_minY, top + 1), Math.Min(_maxY + 1, col.Level));
             if (p.CarvePadAbove) Clear(pad + 1, pad + PlotGeometry.HeadroomCells(p));
+            Over(col, p);
             return;
         }
         for (var y = col.Low; y < pad; y++) Put(y, p.EffectiveFoundationMaterial);
@@ -138,6 +139,18 @@ internal sealed class PlotColumn
         // A hedge grows out of the ground, and a gravestone stands on the floor.
         Put(pad, Block(col.Lay switch { Fill.Hedge => Fill.Soil, Fill.Stone => layout.Floor, _ => col.Lay }));
         for (var y = pad + 1; y <= top; y++) Put(y, Block(col.Lay));
+        Over(col, p);
+    }
+
+    public static byte MaterialOver(PlotProfile p, Fill fill) => p.Layout![fill] is not 0 and var own ? own : p.EffectiveFoundationMaterial;
+
+    /// <summary>Posts, walls and roofs. Whatever ground is between them goes, however high they are.</summary>
+    private void Over(PlotColumnEntry col, PlotProfile p)
+    {
+        if (col.Over is not { Length: > 0 } parts) return;
+        foreach (var part in parts)
+            for (var y = part.From; y <= part.To; y++) Put(col.PadY + y, MaterialOver(p, part.Fill));
+        Clear(Math.Max(col.PadY, col.PartTop) + 1, col.PadY + parts[^1].To + 1);
     }
 
     private void Pad(int top, PlotProfile p)

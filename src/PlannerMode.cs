@@ -1608,7 +1608,7 @@ internal sealed partial class PlannerMode(
             if (item.Chain is { HeightCells: not 0 } chain && RoadGeometry.RasterizeMulti([chain], (_, _) => 0f).Columns is { } road)
                 foreach (var (key, col) in road) lift[key] = col.Primary.SurfaceY;
             if (item.Plot is { Profile: { ElevationOffsetCells: not 0 } or { Pond: not null } or { Layout: not null } } plot && PlotGeometry.RasterizeMulti([plot], (_, _) => 0f).Columns is { } pad)
-                foreach (var (key, col) in pad) lift[key] = plot.Profile.IsPond || col.Inner || col.Part == PlotPart.Laid ? col.SurfaceY : plot.Profile.ElevationOffsetCells;
+                foreach (var (key, col) in pad) lift[key] = col.Over is { } over ? col.PadY + over[^1].To + 1 : plot.Profile.IsPond || col.Inner || col.Part == PlotPart.Laid ? col.SurfaceY : plot.Profile.ElevationOffsetCells;
         }
         return Lowered(map, lift);
     }
@@ -1616,9 +1616,12 @@ internal sealed partial class PlannerMode(
     private static Func<int, int, float?> Lowered(DecodedMap map, Dictionary<(int X, int Z), float> by) =>
         by.Count == 0 ? map.SampleWorldSurfaceCellY : (x, z) => map.SampleWorldSurfaceCellY(x, z) - by.GetValueOrDefault((x, z));
 
-    /// <summary>Adds how high the posts, arches and roof of a built road stand above the road itself.</summary>
+    /// <summary>Adds how high the posts, arches and roof of a built road stand above the road itself, and those in a plot above its floor.</summary>
     private static void AddRoof(Dictionary<(int X, int Z), float> lift, BuiltNetworkItem item)
     {
+        if (item.Plot is { Profile.Layout.HasRoofs: true } plot && PlotGeometry.RasterizeMulti([plot], (_, _) => 0f).Columns is { } floor)
+            foreach (var (key, at) in floor)
+                if (at.Over is { } over) lift[key] = over[^1].To - at.FloorTop;
         if (item.Chain is not { } road || !road.Profile.Boxes.Exists(road.Profile.StandsOnRoad) ||
             PartSpans.Lay(RoadGeometry.RasterizeMulti([road], (_, _) => 0f), [road]).Columns is not { } columns) return;
         foreach (var (key, col) in columns)

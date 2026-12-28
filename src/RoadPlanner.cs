@@ -1176,6 +1176,28 @@ internal sealed partial class RoadPlanner(
                     underRoof[key] = height;
         }
 
+        // The covered buildings and pergolas in built plots, with the level of the floor: under them that is the ground.
+        var halls = new List<(PlotProfile Profile, int Pad, Dictionary<(int X, int Z), PlotColumnEntry> Columns)>();
+        foreach (var item in registry.GetItemsInBounds(minX, maxX, minZ, maxZ))
+        {
+            if (item.Plot is not { Profile.Layout.HasRoofs: true } plot || replacedIds.Contains(item.EntryId)) continue;
+            var columns = (PlotGeometry.RasterizeMulti([plot], (_, _) => 0f).Columns ?? []).Where(q => q.Value.Over is not null).ToDictionary();
+            // As most of the roof says: a road may have cut it, or somebody has built on it.
+            var pads = new Dictionary<int, int>();
+            foreach (var (key, col) in columns)
+                if (SampleTop(key.X, key.Z) is { } roof && (int)MathF.Ceiling(roof) - 1 - col.Over![^1].To is var by) pads[by] = pads.GetValueOrDefault(by) + 1;
+            if (pads.Count == 0) continue;
+            var pad = pads.MaxBy(q => q.Value).Key;
+            halls.Add((plot.Profile, pad, columns));
+            foreach (var (key, col) in columns)
+            {
+                var floor = pad + col.FloorTop;
+                if (SampleTop(key.X, key.Z) is not { } top || top <= floor + 1.001f || !IsOurs(key.X, floor, key.Z)) continue;
+                var v = voxels[((key.Z - minZ) * sizeY + floor - minY) * spanX + key.X - minX];
+                if (IsSolid(v)) underRoof[key] = floor + (v.IsBuilding ? 1f : Math.Clamp(v.Fill / 255f, 0.25f, 1f));
+            }
+        }
+
         // The road's own cell in a column of it, found by the blocks that stand there: the posts and rafters of a road aren't
         // always where they would be if it were built now.
         int? FootOf(RoadProfile profile, RoadCell cell, int cx, int cz)
@@ -1333,6 +1355,68 @@ internal sealed partial class RoadPlanner(
                     postAt[key] = by;
                 }
             }
+
+        // A covered building that is high enough stays over what goes through it, and only its posts and walls go. Else it is open
+        // all the way up there.
+        var opened = new Dictionary<(int X, int Z), (int From, int To)>(); // in the plots of this plan
+        foreach (var (profile, pad, columns) in halls)
+            foreach (var (key, slot, _, _) in Through(columns, pad, hasPlots: true).Where(c => c.IsLow))
+            {
+                if (!standing.TryGetValue(key, out var parts)) standing[key] = parts = (slot, []);
+                foreach (var part in columns[key].Over!) parts.Parts.Add((pad + part.From, pad + part.To + 1, PlotColumn.MaterialOver(profile, part.Fill), false));
+            }
+        if (plotFp.Columns is not null && roadFp.Columns is not null)
+            foreach (var plot in plotFp.Columns.Where(q => q.Value.Over is not null).GroupBy(q => q.Value.PlotIndex))
+                foreach (var (key, _, cleared, isLow) in Through(plot.ToDictionary(), plot.First().Value.PadY, hasPlots: false))
+                    opened[key] = isLow ? cleared with { To = int.MaxValue } : cleared;
+
+        List<((int X, int Z) Key, int Slot, (int From, int To) Cleared, bool IsLow)> Through(Dictionary<(int X, int Z), PlotColumnEntry> columns, int pad, bool hasPlots)
+        {
+            var found = new Dictionary<(int X, int Z), (int Slot, (int From, int To) Cleared)>();
+            var low = new HashSet<byte>();
+            foreach (var (key, col) in columns)
+            {
+                int slot, from, to;
+                if (roadFp.Columns is not null && roadFp.Columns.TryGetValue(key, out var road))
+                {
+                    var cell = road.Primary;
+                    var profile = chains[slot = cell.ChainIndex].Profile;
+                    from = (int)MathF.Floor(cell.SurfaceY - 0.001f);
+                    to = from + profile.Boxes.Where(b => b.CarveAbove).Select(b => b.MaxY - 1).DefaultIfEmpty(0).Max() + Math.Max(0, -chains[slot].HeightCells) +
+                        (profile.HasWater || profile.LevelElevation ? RoadGeometry.CanalHeadroomCells : RoadGeometry.HeadroomCells);
+                    if (cell.IsBridgeDeck) from += profile.Boxes.Min(b => b.MinY);
+                }
+                else if (hasPlots && plotFp.Columns is not null && plotFp.Columns.TryGetValue(key, out var plot))
+                {
+                    slot = -(plot.PlotIndex + 1);
+                    (from, to) = (plot.PadY, plot.PadY + PlotGeometry.HeadroomCells(plots[plot.PlotIndex].Profile));
+                }
+                else
+                {
+                    continue;
+                }
+                var roof = col.Over![^1];
+                if (pad + roof.To < from) continue; // a bridge high above it
+                found[key] = (slot, (from + 1, to));
+                if (pad + roof.From <= to) low.Add(col.Roof);
+            }
+            var ways = found.Select(f => (f.Key, f.Value.Slot, f.Value.Cleared, low.Contains(columns[f.Key].Roof))).ToList();
+            if (ways.Count == 0) return ways;
+            // What has no post or wall left goes too, such as an eave beside the road.
+            var hanging = columns.Where(q => !(found.ContainsKey(q.Key) && low.Contains(q.Value.Roof)) && found.Keys.Any(k => columns[k].Roof == q.Value.Roof)).Select(q => q.Key).ToHashSet();
+            var held = new Queue<(int X, int Z)>(hanging.Where(k => !found.ContainsKey(k) && columns[k].Over![0].From <= columns[k].FloorTop + 1));
+            hanging.ExceptWith(held);
+            while (held.TryDequeue(out var at))
+                for (var i = 0; i < 9; i++)
+                    if ((at.X + i % 3 - 1, at.Z + i / 3 - 1) is var beside && hanging.Remove(beside)) held.Enqueue(beside);
+            foreach (var key in hanging)
+            {
+                var (slot, _) = found.MinBy(f => (f.Key.X - key.X) * (f.Key.X - key.X) + (f.Key.Z - key.Z) * (f.Key.Z - key.Z)).Value;
+                ways.RemoveAll(q => q.Key == key);
+                ways.Add((key, slot, (pad + columns[key].FloorTop + 1, int.MaxValue), true));
+            }
+            return ways;
+        }
 
         if (PondMeetsWater())
             return Error("A pond would meet another pond, a canal or a moat here, and the water would run out. Leave some ground between them.", creative);
@@ -1882,6 +1966,8 @@ internal sealed partial class RoadPlanner(
                 (underCarveLo, underCarveHi) = (plotUnderLo, plotUnderHi);
             }
 
+            if (opened.TryGetValue((cx, cz), out var open))
+                foreach (var y in colWrites.Where(q => q.Value.OwnerSlot == plotOwnerSlot && q.Key >= open.From && q.Key <= open.To).Select(q => q.Key).ToList()) colWrites.Remove(y);
             if (standing.TryGetValue((cx, cz), out var arcade))
                 foreach (var (from, to, material, post) in arcade.Parts)
                 {

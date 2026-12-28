@@ -6,6 +6,10 @@ internal readonly record struct FloorBox(int X, int Z, int Width, int Depth)
     public bool Meets(FloorBox o) => X < o.X + o.Width && o.X < X + Width && Z < o.Z + o.Depth && o.Z < Z + Depth;
 }
 
+/// <summary>Something that stands over the floor, with air under it or beside it: from which cell to which, where the top one of the floor
+/// is 0, and of what.</summary>
+public readonly record struct OverPart(int From, int To, Fill Fill);
+
 /// <summary>An interior as it comes out on one plot: what each cell is made into, and what found no room there.</summary>
 internal sealed class InteriorPlan(int x0, int z0, int width, int depth)
 {
@@ -27,6 +31,10 @@ internal sealed class InteriorPlan(int x0, int z0, int width, int depth)
     public readonly int[] Level = new int[width * depth];
     /// <summary>It has to be closed down to this cell, or water would run out under it.</summary>
     public readonly int[] Low = new int[width * depth];
+    /// <summary>What stands over it: posts, walls and roofs. The highest part comes last.</summary>
+    public readonly OverPart[]?[] Over = new OverPart[width * depth][];
+    /// <summary>Which roof or pergola is over it, from 1.</summary>
+    public readonly byte[] Roof = new byte[width * depth];
 
     /// <summary>What was left out, and why. The piece counts from 0, and -1 is all of it.</summary>
     public readonly List<(int Piece, string Text)> Notes = [];
@@ -47,7 +55,7 @@ internal sealed class InteriorPlan(int x0, int z0, int width, int depth)
 /// Lays the pieces of an interior out on a plot of any shape and size. A piece is a rule, such as "as far from the edge as
 /// that", so the same interior fits every plot. Later pieces lie over earlier ones, and what has no room is left out and noted.
 /// </summary>
-internal sealed class InteriorGeometry
+internal sealed partial class InteriorGeometry
 {
     private const int NoWater = int.MinValue;
     private const int FewestCells = 12; // of beds, for it to be worth it
@@ -89,7 +97,7 @@ internal sealed class InteriorGeometry
         // One more on each side, so that every cell of the plot has neighbors.
         _plan = new InteriorPlan(minX - 1, minZ - 1, _w = maxX - minX + 3, _h = maxZ - minZ + 3);
         var n = _w * _h;
-        (_free, _taken, _ringed, _count) = (new bool[n], new bool[n], new bool[n], new int[_layout.Pieces.Count]);
+        (_free, _taken, _ringed, _covered, _count) = (new bool[n], new bool[n], new bool[n], new bool[n], new int[_layout.Pieces.Count]);
         _frame = MathF.Max(0f, -profile.MinInnerCells);
         for (var i = 0; i < pts.Count; i++)
             if (pts[i] is var a && pts[(i + 1) % pts.Count] is var b && a.CellX != b.CellX && a.CellZ != b.CellZ) _fromSides = new int[n];
@@ -250,14 +258,16 @@ internal sealed class InteriorGeometry
 
     /// <summary>The places for a piece that gets its size from the plot: longer the way the plot is longer, and a little smaller when
     /// it just doesn't fit.</summary>
-    private List<FloorBox> Fitted(InteriorPiece p, int least, int most, float longest)
+    /// <param name="smaller">So many cells less than it should have.</param>
+    private List<FloorBox> Fitted(InteriorPiece p, int least, int most, float longest, int smaller = 0)
     {
         int sx = _bounds.Width, sz = _bounds.Depth, small = Math.Min(sx, sz);
         var room = p.Place == PiecePlace.Middle ? _room : Math.Min(_room, small);
-        var size = Math.Clamp((int)MathF.Round(room * p[PieceNumber.Size] / 100f), Math.Min(least, most), most);
+        var size = Math.Clamp((int)MathF.Round(room * p[PieceNumber.Size] / 100f) - smaller, Math.Min(least, most), most);
         var longer = (int)MathF.Round(size * Math.Min(longest, Math.Max(sx, sz) / (float)small));
         int w = Even(sx >= sz ? longer : size, _cx), h = Even(sx >= sz ? size : longer, _cz);
-        var off = p.Place == PiecePlace.Middle ? 0 : p[PieceNumber.Edge];
+        // Around walls in the middle there is a way for a person.
+        var off = p.Place != PiecePlace.Middle ? p[PieceNumber.Edge] : IsInTheWay(p) ? 2 : 0;
         for (var tries = 0; tries < 12; tries++)
         {
             if (Spots(w, h, p.Place, off) is { Count: > 0 } found) return found;
@@ -313,10 +323,11 @@ internal sealed class InteriorGeometry
             return;
         }
         FindGates(shape, profile);
+        PlanRoofs();
         for (var k = 0; k < pieces.Count; k++)
         {
             var p = pieces[k];
-            if (p.Hidden || p.Kind == PieceKind.Site) continue;
+            if (p.Hidden || p.IsOverhead || p.Kind == PieceKind.Site) continue;
             var before = _plan.Notes.Count;
             switch (p.Kind)
             {
@@ -333,6 +344,7 @@ internal sealed class InteriorGeometry
             }
             if (_count[k] == 0 && _plan.Notes.Count == before) Note(k, "no place for it");
         }
+        Overhead();
     }
 
     private bool Site(int k, InteriorPiece p)
@@ -384,10 +396,12 @@ internal sealed class InteriorGeometry
         }
     }
 
-    /// <summary>Where the paths lead: to the middle, or to the front of the house if there is one.</summary>
+    /// <summary>Where the paths lead: to the middle, or to the front of the house if there is one. A covered building at a side is one too.</summary>
     private (float X, float Z) Goal(int w)
     {
         var sites = _plan.Boxes.FindAll(b => _layout.Pieces[b.Piece].Kind == PieceKind.Site);
+        if (sites.Count == 0)
+            sites = [.. _roofs.Where(r => _layout.Pieces[r.Key].Place is not (PiecePlace.Middle or PiecePlace.Corners)).SelectMany(r => r.Value.Select(b => (r.Key, b)))];
         if (sites is not [var (piece, box)]) return (_cx, _cz);
         Side? front = null;
         var most = 0;
@@ -602,11 +616,11 @@ internal sealed class InteriorGeometry
 
     private void Beds(int k, InteriorPiece p)
     {
-        var steps = Steps(i => !IsOpen(i));
+        var steps = Steps(i => !IsOpen(i) || _covered[i]);
         int wide = p[PieceNumber.Width], gap = p[PieceNumber.Gap], off = p[PieceNumber.Edge];
         var hit = new List<int>();
         for (var i = 0; i < _free.Length; i++)
-            if (IsOpen(i) && steps[i] > off) hit.Add(i);
+            if (IsOpen(i) && !_covered[i] && steps[i] > off) hit.Add(i);
         if (p.Kind == PieceKind.Rows) hit = InRows(hit, wide, gap);
         if (hit.Count < FewestCells) Note(k, "no room");
         else foreach (var i in hit) Put(i, p.Fill, k);
@@ -644,13 +658,13 @@ internal sealed class InteriorGeometry
     private void Graves(int k, InteriorPiece p)
     {
         const int wide = 2, deep = 5; // room for a person, and the stone
-        var steps = Steps(i => !IsOpen(i));
+        var steps = Steps(i => !IsOpen(i) || _covered[i]);
         var fits = new bool[_w * _h];
         for (var z = 0; z + deep <= _h; z++)
             for (var x = 0; x + wide <= _w; x++)
             {
                 var all = true;
-                foreach (var i in In(new FloorBox(x, z, wide, deep))) all &= IsOpen(i) && steps[i] > p[PieceNumber.Edge];
+                foreach (var i in In(new FloorBox(x, z, wide, deep))) all &= IsOpen(i) && !_covered[i] && steps[i] > p[PieceNumber.Edge];
                 fits[z * _w + x] = all;
             }
         // The rows go out from the middle to both sides, and start where the most graves find room. Of several such places the one between them.
@@ -678,8 +692,11 @@ internal sealed class InteriorGeometry
         var chosen = starts.MinBy(s => Math.Abs(s.AtX - middleX) + Math.Abs(s.AtZ - middleZ));
         foreach (var z in chosen.Z)
             foreach (var x in chosen.X)
-                if (fits[z * _w + x])
-                    foreach (var i in In(new FloorBox(x, z, wide, deep))) Put(i, i / _w == z + deep - 1 ? Fill.Stone : p.Fill, k);
+            {
+                if (!fits[z * _w + x]) continue;
+                _graves.Add(new(x, z, wide, deep));
+                foreach (var i in In(_graves[^1])) Put(i, i / _w == z + deep - 1 ? Fill.Stone : p.Fill, k);
+            }
     }
 
     /// <summary>The places of rows that lie the same on both sides of the middle: one set for each place that the first can have.</summary>
@@ -876,22 +893,27 @@ internal sealed class InteriorGeometry
         for (var i = 0; i < _plan.Fills.Length; i++)
         {
             var fill = _plan.Fills[i];
-            if (fill == Fill.None || _taken[i] || (_plan.Pieces[i] == 0 && _plan.Low[i] == 0)) continue;
+            if (fill == Fill.None || _taken[i] || (_plan.Pieces[i] == 0 && _plan.Low[i] == 0 && _plan.Over[i] is null)) continue;
             var key = (i % _w + _plan.X0, i / _w + _plan.Z0);
             var col = cols[key];
             cols[key] = col with
             {
                 SurfaceY = col.SurfaceY + _plan.Surface[i] - 1 + _plan.Up[i],
-                Zone = _plan.IsWet(i) ? RoadZone.Water : ZoneOf(fill),
+                Zone = _plan.Over[i] is { } over ? ZoneOver(over) : _plan.IsWet(i) ? RoadZone.Water : ZoneOf(fill),
                 Part = PlotPart.Laid,
                 PartTop = col.PadY + _plan.Top(i),
                 Lay = fill,
                 Piece = _plan.Pieces[i],
                 Low = col.PadY + _plan.Low[i],
                 Level = _plan.Level[i] == NoWater ? int.MinValue : col.PadY + _plan.Level[i],
+                Over = _plan.Over[i],
+                Roof = _plan.Roof[i],
             };
         }
     }
+
+    /// <summary>The map shows what carries a roof darker than the roof itself.</summary>
+    private static RoadZone ZoneOver(OverPart[] over) => over[0].Fill is Fill.Post or Fill.House ? RoadZone.Wall : RoadZone.Foundation;
 
     /// <summary>How the map shows what is planned.</summary>
     private static RoadZone ZoneOf(Fill fill) => fill switch
@@ -900,7 +922,7 @@ internal sealed class InteriorGeometry
         Fill.Tiles => RoadZone.Sidewalk,
         Fill.Bed or Fill.Crop or Fill.Moss or Fill.Hedge or Fill.Shore => RoadZone.Median,
         Fill.Edging => RoadZone.Curb,
-        Fill.Wall or Fill.Stone => RoadZone.Wall,
+        Fill.Wall or Fill.Stone or Fill.Post => RoadZone.Wall,
         Fill.Soil or Fill.Water => RoadZone.Foundation,
         _ => RoadZone.PlotPad,
     };

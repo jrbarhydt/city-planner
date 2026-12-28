@@ -18,10 +18,15 @@ public readonly record struct PlotColumnEntry(
     Fill Lay = Fill.None, // from here on: what a layout makes of the floor
     byte Piece = 0,     // which of its pieces, from 1
     int Low = 0,        // the lowest cell that is made watertight
-    int Level = int.MinValue) // the water ends below this cell
+    int Level = int.MinValue, // the water ends below this cell
+    OverPart[]? Over = null, // what stands over it, measured from the pad
+    byte Roof = 0)      // which of the pieces that is, from 1
 {
     /// <summary>Whether the layout has water here.</summary>
     public bool IsLaidWater => Lay == Fill.Water && PartTop + 1 < Level;
+
+    /// <summary>The highest cell under what stands over it, measured from the pad.</summary>
+    public int FloorTop => Part == PlotPart.Laid ? PartTop - PadY : 0;
 
     /// <summary>What this column is built by: its plot, or the pond in it.</summary>
     public PlotProfile ProfileIn(IReadOnlyList<PlannedPlot> planned) => planned[PlotIndex].Profile is var p && Inner ? p.Pond ?? p : p;
