@@ -18,6 +18,7 @@ internal static class StyleBlocks
         Use.Field => ["Farm Soil", "Springlands Dirt", "Dirt"],
         Use.Flowers => ["Flower Soil", "Farm Soil", "Fertile Springlands Dirt", "Springlands Dirt"],
         Use.Grass => ["Fertile Springlands Dirt", "Fertile Revelwood Dirt", "Springlands Dirt", "Dirt"],
+        Use.Moss => ["Moss", "Fertile Revelwood Dirt", "Fertile Springlands Dirt", "Springlands Dirt", "Dirt"],
         // Gravel and stones, so that the bed looks different from the shore.
         Use.Bed => ["Springlands Rubble", "Rubble", "Field Stones", "Dirt Road Block", .. Stones],
         Use.Hedge => ["Foliage", "Moss", "Rough Wood Block", .. Stones],

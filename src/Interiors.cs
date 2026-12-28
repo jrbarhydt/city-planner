@@ -21,8 +21,8 @@ internal sealed partial class PlannerMode
 
     private static bool IsPlain(Look? edge) => edge is { } look && IsPlain(look.Style);
 
-    /// <summary>An interior that is only a floor, maybe with something on it. The others are ponds, also all that the player saved.</summary>
-    private static bool IsFloor(PlanStyle interior) => interior is PlotStyle { IsPond: false };
+    /// <summary>An interior that is a floor, with whatever is laid out on it. The others are ponds.</summary>
+    private static bool IsFloor(PlanStyle interior) => interior is PlotStyle { IsPond: false } or PlayerStyle { HasLayout: true };
 
     private Look? EdgeInHand(PlannerClientConfig s) => EdgeNamed(s, s.ActivePlotPreset);
 
@@ -94,7 +94,7 @@ internal sealed partial class PlannerMode
     {
         var parts = plot.PerimeterBoxes;
         var inside = new bool[parts.Count];
-        if (plot.IsPond || plot.Pond is not null || PlotPreset.FloorParts(plot.Interior) is not { Length: > 0 } known) return inside;
+        if (plot.IsPond || plot.Pond is not null || plot.Layout is not null || PlotPreset.FloorParts(plot.Interior) is not { Length: > 0 } known) return inside;
         var origins = OriginsOf(parts, [.. known.Select(k => k.Box(_ => 1))]);
         for (var i = 0; i < inside.Length; i++) inside[i] = origins[i] >= 0 && parts[i].MaxX <= 0;
         return inside;
@@ -111,7 +111,7 @@ internal sealed partial class PlannerMode
     {
         if (plot.IsPond) return plot;
         if (plot.Pond is { } pond) return pond;
-        var floor = plot.With(plot.FallbackMaterial, plot.PadMaterial, plot.PadFoundationMaterial, 0, PartsWhere(plot, inside: true), null);
+        var floor = plot.With(plot.FallbackMaterial, plot.PadMaterial, plot.PadFoundationMaterial, 0, PartsWhere(plot, inside: true), null, plot.Layout?.Clone());
         floor.FillPadToGround = plain; // under the floor is the plot's, if that has more than a floor
         return floor;
     }
@@ -132,6 +132,7 @@ internal sealed partial class PlannerMode
         }
         else
         {
+            next.Layout = inside.Layout?.Clone();
             next.PadMaterial = inside.PadMaterial;
             if (plain) next.PadFoundationMaterial = inside.PadFoundationMaterial;
             var isInside = InsideParts(plot);
@@ -155,12 +156,13 @@ internal sealed partial class PlannerMode
         {
             var pond = inside.Clone();
             pond.RoomCells = plot.Pond?.RoomCells ?? PlotProfile.UsualRoomCells;
-            next = plot.With(plot.FallbackMaterial, plot.PadMaterial, plot.PadFoundationMaterial, plot.StepMaterial, PartsWhere(plot, inside: false), pond);
+            next = plot.With(plot.FallbackMaterial, plot.PadMaterial, plot.PadFoundationMaterial, plot.StepMaterial, PartsWhere(plot, inside: false), pond, null);
         }
         else
         {
             next = plot.With(plain ? inside.FallbackMaterial : plot.FallbackMaterial, look.Variant.IsSame ? plot.PadMaterial : inside.EffectivePadMaterial,
-                plain ? inside.PadFoundationMaterial : plot.PadFoundationMaterial, plot.StepMaterial, [.. inside.PerimeterBoxes, .. PartsWhere(plot, inside: false)], null);
+                plain ? inside.PadFoundationMaterial : plot.PadFoundationMaterial, plot.StepMaterial, [.. inside.PerimeterBoxes, .. PartsWhere(plot, inside: false)], null,
+                inside.Layout?.Clone());
         }
         next.Interior = look.Style.NameWith(look.Variant);
         return next;
@@ -180,6 +182,7 @@ internal sealed partial class PlannerMode
         // It is what the style comes with: the sizes that it was saved with stay.
         var made = plot.Clone();
         if (made.Pond is { } pond && inside.Variant.IsSame) made.Pond = InMaterials(pond, lies);
+        if (made.Layout is { } layout && lies.Layout is { } its && inside.Variant.IsSame) made.Layout = layout.In(fill => its[fill]);
         return made;
     }
 
@@ -198,16 +201,19 @@ internal sealed partial class PlannerMode
     /// <summary>The same parts and sizes in the blocks of another plot. A part that the other one doesn't have goes by its kind.</summary>
     /// <param name="edge">What belongs to the style gets them.</param>
     /// <param name="inside">What lies in it gets them: the floor and what is on it, or the pond.</param>
-    private PlotProfile InMaterials(PlotProfile plot, PlotProfile other, bool edge = true, bool inside = true)
+    /// <param name="fills">The blocks for what is laid out, where the other plot has only a floor.</param>
+    private PlotProfile InMaterials(PlotProfile plot, PlotProfile other, bool edge = true, bool inside = true, Func<Fill, byte>? fills = null)
     {
         var parts = InMaterials(plot.PerimeterBoxes, other.PerimeterBoxes);
         var isInside = InsideParts(plot);
         for (var i = 0; i < parts.Count; i++)
             if (!(isInside[i] ? inside : edge)) parts[i] = plot.PerimeterBoxes[i];
         var pond = plot.Pond is { } lies ? inside && other.Pond is { } its ? InMaterials(lies, its) : lies.Clone() : null;
+        if (other.Layout is { } blocks) fills = fill => blocks[fill];
+        var layout = plot.Layout is { } laid ? inside && fills is not null ? laid.In(fills) : laid.Clone() : null;
         var floor = plot.IsPond || plot.Pond is not null ? edge : inside;
         var made = plot.With(edge ? other.FallbackMaterial : plot.FallbackMaterial, floor ? other.PadMaterial : edge ? plot.EffectivePadMaterial : plot.PadMaterial,
-            edge ? other.PadFoundationMaterial : plot.PadFoundationMaterial, edge ? other.StepMaterial : plot.StepMaterial, parts, pond);
+            edge ? other.PadFoundationMaterial : plot.PadFoundationMaterial, edge ? other.StepMaterial : plot.StepMaterial, parts, pond, layout);
         if (NeedsRampMaterial(made)) made.StepMaterial = RampMaterial();
         return made;
     }
@@ -241,20 +247,22 @@ internal sealed partial class PlannerMode
         }
 
         PlotProfile made;
-        if (!brings && InsideNamed(s, now.Interior, was) is { } had && !IsUsual(s, was, new(had.Style, had.Variant)))
+        if (!brings && InsideNamed(s, now.Interior, was) is { } had && (!IsUsual(s, was, new(had.Style, had.Variant)) || HasOwnLayout(s, was, now)))
         {
             // The style may take the biome of the pond over, or the pond that of the style.
             var variant = had.Variant;
             if (plain) variant = variant.IsSame ? FirstInside(s, had.Style, edge, was?.Variant) : variant;
             else if (variant.IsSame || (IsPlain(was) && variant.IsBiome)) variant = SameFor(edge);
             made = Made(new(had.Style, variant), out var lies);
-            if (lies.IsPond && InsideOf(now, plain: false) is { IsPond: true } pond)
+            if (InsideOf(now, plain: false) is var before && (lies.IsPond ? before.IsPond : before.Layout is not null))
             {
                 var stays = ReferenceEquals(variant, had.Variant);
-                made = WithInside(made, stays ? pond : pond = InMaterials(pond, lies), plain);
-                if (made.Pond is { } inIt && now.Pond is { } before) inIt.RoomCells = before.RoomCells;
+                if (!stays) before = InMaterials(before, lies, fills: lies.IsPond ? null : FillsOf(s, new(had.Style, variant), edge, lies, before.Layout!.Floor));
+                if (lies.IsPond) made = WithInside(made, before, plain);
+                else made.Layout = before.Layout!.Clone();
+                if (made.Pond is { } inIt && now.Pond is { } its) inIt.RoomCells = its.RoomCells;
                 if (stays || now.Interior.Length == had.Length) made.Interior += now.Interior[had.Length..];
-                else if (Difference(new(PlannerTool.Interiors, null, pond), new(had.Style, variant, null, lies)) is { } what)
+                else if (Difference(new(PlannerTool.Interiors, null, before), new(had.Style, variant, null, lies)) is { } what)
                     made.Interior = Names.Cut($"{made.Interior}, {what}", MaxFullName);
             }
         }
@@ -264,7 +272,7 @@ internal sealed partial class PlannerMode
         }
         else
         {
-            made = own is { } its ? Made(new(its.Style, its.Variant), out _) : to.Plot.Clone();
+            made = own is { } comes ? Made(new(comes.Style, comes.Variant), out _) : to.Plot.Clone();
         }
         ApplyPlotProfileChange(s, made, immediatePreview: true, presetName: to.FullName);
     }
@@ -281,10 +289,11 @@ internal sealed partial class PlannerMode
             var none = BuiltInStyle(PlannerTool.Plots, PlotProfile.Plain)!;
             plot = ChoiceOf(s, PlannerTool.Plots, none, none.Variants[0]).Plot!;
         }
-        else if (!plain && now.Pond is null && edge is { } look && InsideNamed(s, now.Interior, edge) is { Variant.IsSame: false })
+        else if (!plain && now.Pond is null && edge is { } look && (now.Layout is not null || InsideNamed(s, now.Interior, edge) is { Variant.IsSame: false }))
         {
             // The floor goes with what lay there.
             plot = now.Clone();
+            plot.Layout = null;
             plot.PadMaterial = ChoiceOf(s, PlannerTool.Plots, look.Style, look.Variant).Plot!.PadMaterial;
         }
         var made = Together(plain, plot, new(to.Style, to.Variant), to.Plot!);
@@ -297,7 +306,9 @@ internal sealed partial class PlannerMode
         var edge = new Look(to.Style, to.Variant);
         if (InsideNamed(s, now.Interior, EdgeInHand(s)) is not { } lies) return InMaterials(now, to.Plot!, inside: false);
         var same = lies.Variant.IsSame;
-        return InMaterials(now, AsItComes(s, edge, new(lies.Style, same ? SameFor(edge) : lies.Variant), IsMaterialAllowed), edge: true, inside: same);
+        var look = new Look(lies.Style, same ? SameFor(edge) : lies.Variant);
+        var made = AsItComes(s, edge, look, IsMaterialAllowed);
+        return InMaterials(now, made, edge: true, inside: same, fills: now.Layout is { } laid ? FillsOf(s, look, edge, made, laid.Floor) : null);
     }
 
     // ---- the Details page ----
@@ -306,15 +317,16 @@ internal sealed partial class PlannerMode
 
     /// <summary>What the Details page works on. A pond in a plot has a cross-section and parts of its own.</summary>
     private PlannerTool EditTool(PlannerClientConfig s) =>
-        _tool == PlannerTool.Plots && PlotProfile.FromConfig(s) is var plot && (plot.IsPond || (plot.Pond is not null && _showsPond)) ? PlannerTool.Interiors : _tool;
+        _tool == PlannerTool.Plots && (_tab == PlannerTab.Interior || (PlotProfile.FromConfig(s) is var plot && (plot.IsPond || (plot.Pond is not null && _showsPond)))) ? PlannerTool.Interiors : _tool;
 
-    /// <summary>"pond" for what lies in a plot, as only ponds have sizes of their own.</summary>
-    private static string NounFor(Draft d) => d.Tool != PlannerTool.Interiors ? ToolNoun(d.Tool) : d.Plot is { IsPond: true } ? "Pond" : "Floor";
+    /// <summary>What it is called that the page works on.</summary>
+    private static string NounFor(Draft d) => d.Tool != PlannerTool.Interiors ? ToolNoun(d.Tool) : d.Plot is { IsPond: true } ? "Pond" : d.Plot is { Layout: not null } ? "Interior" : "Floor";
 
     /// <summary>What lies in a plot, in a few words for the lists.</summary>
     private static string InsideText(PlotProfile inside)
     {
         if (inside.IsPond) return AcrossText(null, inside);
+        if (inside.Layout is { } layout) return layout.InWords();
         return inside.PerimeterBoxes is [var first, ..] ? $"{first.Name}, {first.WidthMetres:0.#} m wide" : "Only the floor";
     }
 

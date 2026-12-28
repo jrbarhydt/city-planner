@@ -70,7 +70,7 @@ public sealed class PlannedPlot(PlotProfile profile, PlotShape shape, string sty
     public string StyleName { get; set; } = profile.TakeInteriorFrom(styleName);
 
     /// <summary>What it is called in lists: a pond by itself, a plot by its style and by what is special inside it.</summary>
-    public string Label => Profile.IsPond ? Profile.Interior : Profile.Pond is null ? StyleName : $"{StyleName}, with {Profile.Interior.Replace($", {StyleVariant.SameName}", "")}";
+    public string Label => Profile.IsPond ? Profile.Interior : Profile.Pond is null && Profile.Layout is null ? StyleName : $"{StyleName}, with {Profile.Interior.Replace($", {StyleVariant.SameName}", "")}";
 
     /// <summary>When non-zero, building this plot updates/replaces an existing built Network entry cleanly.</summary>
     public long ReplacingEntryId { get; set; } = replacingEntryId;
@@ -105,8 +105,19 @@ public sealed class PlotProfile
     public const string Plain = "Plain";
     public const string FlowerBorder = "Flower Border";
 
+    private byte _padMaterial;
+
     public byte FallbackMaterial { get; }
-    public byte PadMaterial { get; set; }
+    /// <summary>With a layout it is that of its floor.</summary>
+    public byte PadMaterial
+    {
+        get => Layout is { } layout && layout[layout.Floor] is not 0 and var floor ? floor : _padMaterial;
+        set
+        {
+            _padMaterial = value;
+            if (Layout is { } layout) layout[layout.Floor] = value;
+        }
+    }
     public byte PadFoundationMaterial { get; set; }
     public int PadThicknessCells { get; set; }
     public bool FillPadToGround { get; set; }
@@ -134,6 +145,8 @@ public sealed class PlotProfile
     public string Interior { get; set; }
     /// <summary>The pond that lies in the plot. On a plot without an edge the plot is the pond itself.</summary>
     public PlotProfile? Pond { get; set; }
+    /// <summary>What is laid out on the floor: paths, beds, water. A plot has this or a pond.</summary>
+    public InteriorLayout? Layout { get; set; }
     /// <summary>A pond that lies in a plot: how much room there is around it, up to the edge of the plot. Else <see cref="NoRoom"/>.</summary>
     public int RoomCells { get; set; }
     public List<CrossSectionBox> PerimeterBoxes { get; }
@@ -158,10 +171,11 @@ public sealed class PlotProfile
         bool straight = false,
         string interior = "",
         PlotProfile? pond = null,
-        int roomCells = NoRoom)
+        int roomCells = NoRoom,
+        InteriorLayout? layout = null)
     {
         FallbackMaterial = fallbackMaterial;
-        PadMaterial = padMaterial;
+        _padMaterial = padMaterial;
         PadFoundationMaterial = padFoundationMaterial;
         PadThicknessCells = Math.Clamp(padThicknessCells, 1, 4);
         FillPadToGround = fillPadToGround;
@@ -177,7 +191,8 @@ public sealed class PlotProfile
         WaterDownCells = IsPond ? Math.Clamp(waterDownCells, MinWaterCells, MaxWaterCells) : 0;
         Uneven = IsPond ? Math.Clamp(uneven, 0, MostUneven) : 0;
         Straight = straight;
-        Pond = IsPond || pond is not { IsPond: true } ? null : pond;
+        Layout = IsPond ? null : layout;
+        Pond = IsPond || Layout is not null || pond is not { IsPond: true } ? null : pond;
         if (Pond is { RoomCells: < MinRoomCells }) Pond.RoomCells = UsualRoomCells;
         RoomCells = IsPond && roomCells >= 0 ? Math.Clamp(roomCells, MinRoomCells, MaxRoomCells) : NoRoom;
         // Before there were interiors, a pond was a style, and its name is the plot's.
@@ -274,7 +289,7 @@ public sealed class PlotProfile
         }
     }
 
-    public bool HasWater => IsPond || Pond is not null || HasMoat;
+    public bool HasWater => IsPond || Pond is not null || HasMoat || Layout is { HasWater: true };
 
     /// <summary>Water around the plot.</summary>
     public bool HasMoat
@@ -354,12 +369,12 @@ public sealed class PlotProfile
         FallbackMaterial == other.FallbackMaterial && FormatData() == other.FormatData();
 
     /// <summary>The same plot with other parts and materials.</summary>
-    public PlotProfile With(byte fallback, byte pad, byte foundation, byte steps, List<CrossSectionBox> parts, PlotProfile? pond) => new(
+    public PlotProfile With(byte fallback, byte pad, byte foundation, byte steps, List<CrossSectionBox> parts, PlotProfile? pond, InteriorLayout? layout) => new(
         fallback, pad, foundation, PadThicknessCells, FillPadToGround, CarvePadAbove, ElevationOffsetCells, GateWidthCells, parts,
-        Steps, steps, Posts, StepsInside, ShoreCells, WaterDownCells, Uneven, Straight, Interior, pond, RoomCells);
+        Steps, steps, Posts, StepsInside, ShoreCells, WaterDownCells, Uneven, Straight, Interior, pond, RoomCells, layout);
 
     public PlotProfile Clone() =>
-        With(FallbackMaterial, PadMaterial, PadFoundationMaterial, StepMaterial, PerimeterBoxes.Select(b => b with { }).ToList(), Pond?.Clone());
+        With(FallbackMaterial, PadMaterial, PadFoundationMaterial, StepMaterial, PerimeterBoxes.Select(b => b with { }).ToList(), Pond?.Clone(), Layout?.Clone());
 
     /// <param name="named">With the name of what lies inside. Without it, two plots that get built the same have the same text.</param>
     public string FormatData(bool named = true)
@@ -383,7 +398,8 @@ public sealed class PlotProfile
             // In signs that nothing else here is divided by.
             named ? Uri.EscapeDataString(Interior) : "",
             Pond is null ? "" : Uri.EscapeDataString($"{Pond.FallbackMaterial.ToString(CultureInfo.InvariantCulture)}/{Pond.FormatData(named)}"),
-            RoomCells.ToString(CultureInfo.InvariantCulture));
+            RoomCells.ToString(CultureInfo.InvariantCulture),
+            Layout is null ? "" : Uri.EscapeDataString(Layout.Format()));
         var boxes = string.Join(";", PerimeterBoxes.Take(MaxPerimeterBoxes).Select(b => b.Clamped().Format()));
         return $"{header}##{boxes}";
     }
@@ -436,7 +452,8 @@ public sealed class PlotProfile
             h.Length >= 15 && h[14] == "1",
             h.Length >= 16 ? Uri.UnescapeDataString(h[15]) : "",
             pond,
-            h.Length >= 18 && int.TryParse(h[17], CultureInfo.InvariantCulture, out var room) ? room : NoRoom);
+            h.Length >= 18 && int.TryParse(h[17], CultureInfo.InvariantCulture, out var room) ? room : NoRoom,
+            h.Length >= 19 && h[18].Length > 0 ? InteriorLayout.Parse(Uri.UnescapeDataString(h[18])) : null);
         return true;
     }
 

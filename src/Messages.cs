@@ -522,9 +522,9 @@ internal static class PlotWire
 
     public static void WriteProfile(NetWriter w, PlotProfile p)
     {
-        const int hasPond = 32;
+        const int hasPond = 32, hasLayout = 64;
         byte flags = (byte)((p.FillPadToGround ? 1 : 0) | (p.CarvePadAbove ? 2 : 0) | (p.Posts ? 4 : 0) | (p.StepsInside ? 8 : 0) | (p.Straight ? 16 : 0) |
-            (p.Pond is null ? 0 : hasPond));
+            (p.Pond is null ? 0 : hasPond) | (p.Layout is null ? 0 : hasLayout));
         w.Byte(p.FallbackMaterial)
          .Byte(p.PadMaterial)
          .Byte(p.PadFoundationMaterial)
@@ -556,6 +556,7 @@ internal static class PlotWire
              .Byte(bf);
         }
         if (p.Pond is { } pond) WriteProfile(w, pond);
+        if (p.Layout is { } layout) w.Text(layout.Format(), InteriorLayout.MaxLength);
     }
 
     /// <param name="isInside">It is the pond of another plot, and can't have one in it.</param>
@@ -595,7 +596,7 @@ internal static class PlotWire
         }
         var pond = (flags & 32) != 0 && !isInside ? ReadProfile(ref r, isInside: true) : null;
         return new PlotProfile(fallback, padMat, foundMat, padThick, (flags & 1) != 0, (flags & 2) != 0, elevOff, gateW, boxes, steps, stepMat, (flags & 4) != 0, (flags & 8) != 0, shore, down, uneven, (flags & 16) != 0,
-            interior, pond, room);
+            interior, pond, room, (flags & 64) != 0 ? InteriorLayout.Parse(r.String(InteriorLayout.MaxLength)) : null);
     }
 }
 

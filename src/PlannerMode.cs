@@ -222,6 +222,7 @@ internal sealed partial class PlannerMode(
         _mapImage?.Dispose();
         _mapImage = null;
         _icons.Dispose();
+        _pictures.Dispose();
         _g.Dispose();
         while (_retiredImages.Count > 0)
             _retiredImages.Dequeue().Image.Dispose();
@@ -468,13 +469,20 @@ internal sealed partial class PlannerMode(
                 byte Allowed(byte material) => material == 0 || IsMaterialAllowed(material) ? material : (byte)0;
                 var bed = Allowed(pond.PadMaterial);
                 var next = pond.With(pond.FallbackMaterial, bed == 0 ? (byte)Math.Clamp(s.SelectedMaterial, 0, 255) : bed, Allowed(pond.PadFoundationMaterial), 0,
-                    [.. pond.PerimeterBoxes.Select(b => b with { MaterialId = Allowed(b.MaterialId) })], null);
+                    [.. pond.PerimeterBoxes.Select(b => b with { MaterialId = Allowed(b.MaterialId) })], null, null);
                 if (!next.ContentEquals(pond))
                 {
                     plotProfile.Pond = next;
                     plotChanged = true;
                 }
             }
+            if (plotProfile.Layout is { } layout)
+                foreach (var fill in InteriorLayout.WithBlocks)
+                    if (layout[fill] != 0 && !IsMaterialAllowed(layout[fill]))
+                    {
+                        layout[fill] = 0;
+                        plotChanged = true;
+                    }
             if (plotChanged)
             {
                 plotProfile.SaveToConfig(s);
@@ -1599,8 +1607,8 @@ internal sealed partial class PlannerMode(
             }
             if (item.Chain is { HeightCells: not 0 } chain && RoadGeometry.RasterizeMulti([chain], (_, _) => 0f).Columns is { } road)
                 foreach (var (key, col) in road) lift[key] = col.Primary.SurfaceY;
-            if (item.Plot is { Profile: { ElevationOffsetCells: not 0 } or { Pond: not null } } plot && PlotGeometry.RasterizeMulti([plot], (_, _) => 0f).Columns is { } pad)
-                foreach (var (key, col) in pad) lift[key] = plot.Profile.IsPond || col.Inner ? col.SurfaceY : plot.Profile.ElevationOffsetCells;
+            if (item.Plot is { Profile: { ElevationOffsetCells: not 0 } or { Pond: not null } or { Layout: not null } } plot && PlotGeometry.RasterizeMulti([plot], (_, _) => 0f).Columns is { } pad)
+                foreach (var (key, col) in pad) lift[key] = plot.Profile.IsPond || col.Inner || col.Part == PlotPart.Laid ? col.SurfaceY : plot.Profile.ElevationOffsetCells;
         }
         return Lowered(map, lift);
     }

@@ -14,9 +14,12 @@ internal static class PondGeometry
 
     /// <summary>The outline as it is built: a curve inside the corners that the player set, with bays as deep as it is uneven,
     /// or straight from corner to corner.</summary>
-    public static List<(float X, float Z)> Outline(IReadOnlyList<RoadPoint> corners, PlotProfile p)
+    public static List<(float X, float Z)> Outline(IReadOnlyList<RoadPoint> corners, PlotProfile p) =>
+        Outline([.. corners.Select(c => ((float)c.CellX, (float)c.CellZ))], p, p.InsetCells);
+
+    private static List<(float X, float Z)> Outline(List<(float X, float Z)> corners, PlotProfile p, int inset)
     {
-        List<(float X, float Z)> line = [.. corners.Select(c => ((float)c.CellX, (float)c.CellZ))];
+        var line = corners;
         if (p.Straight) return line;
         for (var round = corners.Count <= 8 ? 3 : 2; round > 0 && line.Count >= 3; round--)
         {
@@ -29,10 +32,10 @@ internal static class PondGeometry
             }
             line = next;
         }
-        return p.Uneven > 0 && line.Count >= 3 ? Bays(line, corners[0], p.Uneven, p.InsetCells) : line;
+        return p.Uneven > 0 && line.Count >= 3 ? Bays(line, corners[0], p.Uneven, inset) : line;
     }
 
-    private static List<(float X, float Z)> Bays(List<(float X, float Z)> line, RoadPoint first, int uneven, int inset)
+    private static List<(float X, float Z)> Bays(List<(float X, float Z)> line, (float X, float Z) first, int uneven, int inset)
     {
         var (area, around) = Measure(line);
         if (around < 1) return line;
@@ -51,7 +54,7 @@ internal static class PondGeometry
             for (; next < along + length && next <= around - step * 0.5f; next += step)
             {
                 float t = (next - along) / length, x = a.X + dx * t, z = a.Z + dz * t;
-                float px = x - first.CellX, pz = z - first.CellZ; // so that it keeps its shape when it's moved
+                float px = x - first.X, pz = z - first.Z; // so that it keeps its shape when it's moved
                 var bay = Math.Clamp(0.35f + 0.6f * Wave(px, pz) + 0.35f * Wave(px * 2.3f + 40, pz * 2.3f), 0f, 1f) * deepest;
                 ragged.Add((x - dz / length * bay * inward, z + dx / length * bay * inward));
             }
@@ -116,6 +119,30 @@ internal static class PondGeometry
 
     /// <summary>Whether there is water over ground of this height: only in cells with no ground in them.</summary>
     public static bool IsWet(float surface, int waterLevel) => TopCell(surface) + 1 < waterLevel;
+
+    /// <summary>A pond on level ground, inside a line that was not drawn by the player.</summary>
+    internal sealed class Shape
+    {
+        private readonly List<(float X, float Z)> _line;
+        private readonly (float X, float Z) _first;
+        private readonly PlotProfile _profile;
+        private readonly float _inset, _sloped, _wide;
+
+        /// <param name="inset">How far its edge lies inside the line, in cells.</param>
+        public Shape(List<(float X, float Z)> corners, PlotProfile p, int inset)
+        {
+            (_line, _first, _profile, _inset) = (Outline(corners, p, inset), corners[0], p, inset);
+            var size = Within(Measure(_line), inset);
+            (_sloped, _wide) = (MostSloped(size), ShoreOf(_line, inset, size, p));
+        }
+
+        /// <summary>How far inside its edge a place is, and how high the ground is there.</summary>
+        public (float Inside, float Height) At(float x, float z, float ground, int waterLevel)
+        {
+            var inside = PondGeometry.Inside(_line, x, z) - _inset;
+            return (inside, inside <= Rim ? ground : HeightAt(Sloped(inside, x - _first.X, z - _first.Z, _profile, _sloped), ground, waterLevel, _profile, _wide));
+        }
+    }
 
     /// <summary>The water ends below this cell: half a metre or less under the lowest place of the shore, or as far as it's lowered.
     /// A pool lies as high as the middle one of them, like a plot.</summary>

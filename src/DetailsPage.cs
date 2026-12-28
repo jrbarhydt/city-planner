@@ -7,7 +7,7 @@ namespace CityPlanner;
 /// options on the right. Sizes are in <see cref="GameLook"/>'s units.</summary>
 internal sealed partial class PlannerMode
 {
-    private enum PlannerTab : byte { Map = 0, RoadDetails = 1, CanalDetails = 2, BridgeDetails = 3, PlotDetails = 4 }
+    private enum PlannerTab : byte { Map = 0, RoadDetails = 1, CanalDetails = 2, BridgeDetails = 3, PlotDetails = 4, Interior = 5 }
     private enum DetailsKind : byte { Road = 0, Canal = 1, Bridge = 2 }
 
     private PlannerTab _tab = PlannerTab.Map;
@@ -104,11 +104,16 @@ internal sealed partial class PlannerMode
         var from = StyleBehind(s, tool, ActiveName(s, tool));
         string? shape = from is null ? "New" : ShapeDifference(d, from), materials = from is null ? null : MaterialDifference(d, from);
         var both = false; // the style isn't changed, but something else lies in it than it comes with
+        string? changedInside = null;
         if (tool == PlannerTool.Plots && shape is null && materials is null && from!.Inside is { } lies)
         {
             var floor = DraftOf(s, PlannerTool.Interiors);
             if (IsFloor(lies.Style) && MaterialDifference(floor, lies) is { } other) (tool, d, from, materials) = (PlannerTool.Interiors, floor, lies, other);
-            else both = !IsUsual(s, new(from.Style, from.Variant), new(lies.Style, lies.Variant));
+            else
+            {
+                changedInside = LayoutDifference(floor.Plot!.Layout, from.Plot!.Layout);
+                both = changedInside is not null || !IsUsual(s, new(from.Style, from.Variant), new(lies.Style, lies.Variant));
+            }
         }
         var active = ActiveName(s, tool);
         var save = _savePressed;
@@ -134,13 +139,14 @@ internal sealed partial class PlannerMode
             if (g.Button("L.saveboth", inX, bottom - 55, inW, 42, "Save Both as a Style", icon: Icon.Save, size: 17)) _saveAsStyle = true;
             return top;
         }
-        if (both) shape = $"with {from!.Inside!.Name}";
+        if (both) shape = changedInside ?? $"with {from!.Inside!.Name}";
 
         if (shape is null && materials is null)
         {
             _nameTyped = false;
             _saveAsStyle = null;
-            const string how = "Change a material to save a variant of your own, or a part's size to save a style of your own.";
+            var how = _tab == PlannerTab.Interior ? "Change a material to save a variant of your own, or a piece to save an interior of your own."
+                : "Change a material to save a variant of your own, or a part's size to save a style of your own.";
             var textH = g.WrappedHeight(how, inW, 16);
             var small = bottom - textH - 48;
             g.Box(LeftX, small, LeftW, bottom - small, GameLook.Dark, GameLook.Edge);
@@ -155,8 +161,9 @@ internal sealed partial class PlannerMode
 
         var asStyle = shape is not null || _saveAsStyle == true;
         g.Text("As a", inX, y + 54, 18, GameLook.Ink);
-        string[] kinds = ["Variant", "Style"];
-        var kind = g.Segment("L.saveas", inX + inW - g.SegmentWidth(kinds), y + 36, 36, kinds, asStyle ? 1 : 0, disabled: shape is not null ? 0 : d is { Tool: PlannerTool.Interiors, Plot.IsPond: false } ? 1 : -1);
+        var kindOf = tool == PlannerTool.Interiors ? "interior" : "style";
+        string[] kinds = ["Variant", tool == PlannerTool.Interiors ? "Interior" : "Style"];
+        var kind = g.Segment("L.saveas", inX + inW - g.SegmentWidth(kinds), y + 36, 36, kinds, asStyle ? 1 : 0, disabled: shape is not null ? 0 : d is { Tool: PlannerTool.Interiors, Plot: { IsPond: false, Layout: null } } ? 1 : -1);
         if (kind >= 0)
         {
             _saveAsStyle = asStyle = kind == 1;
@@ -174,10 +181,11 @@ internal sealed partial class PlannerMode
             : ReferenceEquals(t.Style, from!.Style) && t.Variant is { Own: not null } v && !(from.Saved && v == from.Style.Variants[0]));
         var isFree = taken is null || replaces;
         var noun = NounFor(d).ToLowerInvariant();
-        var note = !isFree ? asStyle ? $"There is a {noun} style called {name} already." : $"{from!.Name} has a variant called {name} already."
-            : replaces ? asStyle ? $"Replaces your style {name}." : $"Replaces your variant {name}."
+        var note = !isFree ? asStyle ? tool == PlannerTool.Interiors ? $"There is an interior called {name} already." : $"There is a {noun} style called {name} already." : $"{from!.Name} has a variant called {name} already."
+            : replaces ? asStyle ? $"Replaces your {kindOf} {name}." : $"Replaces your variant {name}."
             : !asStyle ? $"Only materials are changed, so it is a variant of {from!.Name}."
-            : from is null ? "Saves as a style of your own."
+            : from is null ? $"Saves as {(tool == PlannerTool.Interiors ? "an interior" : "a style")} of your own."
+            : d is { Tool: PlannerTool.Interiors, Plot.Layout: not null } ? shape is not null ? "Its pieces are changed, so it is a new interior." : "The same pieces, as an interior of its own."
             : both ? "The same style, with what lies in it."
             : shape is not null ? RenamedPart(d, from) is null ? "Its shape is changed, so it is a new style." : "A part has a new name, so it is a new style."
             : "The same shape, as a style of its own.";
@@ -557,7 +565,8 @@ internal sealed partial class PlannerMode
 
     // ---- middle: materials ----
 
-    private void DrawMaterialsPanel(PlannerClientConfig s, Draft d, float x, float y, float w, float h, bool creative)
+    /// <param name="lead">Room for something else in front of its title.</param>
+    private void DrawMaterialsPanel(PlannerClientConfig s, Draft d, float x, float y, float w, float h, bool creative, float lead = 0)
     {
         var g = _g;
         g.Group = (int)PadPanel.Materials;
@@ -565,12 +574,12 @@ internal sealed partial class PlannerMode
         float ix = x + 24, iw = w - 48;
         var several = _alsoParts.Count > 0;
         // Of several parts, the first one that has a material.
-        var lead = several && MaterialOfPart(d, _part) is null ? PartsOf(d).FirstOrDefault(p => IsChosen(p) && MaterialOfPart(d, p) is not null, _part) : _part;
+        var first = several && MaterialOfPart(d, _part) is null ? PartsOf(d).FirstOrDefault(p => IsChosen(p) && MaterialOfPart(d, p) is not null, _part) : _part;
         var name = several ? $"{_alsoParts.Count + 1} Parts" : PartName(d, _part);
-        var at = ix + g.Text($"Material for {name}", ix, y + 40, 20, GameLook.Ink, bold: true, maxW: iw * 0.36f) + 16;
-        if (MaterialOfPart(d, lead) is not { } has)
+        var at = ix + lead + g.Text(lead > 0 ? name : $"Material for {name}", ix + lead, y + 40, 20, GameLook.Ink, bold: true, maxW: iw * (lead > 0 ? 0.2f : 0.36f)) + 16;
+        if (MaterialOfPart(d, first) is not { } has)
         {
-            g.Wrapped(d.Parts[lead].Kind == RoadBoxKind.Water
+            g.Wrapped(d.Parts[first].Kind == RoadBoxKind.Water
                     ? "Water needs no material. Choose a wall, the bed or a path to change what it is made of. Blocks keep the water in."
                     : "This part is dug out, so it needs no material. Choose another part to change what it is made of.",
                 ix, y + 72, iw, 18, GameLook.Sub);
@@ -608,7 +617,7 @@ internal sealed partial class PlannerMode
         // ---- short ways ----
         var rowY = y + 72;
         at = ix;
-        at += g.Text("IN THIS STYLE", at, rowY + 21, 16, GameLook.Caption, bold: true) + 12;
+        at += g.Text(lead > 0 ? "IN THIS INTERIOR" : "IN THIS STYLE", at, rowY + 21, 16, GameLook.Caption, bold: true) + 12;
         byte use = 0, marked = 0, show = 0;
         // The first click of a double click may already have moved these along: the second one counts for the same material.
         var pointer = g.Ui.Pointer is { } pt ? new Vector2(pt.X, pt.Y) : default;
@@ -745,6 +754,7 @@ internal sealed partial class PlannerMode
             else if (part == PartFoundation) d.Plot!.PadFoundationMaterial = material;
             else if (part == PartSteps) d.Plot!.StepMaterial = material;
             else if (part >= 0) d.Parts[part] = d.Parts[part] with { MaterialId = material };
+            else if (part <= PartFills && d.Plot?.Layout is { } layout) layout[FillOf(part)] = material;
         }
         if (IsChosen(PartPiers) && d.Road?.Bridge is { } bridge) ApplyBridge(s, d.Road, bridge with { PierMaterialId = material }, "");
         else ApplyDraft(s, d);
@@ -757,14 +767,19 @@ internal sealed partial class PlannerMode
         PartFoundation => d.Plot!.EffectiveFoundationMaterial,
         PartSteps => d.Plot!.EffectiveStepMaterial,
         PartPiers => d.Road!.EffectivePierMaterial(),
+        <= PartFills => d.Plot!.Layout![FillOf(part)],
         _ => d.Parts[part] is { IsFluidOrAir: true } b && (d.Plot is null || b.Kind != RoadBoxKind.Water) ? null : d.MaterialOf(d.Parts[part]),
     };
 
     // ---- right: parts and options ----
 
+    private static Fill FillOf(int part) => (Fill)(PartFills - part);
+
     private static bool HasPart(Draft d, int part) => part switch
     {
-        PartPad => d.Plot is not null,
+        // Of an interior that is laid out, the floor is one of the fills.
+        <= PartFills => d is { Tool: PlannerTool.Interiors, Plot.Layout: { } layout } && PartFills - part < InteriorLayout.Fills && layout[FillOf(part)] != 0,
+        PartPad => d.Plot is not null && d is not { Tool: PlannerTool.Interiors, Plot.Layout: not null },
         // Under a floor that lies in a plot is that of the plot.
         PartFoundation => d.Plot is { } plot && (d.Tool == PlannerTool.Plots || plot.IsPond || plot.FillPadToGround),
         PartSteps => d.Plot is { GateWidthCells: > 0, Steps: not GateSteps.None },
@@ -775,6 +790,7 @@ internal sealed partial class PlannerMode
     /// <summary>The part that is selected at first: the pad, the road or deck, or a canal's wall.</summary>
     private static int FirstPart(Draft d)
     {
+        if (d is { Tool: PlannerTool.Interiors, Plot.Layout: { } layout }) return PartFills - (int)layout.Floor;
         if (d.Plot is not null) return PartPad;
         var at = d.Tool == PlannerTool.Canals ? d.Parts.FindIndex(b => b.Kind == RoadBoxKind.Wall) : d.Road!.PrimaryRoadIndex();
         return Math.Max(0, at);
@@ -784,6 +800,9 @@ internal sealed partial class PlannerMode
     private static IEnumerable<int> PartsOf(Draft d)
     {
         for (var i = d.Parts.Count - 1; i >= 0; i--) yield return i;
+        if (d is { Tool: PlannerTool.Interiors, Plot.Layout: { } layout })
+            foreach (var fill in layout.Used)
+                if (layout[fill] != 0) yield return PartFills - (int)fill;
         foreach (var part in (int[])[PartSteps, PartPad, PartFoundation, PartPiers])
             if (HasPart(d, part)) yield return part;
     }
@@ -794,6 +813,7 @@ internal sealed partial class PlannerMode
         PartFoundation => d.Plot!.IsPond ? "Shore" : "Foundation",
         PartSteps => d.Plot!.Steps == GateSteps.Ramp ? "Ramp" : "Stairs",
         PartPiers => "Piers",
+        <= PartFills => InteriorLayout.NameOf(FillOf(part)),
         _ => d.Parts[part].Name,
     };
 
@@ -806,6 +826,7 @@ internal sealed partial class PlannerMode
             case PartFoundation: return d.Plot!.FillPadToGround ? "To the ground" : "Off";
             case PartSteps: return StepCount(d.Plot!) == 0 ? "Nothing to build" : d.Plot!.StepsGoInside ? "Inside" : "Outside";
             case PartPiers: return $"Every {d.Road!.Bridge!.PierSpacingMetres:0.#} m";
+            case <= PartFills: return "";
         }
         var b = d.Parts[part];
         if (d.Plot is not null && b.Kind is not (RoadBoxKind.Water or RoadBoxKind.Carve or RoadBoxKind.Sidewalk))
@@ -819,6 +840,7 @@ internal sealed partial class PlannerMode
         PartFoundation => ZonePlotFoundFill,
         PartSteps => ZoneStepFill,
         PartPiers => ZoneFoundFill,
+        <= PartFills => InteriorPicture.Shown(FillOf(part)),
         _ => BoxKindColor(d.Parts[part].Kind),
     };
 

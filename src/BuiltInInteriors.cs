@@ -14,7 +14,7 @@ internal sealed partial record PlotPreset
         return made;
     }
 
-    public static readonly PlotStyle[] BuiltInInteriors =
+    private static readonly PlotStyle[] FloorsAndPonds =
     [
         // The floor of the style.
         new(PlotProfile.Plain, Soil, Base, gate: 0, [],
@@ -39,7 +39,7 @@ internal sealed partial record PlotPreset
             new("Meadow") { [Bed] = "Field Stones", [Grass] = "Flower Soil" },
             new("Mossy") { [Bed] = "Stone", [Grass] = "Moss" },
             new("Sandy") { [Bed] = "Veilwater Basin Sand|Rubble", [Grass] = "Fine Sand|Sand" },
-        ], lift: -4, shore: 8, uneven: 4),
+        ], lift: -4, shore: 8, uneven: 4, group: InteriorGroup.Water),
         new("Garden Pond", Bed, Grass, gate: 0,
         [
             new("Stone Edge", RoadBoxKind.Curb, 0, 1, 0, 1, Trim, Mirror: false, FillToGround: true, CarveAbove: true),
@@ -49,7 +49,7 @@ internal sealed partial record PlotPreset
             new("Stone") { [Bed] = "Field Stones", [Grass] = "Moss", [Trim] = "Weathered Stone Block", [Flowers] = "Flower Soil" },
             new("White Stone") { [Bed] = "Limestone", [Grass] = "Fertile Springlands Dirt", [Trim] = "Fancy Stone Block|Refined Stone Block", [Flowers] = "Flower Soil" },
             new("Timber") { [Bed] = "Rubble", [Grass] = "Fertile Springlands Dirt", [Trim] = "Rough Wood Block", [Flowers] = "Flower Soil" },
-        ], lift: -3, shore: 4, uneven: 3),
+        ], lift: -3, shore: 4, uneven: 3, group: InteriorGroup.Water),
         new("Bathing Pool", Deck, Deck, gate: 0,
         [
             new("Pool Edge", RoadBoxKind.Curb, 0, 1, 0, 1, Trim, Mirror: false, FillToGround: true, CarveAbove: true),
@@ -58,10 +58,13 @@ internal sealed partial record PlotPreset
         [
             new("White Stone") { [Deck] = "Highly Polished Stone Block|Fancy Stone Block", [Trim] = "Red Marble Block|Fired Bricks Block", [Walk] = "Fancy Stone Block|Refined Stone Block" },
             new("Limestone") { [Deck] = "Limestone Block", [Trim] = "Fancy Stone Block", [Walk] = "Shell Limestone Block|Weathered Stone Block" },
-        ], lift: -4, shore: 0),
+        ], lift: -4, shore: 0, group: InteriorGroup.Water),
     ];
 
-    /// <summary>What lies on the floor of an interior, by its name. A pond has no floor.</summary>
+    /// <summary>In the order of the lists.</summary>
+    public static readonly PlotStyle[] BuiltInInteriors = [.. FloorsAndPonds.Concat(Layouts).OrderBy(i => i.Group)];
+
+    /// <summary>What lies along the edge of an interior's floor, by its name. A pond has no floor.</summary>
     public static LayoutPart[] FloorParts(string interior) =>
         PlanStyle.Named(BuiltInInteriors, interior)?.Style is PlotStyle { IsPond: false } floor ? floor.Parts : [];
 }

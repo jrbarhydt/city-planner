@@ -121,6 +121,7 @@ internal sealed partial class PlannerMode
     private static string? ShapeDifference(Draft d, StyleChoice from)
     {
         static string Size(int cells) => $"{cells * 0.5f:0.#} m";
+        if (d is { Tool: PlannerTool.Interiors, Plot: { IsPond: false } floor }) return LayoutDifference(floor.Layout, from.Plot?.Layout);
         // A pond without an edge around it only has sizes as what lies in the plot, and a floor only as the plot.
         if (d.Plot is { } p && p.IsPond != (d.Tool == PlannerTool.Interiors)) return null;
         var was = new Draft(d.Tool, from.Road, from.Plot);
@@ -178,6 +179,32 @@ internal sealed partial class PlannerMode
         return RenamedPart(d, from) is { } renamed ? $"with {renamed}" : null;
     }
 
+    /// <summary>The first piece of a layout that isn't as it came.</summary>
+    private static string? LayoutDifference(InteriorLayout? now, InteriorLayout? was)
+    {
+        if (now is null) return was is null ? null : "Cleared";
+        // Laid out on a floor that had nothing on it.
+        if (was is null) return now.Pieces.Count > 0 ? $"with {now.Pieces[0].Name}" : $"on {InteriorLayout.NameOf(now.Floor)}";
+        if (now.Floor != was.Floor) return $"on {InteriorLayout.NameOf(now.Floor)}";
+        if (now.Pieces.Count > was.Pieces.Count)
+            return $"with {now.Pieces.FirstOrDefault(p => !was.Pieces.Exists(o => o.Kind == p.Kind))?.Name ?? "More Pieces"}";
+        if (now.Pieces.Count < was.Pieces.Count)
+            return $"no {was.Pieces.FirstOrDefault(p => !now.Pieces.Exists(o => o.Kind == p.Kind))?.Name ?? now.Pieces.LastOrDefault()?.Name ?? "Pieces"}";
+        for (var i = 0; i < now.Pieces.Count; i++)
+        {
+            var (piece, old) = (now.Pieces[i], was.Pieces[i]);
+            if (piece.Kind != old.Kind) return "Other Order";
+            if (piece.Hidden != old.Hidden) return $"{(piece.Hidden ? "no" : "with")} {piece.Name}";
+            if (piece.Fill != old.Fill) return $"{InteriorLayout.NameOf(piece.Fill)} {piece.Name}";
+            if (piece.Water != old.Water) return $"with {piece.Name}";
+            if (piece.Round != old.Round) return $"{(piece.Round ? "Round" : "Square")} {piece.Name}";
+            foreach (var setting in piece.Rules.Settings)
+                if (piece[setting.Number] != old[setting.Number]) return $"{setting.Text(piece[setting.Number])} {piece.Name}";
+            if (piece.Place != old.Place) return $"{piece.Name} {(piece.Place == PiecePlace.Corners ? "in the Corners" : $"at the {piece.Place}")}";
+        }
+        return null;
+    }
+
     /// <summary>The new name of a part, when its parts are otherwise as they were.</summary>
     private static string? RenamedPart(Draft d, StyleChoice from)
     {
@@ -196,6 +223,12 @@ internal sealed partial class PlannerMode
     private string? MaterialDifference(Draft d, StyleChoice from)
     {
         var was = new Draft(d.Tool, from.Road, from.Plot);
+        if (d is { Tool: PlannerTool.Interiors, Plot.Layout: { } layout })
+        {
+            foreach (var fill in layout.Used)
+                if (was.Plot?.Layout is { } other && layout[fill] != 0 && other[fill] != 0 && layout[fill] != other[fill]) return $"{ShortName(layout[fill])} {InteriorLayout.NameOf(fill)}";
+            return null;
+        }
         // The floor with the materials of the style belongs to that.
         if (d.Tool == PlannerTool.Interiors && d.Plot is { IsPond: false } && from.Variant.IsSame) return null;
         if (d.Plot is { } plot && was.Plot is { } old)
@@ -224,6 +257,7 @@ internal sealed partial class PlannerMode
     /// <summary>Whether a part of a plot belongs to a floor with materials of its own, and not to the plot's style.</summary>
     private static bool IsOfInside(Draft d, StyleChoice from, int part)
     {
+        if (d.Tool == PlannerTool.Plots && part == PartPad && d.Plot!.Layout is not null) return true;
         if (d.Tool != PlannerTool.Plots || from.Inside is not { Variant.IsSame: false } lies || !IsFloor(lies.Style)) return false;
         return part == PartPad || (part == PartFoundation && IsPlain(from.Style)) || (part >= 0 && InsideParts(d.Plot!)[part]);
     }
@@ -245,6 +279,8 @@ internal sealed partial class PlannerMode
         var inHand = "";
         var renamed = OwnStyles(s, d.Tool).Find(o => o.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) is { } old ? NewPartNames(old.Parts, d) : [];
         var origin = OriginAfter(s, d.Tool, from, from is not null && MaterialDifference(d, from) is not null);
+        // The variants of a plain floor say nothing about what is laid out now.
+        if (d is { Tool: PlannerTool.Interiors, Plot.Layout: not null } && BuiltInStyle(d.Tool, origin.From) is not PlotStyle { Layout: not null }) origin = new(UsualGarden, "", []);
         if (from is { Style: PlayerStyle own } && from.Variant != own.Variants[0] && own.Name.Equals(name, StringComparison.OrdinalIgnoreCase) &&
             MaterialDifference(d, from) is null)
         {
@@ -307,6 +343,8 @@ internal sealed partial class PlannerMode
         AddOther(PartBlocks.Foundation, d.Plot?.PadFoundationMaterial, from.Plot?.PadFoundationMaterial);
         AddOther(PartBlocks.Steps, d.Plot?.StepMaterial, from.Plot?.StepMaterial);
         AddOther(PartBlocks.Piers, d.Road?.Bridge?.PierMaterialId, from.Road?.Bridge?.PierMaterialId);
+        if (d.Plot?.Layout is { } layout)
+            foreach (var fill in InteriorLayout.WithBlocks) AddOther(PartBlocks.NameOf(fill), layout[fill], from.Plot?.Layout?[fill]);
         return kept;
     }
 
@@ -399,7 +437,7 @@ internal sealed partial class PlannerMode
     private void KeepForUndo(PlannerClientConfig s)
     {
         var fresh = _styleNow is null || _styleBeforeFor.Tool != _tool || !ReferenceEquals(_styleBeforeFor.Item, _edited);
-        if (!fresh && _cutDragMode != CutDragMode.None) return;
+        if (!fresh && (_cutDragMode != CutDragMode.None || _pieceDrag is not null)) return;
         var mark = MarkOf(s, _tool);
         if (!fresh && mark == _styleMark) return;
         if (fresh) _styleBefore.Clear();
@@ -519,9 +557,14 @@ internal sealed partial class PlannerMode
         {
             var isInside = InsideParts(plot);
             var floor = IsFloor(lies.Style) && !lies.Variant.IsSame;
-            bool AsItCame(int part) => floor && (part == PartPad || (part == PartFoundation && IsPlain(look)) || (part >= 0 && isInside[part])) ? insideAsItCame : edgeAsItCame;
+            bool AsItCame(int part) => part <= PartFills ? insideAsItCame && (edgeAsItCame || !lies.Variant.IsSame) : floor && (part == PartPad || (part == PartFoundation && IsPlain(look)) || (part >= 0 && isInside[part])) ? insideAsItCame : edgeAsItCame;
             next = WithAllowedMaterials(new(PlannerTool.Plots, null, next), fallback,
-                isAllowed => new(PlannerTool.Plots, null, AsItComes(s, look, new(lies.Style, lies.Variant), isAllowed)), before, AsItCame)?.Plot ?? next;
+                isAllowed =>
+                {
+                    var made = AsItComes(s, look, new(lies.Style, lies.Variant), isAllowed);
+                    if (made.Layout is null && plot.Layout is { } laid) made.Layout = laid.In(FillsOf(s, new(lies.Style, lies.Variant), look, made, laid.Floor, isAllowed));
+                    return new(PlannerTool.Plots, null, made);
+                }, before, AsItCame)?.Plot ?? next;
         }
         return ReferenceEquals(next, plot) ? null : next;
     }
@@ -530,7 +573,7 @@ internal sealed partial class PlannerMode
     /// <param name="asItCame">Whether nothing about a part was changed, going by the name.</param>
     private Draft? WithAllowedMaterials(Draft d, byte fallback, Func<Func<byte, bool>, Draft> made, Func<byte, bool>? before, Func<int, bool> asItCame)
     {
-        if (before is null && !PartsOf(d).Any(asItCame)) return null;
+        if (before is null && !PartsOf(d).Any(asItCame) && !(d.Plot is { Layout: not null } && asItCame(PartFills))) return null;
         var now = made(IsMaterialAllowed);
         var old = before is null ? null : made(before);
 
@@ -559,6 +602,8 @@ internal sealed partial class PlannerMode
             next.PadFoundationMaterial = Pick(PartFoundation, plot.PadFoundationMaterial, old?.Plot!.PadFoundationMaterial ?? 0, now.Plot.PadFoundationMaterial);
             next.PerimeterBoxes.Clear();
             next.PerimeterBoxes.AddRange(parts);
+            if (next.Layout is { } layout && now.Plot.Layout is { } wanted)
+                foreach (var fill in InteriorLayout.WithBlocks) layout[fill] = Pick(PartFills - (int)fill, plot.Layout![fill], old?.Plot!.Layout?[fill] ?? 0, wanted[fill]);
             return changed ? new(d.Tool, null, next) : null;
         }
         var road = d.Road!;

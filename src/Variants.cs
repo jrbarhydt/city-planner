@@ -5,12 +5,12 @@ internal sealed partial class PlannerMode
 {
     private static readonly PlanStyle[] SortedRoads = Sorted(RoadPreset.BuiltInSpecs), SortedCanals = Sorted(RoadPreset.CanalBuiltInSpecs),
         SortedBridges = Sorted(RoadPreset.BridgeBuiltInSpecs), SortedPlots = Sorted(PlotPreset.BuiltInSpecs),
-        SortedInteriors = Sorted(PlotPreset.BuiltInInteriors);
+        SortedInteriors = PlotPreset.BuiltInInteriors;
 
     private static PlanStyle[] Sorted(IEnumerable<PlanStyle> styles) => [.. styles.OrderBy(o => o.Size)];
 
     /// <summary>The styles that come with the mod, from narrow to wide. Plots are as wide as they are drawn, so they go from low
-    /// to high.</summary>
+    /// to high, and interiors by what they are for.</summary>
     private static IReadOnlyList<PlanStyle> BuiltInStyles(PlannerTool tool) => tool switch
     {
         PlannerTool.Canals => SortedCanals,
@@ -215,7 +215,8 @@ internal sealed partial class PlannerMode
         Draft next;
         if (d.Plot is { } plot)
         {
-            next = new(tool, null, tool == PlannerTool.Plots ? InVariant(s, plot, to) : InMaterials(plot, to.Plot!));
+            next = new(tool, null, tool == PlannerTool.Plots ? InVariant(s, plot, to)
+                : InMaterials(plot, to.Plot!, fills: plot.Layout is { } laid ? FillsOf(s, new(to.Style, to.Variant), EdgeInHand(s), to.Plot!, laid.Floor) : null));
         }
         else
         {

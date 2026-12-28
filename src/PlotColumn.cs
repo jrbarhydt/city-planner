@@ -34,6 +34,11 @@ internal sealed class PlotColumn
             Pond(col, p);
             return;
         }
+        if (col.Part == PlotPart.Laid && p.Layout is { } layout)
+        {
+            Laid(col, p, layout);
+            return;
+        }
         if (col.InsidePlot && col.Part != PlotPart.Step) Pad(col.PadY, p);
         foreach (var box in p.PerimeterBoxes)
         {
@@ -106,6 +111,33 @@ internal sealed class PlotColumn
             WaterHi = Math.Min(_maxY + 1, level);
         }
         if (p.CarvePadAbove && col.NaturalY > top) Clear(top + 1, col.NaturalY);
+    }
+
+    /// <summary>What a layout has here: another block in the floor, something on it, or water in it.</summary>
+    private void Laid(PlotColumnEntry col, PlotProfile p, InteriorLayout layout)
+    {
+        int pad = col.PadY, top = col.PartTop;
+        byte Block(Fill fill) => layout[fill] is not 0 and var own ? own : p.EffectivePadMaterial;
+        if (col.Lay is Fill.Water or Fill.Shore)
+        {
+            byte MaterialAt(int y) => Block(y >= col.Level ? Fill.Shore : Fill.PondBed);
+            for (var y = col.Low; y <= top; y++)
+            {
+                // As in a pond: how full the highest cell is makes the slope smooth.
+                var full = y < top || MaterialAt(y - 1) >= 128;
+                Put(y, MaterialAt(y), full ? (byte)255 : (byte)Math.Clamp((int)MathF.Round(136f + (col.SurfaceY + 1 - top) * 119f), 136, 255));
+            }
+            FillDown(col.Low - 1, Block(Fill.PondBed));
+            for (var y = top + 1; y <= pad || y < col.Level; y++) Set(y, 0, 0);
+            if (col.IsLaidWater) (WaterLo, WaterHi) = (Math.Max(_minY, top + 1), Math.Min(_maxY + 1, col.Level));
+            if (p.CarvePadAbove) Clear(pad + 1, pad + PlotGeometry.HeadroomCells(p));
+            return;
+        }
+        for (var y = col.Low; y < pad; y++) Put(y, p.EffectiveFoundationMaterial);
+        Pad(pad, p);
+        // A hedge grows out of the ground, and a gravestone stands on the floor.
+        Put(pad, Block(col.Lay switch { Fill.Hedge => Fill.Soil, Fill.Stone => layout.Floor, _ => col.Lay }));
+        for (var y = pad + 1; y <= top; y++) Put(y, Block(col.Lay));
     }
 
     private void Pad(int top, PlotProfile p)

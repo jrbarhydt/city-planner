@@ -150,7 +150,7 @@ internal sealed partial class PlannerMode
             return;
         }
 
-        if (!_styleEditedSinceSelect || _cutDragMode != CutDragMode.None) return;
+        if (!_styleEditedSinceSelect || _cutDragMode != CutDragMode.None || _pieceDrag is not null) return;
         _styleEditedSinceSelect = false;
         if (_edited is not null)
         {

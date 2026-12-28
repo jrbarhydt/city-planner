@@ -14,15 +14,23 @@ public readonly record struct PlotColumnEntry(
     int GroundY = 0,    // the ground's top cell, which a moat is measured from
     int NaturalY = 0,   // a pond: the top cell of the ground that was there
     bool AsItWas = false, // a pond: as high as that ground, so that nothing sticks out at its edge
-    bool Inner = false) // of the pond that lies in the plot, or of what is around that pond
+    bool Inner = false, // of the pond that lies in the plot, or of what is around that pond
+    Fill Lay = Fill.None, // from here on: what a layout makes of the floor
+    byte Piece = 0,     // which of its pieces, from 1
+    int Low = 0,        // the lowest cell that is made watertight
+    int Level = int.MinValue) // the water ends below this cell
 {
+    /// <summary>Whether the layout has water here.</summary>
+    public bool IsLaidWater => Lay == Fill.Water && PartTop + 1 < Level;
+
     /// <summary>What this column is built by: its plot, or the pond in it.</summary>
     public PlotProfile ProfileIn(IReadOnlyList<PlannedPlot> planned) => planned[PlotIndex].Profile is var p && Inner ? p.Pond ?? p : p;
 }
 
 /// <summary>Pond: a column inside a pond's outline. <see cref="PlotColumnEntry.PadY"/> is its highest cell of ground,
-/// PartTop the lowest one that is made watertight, and the water ends below GroundY.</summary>
-public enum PlotPart : byte { None = 0, Step = 1, StepWall = 2, Post = 3, Pond = 4 }
+/// PartTop the lowest one that is made watertight, and the water ends below GroundY. Laid: a part of the interior's layout,
+/// with PartTop as the highest cell of what is there.</summary>
+public enum PlotPart : byte { None = 0, Step = 1, StepWall = 2, Post = 3, Pond = 4, Laid = 5 }
 
 /// <summary>
 /// Pure 2D/3D building plot geometry shared between client map preview and server builder.
@@ -47,6 +55,9 @@ internal static class PlotGeometry
     {
         /// <summary>What a plot has where a pond and what is around it go into it. The pond is built on top of that.</summary>
         public Dictionary<(int X, int Z), PlotColumnEntry>? UnderPonds { get; init; }
+
+        /// <summary>How the layouts came out, by the number of the plot.</summary>
+        internal Dictionary<int, InteriorPlan>? Interiors { get; init; }
     }
 
     public static bool TryBoundsMulti(IReadOnlyList<PlannedPlot> planned, out int minX, out int maxX, out int minZ, out int maxZ)
@@ -197,6 +208,11 @@ internal static class PlotGeometry
             if (profile.Posts) AddPosts(cols, pi, plot, profile, gates, padY, groundY);
         }
 
+        var interiors = new Dictionary<int, InteriorPlan>();
+        for (var pi = 0; pi < planned.Count; pi++)
+            if (planned[pi] is { Profile.Layout: not null, Shape.Points.Count: >= 3 } plot && PolygonAreaCells(plot.Shape.Points) >= 1f &&
+                InteriorGeometry.Lay(cols, pi, plot.Shape, plot.Profile) is { } laid) interiors[pi] = laid;
+
         var underPonds = new Dictionary<(int X, int Z), PlotColumnEntry>();
         for (var pi = 0; pi < planned.Count; pi++)
             if (planned[pi] is { Profile.Pond: { } inside, Shape.Points.Count: >= 3 } around && PolygonAreaCells(around.Shape.Points) >= 1f)
@@ -210,7 +226,7 @@ internal static class PlotGeometry
             totalPerim += around * 0.5f;
         }
 
-        return new PlotFootprint(cols, validPlots, totalArea, totalPerim) { UnderPonds = underPonds };
+        return new PlotFootprint(cols, validPlots, totalArea, totalPerim) { UnderPonds = underPonds, Interiors = interiors };
     }
 
     /// <summary>How far the plot's own parts and its stairs come in from its edge, in cells: a pond in it starts after them.</summary>
@@ -223,9 +239,9 @@ internal static class PlotGeometry
         return (int)MathF.Ceiling(MathF.Max(0f, most));
     }
 
-    /// <summary>The columns of a plot that have water, or lie at it: the pond in it with what is around that, and its moat.</summary>
+    /// <summary>The columns of a plot that have water, or lie at it: what lies in it with water, and its moat.</summary>
     public static IEnumerable<(int X, int Z)> AtWater(IReadOnlyList<PlannedPlot> planned, PlotFootprint of) =>
-        of.Columns is null ? [] : of.Columns.Where(c => planned[c.Value.PlotIndex].Profile is var p && (c.Value.Inner || p.IsPond || p.HasMoat)).Select(c => c.Key);
+        of.Columns is null ? [] : of.Columns.Where(c => planned[c.Value.PlotIndex].Profile is var p && (c.Value.Inner || p.IsPond || p.HasMoat || (c.Value.Part == PlotPart.Laid && p.Layout!.HasWater))).Select(c => c.Key);
 
     /// <summary>The line around everything that lies outside a plot or pond, to show while it's drawn.</summary>
     /// <param name="line">Its edge, either way around.</param>

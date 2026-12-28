@@ -747,6 +747,13 @@ internal sealed partial class RoadPlanner(
                 return Error("Pick a material for the pond in a planned plot first.", creative);
             if (prof.Pond is { } inside && !creative && (catalog.ItemIdFor(inside.EffectivePadMaterial) == 0 || catalog.ItemIdFor(inside.EffectiveFoundationMaterial) == 0))
                 return Error("The pond in a planned plot has a material that cannot be placed in survival mode.", creative);
+            if (prof.Layout is { } layout)
+            {
+                foreach (var fill in layout.Used)
+                    if (layout[fill] is not 0 and var laid && !creative && catalog.ItemIdFor(laid) == 0)
+                        return Error($"Material {laid} ({InteriorLayout.NameOf(fill)}) cannot be placed in survival mode.", creative);
+                if (layout.HasWater) NoteDrain(layout[Fill.PondBed]);
+            }
             foreach (var part in prof.Pond is { } pond ? [prof, pond] : (PlotProfile[])[prof])
             {
                 if (part.IsPond) NoteDrain(part.EffectivePadMaterial);
@@ -1334,7 +1341,7 @@ internal sealed partial class RoadPlanner(
         bool PondMeetsWater()
         {
             var built = registry.GetItemsInBounds(minX, maxX, minZ, maxZ).Where(i => !replacedIds.Contains(i.EntryId)).ToList();
-            static bool HasPond(PlannedPlot? p) => p is { Profile: { IsPond: true } or { Pond: not null } };
+            static bool HasPond(PlannedPlot? p) => p is { Profile: { IsPond: true } or { Pond: not null } or { Layout.HasWater: true } };
             if (!plots.Exists(HasPond) && !built.Exists(i => HasPond(i.Plot))) return false;
 
             var ponds = new HashSet<(int X, int Z)>();
@@ -1347,7 +1354,7 @@ internal sealed partial class RoadPlanner(
                 else if (plot is { Profile.HasWater: true } && PlotGeometry.RasterizeMulti([plot], (_, _) => 0f).Columns is { } columns)
                     foreach (var (key, col) in columns)
                     {
-                        if (col.Part == PlotPart.Pond) itsPond.Add(key);
+                        if (col.Part == PlotPart.Pond || col.Lay is Fill.Water or Fill.Shore) itsPond.Add(key);
                         else if (!col.InsidePlot && !col.Inner && plot.Profile.HasMoat) itsOther.Add(key);
                     }
                 // Two that are both built already are no matter of this plan, and one's own moat isn't in the way of its pond.
@@ -1808,8 +1815,8 @@ internal sealed partial class RoadPlanner(
                 }
                 var here = plotUnderByY;
                 plotOwnerSlot = -(pCol.PlotIndex + 1);
-                inPond = pCol.Inner || plots[pCol.PlotIndex].Profile.IsPond;
-                var overCanal = pCol is { InsidePlot: true, Part: PlotPart.None } && canals.Contains((cx, cz));
+                inPond = pCol.Inner || pCol.Part == PlotPart.Laid || plots[pCol.PlotIndex].Profile.IsPond;
+                var overCanal = pCol is { InsidePlot: true, Part: PlotPart.None or PlotPart.Laid } && canals.Contains((cx, cz));
                 plotColumn.Build(pCol, pCol.ProfileIn(plots), minY, maxY, y =>
                     here is null ? IsFilled(y) && !(overCanal && shared[colOffset + (y - minY) * spanX])
                     : here.TryGetValue(y, out var made) ? IsSolid(made) : IsFilled(y) && !(y >= plotUnderLo && y <= plotUnderHi));

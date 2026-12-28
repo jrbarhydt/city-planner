@@ -88,8 +88,9 @@ internal sealed partial class PlannerMode
         {
             var styles = StylesFor(s, tool);
             Add("Favorites", styles.Where(o => o.Favorite), favorite: true);
-            Add("Your styles", styles.Where(o => o is { Favorite: false, Saved: true }));
-            Add("Built in", styles.Where(o => o is { Favorite: false, Saved: false }));
+            Add(tool == PlannerTool.Interiors ? "Your interiors" : "Your styles", styles.Where(o => o is { Favorite: false, Saved: true }));
+            if (tool != PlannerTool.Interiors) Add("Built in", styles.Where(o => o is { Favorite: false, Saved: false }));
+            else foreach (var group in Enum.GetValues<InteriorGroup>()) Add(GroupName(group), styles.Where(o => !o.Favorite && o.Style is PlotStyle style && style.Group == group));
         }
         else if (from is not null)
         {
@@ -188,7 +189,8 @@ internal sealed partial class PlannerMode
                 var right = rx + hitW - (own ? 4 : 12);
                 if (styles)
                 {
-                    DrawCutaway(rx + 8, at + 6, 84, 44, choice.Road, choice.Plot, person: false);
+                    if (tool == PlannerTool.Interiors) DrawThumb(s, choice.Plot!, rx + 8, at + 6, 84, 44);
+                    else DrawCutaway(rx + 8, at + 6, 84, 44, choice.Road, choice.Plot, person: false);
                     g.Outline(rx + 8, at + 6, 84, 44, GameLook.Divider);
                     DrawStar(rx + 8, starY, favorite, hit.Hovered || hit.Focused);
                     if (on && !asked && naming is null) g.Icon(Icon.Check, right - 9, at + 19, 18, GameLook.Trim);
@@ -313,7 +315,7 @@ internal sealed partial class PlannerMode
         var x = card.X;
         var y = Math.Clamp(card.Y - 8, PanelTop + 8, Math.Max(PanelTop + 8, _bottom - h - 8));
         g.Place(g.Px(x), g.Px(y));
-        g.Ui.BeginChild("V", g.Px(w), g.Px(h), UiChildFlags.None, UiWindowFlags.NoScrollbar | UiWindowFlags.NoScrollWithMouse);
+        g.Ui.BeginChild("V", g.Px(w) + 2, g.Px(h) + 2, UiChildFlags.None, UiWindowFlags.NoScrollbar | UiWindowFlags.NoScrollWithMouse);
         g.Note(x, y, w, h);
         g.Heading("Made of", x + 14, y + 22, w - 28);
         var row = y + 42;

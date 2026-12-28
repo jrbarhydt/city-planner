@@ -37,6 +37,7 @@ internal sealed partial class PlannerMode
 
     // Parts that aren't one of the boxes of a style.
     private const int PartPad = -2, PartFoundation = -1, PartSteps = -3, PartPiers = -4, PartNone = int.MinValue;
+    private const int PartFills = -100; // the fills of a layout count down from here
 
     private sealed class StyleList
     {
@@ -120,7 +121,7 @@ internal sealed partial class PlannerMode
         var origin = StyleOrigin.Parse(originKept);
         var parent = BuiltInStyle(tool, origin.From);
         if (tool is PlannerTool.Plots or PlannerTool.Interiors)
-            return PlotPreset.TryParse(raw, fallback, out var plot) && plot is not null && plot.Profile.IsPond == (tool == PlannerTool.Interiors)
+            return PlotPreset.TryParse(raw, fallback, out var plot) && plot is not null && (tool == PlannerTool.Interiors ? plot.Profile.IsPond || plot.Profile.Layout is not null : !plot.Profile.IsPond)
                 ? new(plot.Name, tool, null, plot.Profile, origin, parent) : null;
         return RoadPreset.TryParse(raw, out var road) && road is not null
             ? new(road.Name, tool, StyleProfile(KindOf(tool), road.Boxes, road.Bridge, fallback), null, origin, parent) : null;
@@ -138,7 +139,7 @@ internal sealed partial class PlannerMode
         if (made.TryGetValue((style, variant, floor), out var had)) return had;
         if (made.Count > 400) made.Clear();
         var (road, plot) = Resolved(tool, style, variant, IsMaterialAllowed, (byte)Math.Clamp(s.SelectedMaterial, 0, 255), floor);
-        if (variant.IsSame && plot is { IsPond: false } && edge is { } look) plot.PadMaterial = ChoiceOf(s, PlannerTool.Plots, look.Style, look.Variant).Plot!.PadMaterial;
+        if (variant.IsSame && plot is { IsPond: false, Layout: null } && edge is { } look) plot.PadMaterial = ChoiceOf(s, PlannerTool.Plots, look.Style, look.Variant).Plot!.PadMaterial;
         return made[(style, variant, floor)] = new(style, variant, road, plot) { Floor = floor };
     }
 
@@ -152,7 +153,7 @@ internal sealed partial class PlannerMode
         var made = variant.Own is null ? variant : style.Variants[0];
         var road = style is RoadStyle r ? StyleProfile(KindOf(tool), RoadPreset.ResolveBuiltIn(r, made, _materials, isAllowed, fallback), r.Bridge, fallback) : null;
         var isFloor = tool == PlannerTool.Interiors && IsFloor(style);
-        var plot = style is PlotStyle p ? p.Build(use => StyleBlocks.Pick(made, isFloor && use == Use.Soil ? floor.Use : use, _materials, isAllowed, fallback)) : null;
+        var plot = style is PlotStyle p ? p.Build(use => StyleBlocks.Pick(made, isFloor && p.Layout is null && use == Use.Soil ? floor.Use : use, _materials, isAllowed, fallback)) : null;
         if (isFloor) plot!.FillPadToGround = floor.Plain;
         return variant.Own is { } blocks ? (road is null ? null : blocks.On(road, isAllowed), plot is null ? null : blocks.On(plot, isAllowed)) : (road, plot);
     }

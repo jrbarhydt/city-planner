@@ -8,6 +8,9 @@ internal sealed class PartBlocks
 {
     public const string Pad = "*pad", Foundation = "*foundation", Steps = "*steps", Piers = "*piers";
 
+    /// <summary>What a fill of a layout is kept as.</summary>
+    public static string NameOf(Fill fill) => $"*{fill.ToString().ToLowerInvariant()}";
+
     private readonly List<(string Part, byte Block)> _blocks = [];
 
     public IReadOnlyList<(string Part, byte Block)> All => _blocks;
@@ -52,6 +55,9 @@ internal sealed class PartBlocks
         made.Add(Pad, plot.EffectivePadMaterial);
         made.Add(Foundation, plot.EffectiveFoundationMaterial);
         if (plot.StepMaterial != 0) made.Add(Steps, plot.StepMaterial);
+        if (plot.Layout is { } layout)
+            foreach (var fill in InteriorLayout.WithBlocks)
+                if (layout[fill] != 0) made.Add(NameOf(fill), layout[fill]);
         return made;
     }
 
@@ -72,7 +78,7 @@ internal sealed class PartBlocks
         List<CrossSectionBox> parts = [.. plot.PerimeterBoxes.Select((b, i) => b with { MaterialId = Take(Of(b.Name, i) ?? b.MaterialId) })];
         byte pad = Take(Of(Pad) ?? plot.PadMaterial), foundation = Take(Of(Foundation) ?? plot.PadFoundationMaterial);
         var first = parts.Find(b => !b.IsFluidOrAir && b.MaterialId != 0)?.MaterialId ?? (foundation != 0 ? foundation : pad != 0 ? pad : plot.FallbackMaterial);
-        return plot.With(first, pad, foundation, Take(Of(Steps) ?? 0), parts, plot.Pond?.Clone());
+        return plot.With(first, pad, foundation, Take(Of(Steps) ?? 0), parts, plot.Pond?.Clone(), plot.Layout?.In(fill => Take(Of(NameOf(fill)) ?? plot.Layout[fill])));
     }
 }
 
@@ -138,6 +144,9 @@ internal sealed class PlayerStyle : PlanStyle
     /// <summary>What lies inside, as it was saved.</summary>
     public string Interior => _plot?.Interior ?? "";
 
+    /// <summary>It is a floor with something laid out on it, and not a pond.</summary>
+    public bool HasLayout => _plot is { Layout: not null };
+
     private PartUses UsesBy(Func<byte, string?> nameOf) => _uses ??= PartUses.Of(_tool, Parts, _road, _plot, Parent, nameOf);
 
     /// <summary>What the floor of the plot is for.</summary>
@@ -172,7 +181,9 @@ internal sealed class PlayerStyle : PlanStyle
         if (_road is not null) return (made.On(_road, isAllowed), null);
         made.Add(PartBlocks.Pad, block(uses.Pad));
         made.Add(PartBlocks.Foundation, block(uses.Foundation));
-        return (null, made.On(_plot!, isAllowed));
+        if (_plot!.Layout is not null)
+            foreach (var fill in InteriorLayout.WithBlocks) made.Add(PartBlocks.NameOf(fill), block(InteriorLayout.UseOf(fill)));
+        return (null, made.On(_plot, isAllowed));
     }
 }
 

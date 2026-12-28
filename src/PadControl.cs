@@ -170,7 +170,10 @@ internal sealed partial class PlannerMode
                 _g.WantFocus(last, _selectMode ? "L.select" : $"L.tool.{(int)_tool}");
                 break;
             case PadPanel.Left:
-                _g.WantFocus(last, "L.style", $"L.tool.{(int)_tool}");
+                _g.WantFocus(last, _tab == PlannerTab.Interior ? "L.interior" : "L.style", $"L.tool.{(int)_tool}");
+                break;
+            case PadPanel.Materials when _tab == PlannerTab.Interior && _showsOtherPlots:
+                _g.WantFocus(last, "I.other.0");
                 break;
             case PadPanel.Materials:
                 // The material that the part has now.
@@ -182,10 +185,10 @@ internal sealed partial class PlannerMode
                 _g.WantFocus(last, _mapOptionsTab ? $"R.view.{Math.Clamp(s.MapInfoView, 0, 3)}" : "R.build");
                 break;
             case PadPanel.Right:
-                _g.WantFocus(last, $"D.part.{_part}");
+                _g.WantFocus(_tab == PlannerTab.Interior ? $"I.piece.{_piece}" : last, $"D.part.{_part}");
                 break;
             case PadPanel.Bar:
-                _g.WantFocus(last, onMap ? s.View3D ? "B.view.1" : "B.view.0" : "D.add.0");
+                _g.WantFocus(last, onMap ? s.View3D ? "B.view.1" : "B.view.0" : _tab == PlannerTab.Interior ? "I.add.0" : "D.add.0");
                 break;
             default:
                 _g.WantFocus();
@@ -256,7 +259,9 @@ internal sealed partial class PlannerMode
                     _padPanel = PadPanel.Middle;
                 })
                 : new("Map", "Back to the map", Icon.Map2d, GameLook.Trim, false, () => OpenTab(PlannerTab.Map)),
-            s.View3D ? new("2D Map", "The drawn map", Icon.Map2d, GameLook.Trim, false, onMap ? () => Set3DView(s, false) : null)
+            !onMap && _tool == PlannerTool.Plots ? _tab == PlannerTab.Interior ? new("Details", "Its edge and materials", Icon.Details, GameLook.Trim, false, () => OpenTab(PlannerTab.PlotDetails))
+                    : new("Interior", "What lies inside the plot", Icon.House, GameLook.Trim, false, () => OpenTab(PlannerTab.Interior))
+                : s.View3D ? new("2D Map", "The drawn map", Icon.Map2d, GameLook.Trim, false, onMap ? () => Set3DView(s, false) : null)
                 : new("3D View", "Your base from above", Icon.View3d, GameLook.Trim, false, onMap && BirdsEyeCamera.Available ? () => Set3DView(s, true) : null),
             new(_panelsHidden ? "Show Panels" : "Big Map", _panelsHidden ? "Brings the sides back" : "Hides the sides", Icon.Bigmap, GameLook.Trim, false, onMap ? () =>
             {
@@ -502,6 +507,14 @@ internal sealed partial class PlannerMode
             list.Add(Pad(UiPadButton.FaceLeft, _hoverKind == DragKind.PlotGate ? "Remove gate" : TotalWaypointCount() > 0 && !UndoesPart ? "Undo point" : _undoCount > 0 ? "Undo build" : "Refresh", 3));
             list.Add(IsChoosing ? Pad(UiPadButton.FaceTop, "List what is there", 1) : Pad(UiPadButton.FaceTop, "Grid", 8));
             if (BirdsEyeCamera.Available) list.Add(Pad(UiPadButton.RightStickPress, config.Value.View3D ? "2D map" : "3D view", 2));
+        }
+        else if (middle && _tab == PlannerTab.Interior)
+        {
+            list.Add(Pad(UiPadButton.LeftStick, "Choose a piece", 0));
+            list.Add(Pad(UiPadButton.Dpad, "Left and right change its size", 1));
+            list.Add(Pad(UiPadButton.FaceBottom, "Its options", 0));
+            list.Add(Pad(UiPadButton.FaceLeft, "Undo", 3));
+            list.Add(Pad(UiPadButton.FaceRight, "Back to the map", 4));
         }
         else if (middle)
         {

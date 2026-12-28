@@ -149,7 +149,8 @@ internal sealed partial class PlannerMode
         {
             _g.Inert = covered;
             _viewMenuOpen = false;
-            DrawDetailsPage(s, creative);
+            if (_tab == PlannerTab.Interior) DrawInteriorPage(s, creative);
+            else DrawDetailsPage(s, creative);
         }
 
         DrawHeader(s, creative);
@@ -304,7 +305,8 @@ internal sealed partial class PlannerMode
         if (gamepad && _padPanel == PadPanel.Middle && !padLB && !padRB && (_padPressed & PadButtons.A) != 0)
         {
             padPlace = onMap && !IsListOpen;
-            if (!onMap) OpenPartMenuAtPart();
+            if (_tab == PlannerTab.Interior) UsePanel(s, PadPanel.Right);
+            else if (!onMap) OpenPartMenuAtPart();
         }
         if (gamepad && onMap && _padPanel == PadPanel.Middle && (_padPressed & PadButtons.RightStick) != 0) Set3DView(s, !s.View3D);
         MoveWithPad(gamepad);
@@ -312,7 +314,7 @@ internal sealed partial class PlannerMode
         _savePressed = padStart && !onMap;
         if (onMap && !IsListOpen && (padStart || (buildKey && !_arrowFocus && !IsDraggingHandle))) TriggerBuildRoad();
         _favoritePressed = ui.KeyPressed(UiKey.F, claim: true) | (padY && PadMarksFavorite());
-        if (padY && !onMap && _padPanel == PadPanel.Middle) FitCrossSection();
+        if (padY && !onMap && _tab != PlannerTab.Interior && _padPanel == PadPanel.Middle) FitCrossSection();
         if (padY && IsOnPartRow && int.TryParse(_g.At["D.part.".Length..], out var row) && HasPart(DraftOf(s, EditTool(s)), row))
         {
             if (!IsChosen(row)) ChoosePart(row, add: false);
@@ -337,7 +339,8 @@ internal sealed partial class PlannerMode
             else if (!_scanning) RequestFreshMap();
         }
         if (IsListOpen) delete = false;
-        if (delete && !onMap) DeletePart(s, DraftOf(s, EditTool(s)));
+        if (delete && _tab == PlannerTab.Interior) DeletePiece(s);
+        else if (delete && !onMap) DeletePart(s, DraftOf(s, EditTool(s)));
         else if (delete && !_building && IsEditing) DeleteSelectedPlanItem();
         if (ui.KeyPressed(UiKey.R, claim: true) && !_scanning) RequestFreshMap();
         bool keyZ = ui.KeyPressed(UiKey.Z, claim: true), backspace = ui.KeyPressed(UiKey.Backspace, claim: true);
@@ -347,7 +350,7 @@ internal sealed partial class PlannerMode
             else if (keyZ && ctrl && !HasPlanToUndo()) TriggerUndoBuild();
             else UndoLastPoint();
         }
-        if (ctrl && !onMap && _cutDragMode == CutDragMode.None)
+        if (ctrl && !onMap && _tab != PlannerTab.Interior && _cutDragMode == CutDragMode.None)
         {
             if (keyC) CopyParts(DraftOf(s, EditTool(s)));
             else if (keyV) PasteParts(s, DraftOf(s, EditTool(s)), _emptySpotX);
@@ -362,7 +365,8 @@ internal sealed partial class PlannerMode
         if (ui.KeyPressed(UiKey.H, claim: true) && onMap) _panelsHidden = !_panelsHidden;
         if (ui.KeyPressed(UiKey.M, claim: true) && onMap) Set3DView(s, !s.View3D);
         if (ui.KeyPressed(UiKey.Q, claim: true) && Is3DViewActive(s)) _cam3D.ToggleTopDownTilt();
-        if (ui.KeyPressed(UiKey.E, claim: true)) OpenTab(onMap ? DetailsTabOf(_tool) : PlannerTab.Map);
+        if (ui.KeyPressed(UiKey.E, claim: true)) OpenTab(_tab == DetailsTabOf(_tool) ? PlannerTab.Map : DetailsTabOf(_tool));
+        if (ui.KeyPressed(UiKey.I, claim: true) && _tool == PlannerTool.Plots && !(onMap && _selectMode && !IsEditing)) OpenTab(_tab == PlannerTab.Interior ? PlannerTab.Map : PlannerTab.Interior);
         return true;
     }
 
@@ -447,6 +451,9 @@ internal sealed partial class PlannerMode
     private void OpenTab(PlannerTab tab)
     {
         _tab = tab;
+        _pieceDrag = null;
+        _piece = FloorPiece;
+        _tryShape = TryShape.ThisPlot;
         _styleNow = null; // changes from before aren't taken back there
         _padPanel = PadPanel.Middle;
         Array.Fill(_padSpots, "");
@@ -522,10 +529,16 @@ internal sealed partial class PlannerMode
 
         var onMap = _tab == PlannerTab.Map;
         var x = 428f;
-        x += HeaderTab("H.map", x, "MAP", Icon.Map2d, onMap, onMap ? "" : "E", out var openMap);
+        x += HeaderTab("H.map", x, "MAP", Icon.Map2d, onMap, onMap ? "" : _tab == PlannerTab.Interior ? "I" : "E", out var openMap);
         if (openMap) OpenTab(PlannerTab.Map);
-        x += HeaderTab("H.details", x, "DETAILS", Icon.Details, !onMap, onMap ? "E" : "", out var openDetails);
+        x += HeaderTab("H.details", x, "DETAILS", Icon.Details, !onMap && _tab != PlannerTab.Interior, onMap || _tab == PlannerTab.Interior ? "E" : "", out var openDetails, byPad: onMap);
         if (openDetails) OpenTab(DetailsTabOf(_tool));
+        // Only plots have something inside.
+        if (_tool == PlannerTool.Plots)
+        {
+            x += HeaderTab("H.interior", x, "INTERIOR", Icon.House, _tab == PlannerTab.Interior, _tab == PlannerTab.Interior ? "" : "I", out var openInterior, byPad: false);
+            if (openInterior) OpenTab(PlannerTab.Interior);
+        }
 
         var close = g.IconButton("H.close", _w - 66, 12, 40, 40, Icon.Close);
         g.Tooltip("Close", MenuKey is { Length: > 0 } key ? $"Esc or {key}" : "Esc");
@@ -554,11 +567,12 @@ internal sealed partial class PlannerMode
         g.Icon(Icon.Flame, right - nw - 20, 31, 25, GameLook.Trim);
     }
 
-    private float HeaderTab(string id, float x, string label, ArtPiece icon, bool on, string key, out bool clicked)
+    /// <param name="byPad">A tap of View goes there.</param>
+    private float HeaderTab(string id, float x, string label, ArtPiece icon, bool on, string key, out bool clicked, bool byPad = true)
     {
         var g = _g;
         var tw = g.Measure(label, 19, bold: true);
-        UiPadButton? pad = key.Length > 0 ? UiPadButton.View : null;
+        UiPadButton? pad = byPad && key.Length > 0 ? UiPadButton.View : null;
         var kw = g.KeyCap(key, pad, 0, 0, draw: false);
         var w = 62 + tw + 30 + (kw > 0 ? kw + 10 : 0);
         var hit = g.Hit(id, x, 0, w, 62);
@@ -625,7 +639,7 @@ internal sealed partial class PlannerMode
         var editedName = _edited is { } edited ? ItemName(edited) : "";
 
         var from = y - 14;
-        var room = last - 8 - from - (IsEditing ? 70 : 0);
+        var room = last - 8 - from - (!IsEditing ? 0 : _tool == PlannerTool.Plots ? 120 : 70);
         var shown = Math.Min(room, _optionsHeight > 0 ? _optionsHeight : room);
         var top = g.BeginScroll("L.options", LeftX - 4, from, LeftW + 8, shown);
         y = DrawOptions(s, LeftX, _optionsHeight > room ? LeftW - 14 : LeftW, top + 14, IsEditing ? $"{editedName} options" : $"{ToolNoun(_tool)} options");
@@ -634,13 +648,21 @@ internal sealed partial class PlannerMode
         y = Math.Min(y, from + shown);
         if (!IsEditing)
         {
-            if (g.Button("L.details", LeftX, last, LeftW, 44, $"{ToolNoun(_tool)} Details", icon: Icon.Details, key: "E"))
+            var isPlot = _tool == PlannerTool.Plots;
+            const float each = (LeftW - 8) / 2;
+            if (g.Button("L.details", LeftX, last, isPlot ? each : LeftW, 44, isPlot ? "Details" : $"{ToolNoun(_tool)} Details", icon: Icon.Details, key: "E"))
                 OpenTab(DetailsTabOf(_tool));
+            if (isPlot && g.Button("L.inside", LeftX + each + 8, last, each, 44, "Interior", icon: Icon.House, key: "I")) OpenTab(PlannerTab.Interior);
         }
         else
         {
             y += 14;
             const float half = (LeftW - 8) / 2;
+            if (_tool == PlannerTool.Plots)
+            {
+                if (g.Button("L.inside", LeftX, y, LeftW, 44, "Interior", icon: Icon.House, key: "I")) OpenTab(PlannerTab.Interior);
+                y += 50;
+            }
             if (g.Button("L.details", LeftX, y, half, 44, "Details", icon: Icon.Details, key: "E"))
                 OpenTab(DetailsTabOf(_tool));
             var built = ReplacingId(_edited) != 0;
@@ -725,8 +747,15 @@ internal sealed partial class PlannerMode
             g.Heading("Now placing", inX, y + 19, inW, newShape || newMaterials || newInside || newFloor ? "Not saved"
                 : IsByPlayer(from!) || (inside is not null && IsByPlayer(inside)) ? "Saved by you" : "Built in");
         }
-        DrawCutaway(inX, pic, inW, picH, d.Road, d.Plot, lift: HeightFor(s, _tool));
-        g.Outline(inX, pic, inW, picH, GameLook.Divider);
+        // With something laid out inside, that is beside the edge.
+        var cutW = d.Plot?.Layout is null ? inW : 150;
+        DrawCutaway(inX, pic, cutW, picH, d.Road, d.Plot, lift: HeightFor(s, _tool));
+        g.Outline(inX, pic, cutW, picH, GameLook.Divider);
+        if (cutW < inW)
+        {
+            DrawThumb(s, lies!.Plot!, inX + cutW + 8, pic, inW - cutW - 8, picH);
+            g.Outline(inX + cutW + 8, pic, inW - cutW - 8, picH, GameLook.Divider);
+        }
 
         var size = _edited is PlannedChain chain ? $"{d.Road!.TotalWidthMetres:0.#} m across, {LengthMetres(chain.Chain):0} m long" : AcrossText(d.Road, d.Plot);
         if (d.Plot is { IsPond: true }) size = "Nothing around it";
@@ -1869,7 +1898,7 @@ internal sealed partial class PlannerMode
         if (_building) return _actionFeedback ?? "Working...";
         if (_tab != PlannerTab.Map && Environment.TickCount64 - _partNoteAt < 4000) return _partNote;
         if (_tab != PlannerTab.Map)
-            return _edited is { } changing ? $"Changes here go to {ItemName(changing)}" : $"The style for new {ToolNames[(int)_tool].ToLowerInvariant()}";
+            return _edited is { } changing ? $"Changes here go to {ItemName(changing)}" : _tab == PlannerTab.Interior ? "What lies inside new plots" : $"The style for new {ToolNames[(int)_tool].ToLowerInvariant()}";
         if (_edited is { } item) return IsDraggingHandle ? $"Moving a point of {ItemName(item)}" : $"Editing {ItemName(item)}";
         if (IsChoosing) return "Click a road, canal, bridge or plot to select it";
         if (_tool == PlannerTool.Plots)
@@ -1947,6 +1976,12 @@ internal sealed partial class PlannerMode
     {
         static Hint Key(string key, string label, int rank) => new(null, [key], null, label, rank);
         Hint Mouse(UiImage? icon, string label, int rank) => new(icon, icon is null ? ["Mouse"] : [], null, label, rank);
+        if (_tab == PlannerTab.Interior)
+            return
+            [
+                Mouse(_icons.MouseLeft, "Select, drag to move or resize", 0), Key("F", "Favorite", 5), Key("Del", "Delete piece", 2), Key("Z", "Undo", 1),
+                Key("E", "Details", 3), Key("I", "Back to the map", 0), CloseHint(),
+            ];
         if (_tab != PlannerTab.Map)
             return
             [

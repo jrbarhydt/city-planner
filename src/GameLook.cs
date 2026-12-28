@@ -148,6 +148,13 @@ internal sealed partial class GameLook : IDisposable
         _ui.NineSliceImage(_sheet, Px(x), Px(y), Px(x + w), Px(y + h), Slice(p, 0, 0), tint, _layer);
     }
 
+    private static readonly UiNineSliceOptions WholePicture = new() { Stretch = true, Source = (0, 0, 1, 1) };
+
+    /// <summary>A picture that the mod drew itself.</summary>
+    /// <param name="part">Which part of it, from 0 to 1.</param>
+    public void Picture(UiImage image, float x, float y, float w, float h, (float X0, float Y0, float X1, float Y1)? part = null) =>
+        _ui.NineSliceImage(image, Px(x), Px(y), Px(x + w), Px(y + h), part is { } p ? new UiNineSliceOptions { Stretch = true, Source = p } : WholePicture, null, _layer);
+
     private void Nine(ArtPiece p, float x, float y, float w, float h, float border, float edge, bool allSides, Color? tint = null)
     {
         if (_sheet is null) return;
