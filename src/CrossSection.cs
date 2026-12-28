@@ -133,7 +133,6 @@ internal sealed partial class PlannerMode
         var panPressed = (right && !_rightButtonWasDown) || (middle && !_middleButtonWasDown);
         (_leftButtonWasDown, _rightButtonWasDown, _middleButtonWasDown) = (left, right, middle);
 
-        var wheel = Interlocked.Exchange(ref _wheelNotches, 0);
         var menuAsked = false;
         if (_cutDragMode == CutDragMode.None)
         {
@@ -155,11 +154,11 @@ internal sealed partial class PlannerMode
                 _cutPanLast = now;
             }
             var fit = ViewOf(stand, plot, x, y, w, h, InsetSize(d));
-            if (wheel != 0 && over)
+            if (_wheel != 0 && over)
             {
                 // The spot under the pointer stays there.
                 var (cx, cy) = ((ptr!.Value.X - fit.X) / fit.Scale, (fit.Y - ptr.Value.Y) / fit.Scale);
-                _cutZoom = Math.Clamp(_cutZoom * MathF.Pow(1.16f, wheel), 0.5f, 4f);
+                _cutZoom = Math.Clamp(_cutZoom * MathF.Pow(1.16f, _wheel), 0.5f, 4f);
                 fit = ViewOf(stand, plot, x, y, w, h, InsetSize(d));
                 _cutPan += new Vector2(ptr.Value.X - (fit.X + cx * fit.Scale), ptr.Value.Y - (fit.Y - cy * fit.Scale));
                 fit = ViewOf(stand, plot, x, y, w, h, InsetSize(d));

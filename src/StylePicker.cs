@@ -89,8 +89,9 @@ internal sealed partial class PlannerMode
             var styles = StylesFor(s, tool);
             Add("Favorites", styles.Where(o => o.Favorite), favorite: true);
             Add(tool == PlannerTool.Interiors ? "Your interiors" : "Your styles", styles.Where(o => o is { Favorite: false, Saved: true }));
-            if (tool != PlannerTool.Interiors) Add("Built in", styles.Where(o => o is { Favorite: false, Saved: false }));
-            else foreach (var group in Enum.GetValues<InteriorGroup>()) Add(GroupName(group), styles.Where(o => !o.Favorite && o.Style is PlotStyle style && style.Group == group));
+            var builtIn = styles.Where(o => o is { Favorite: false, Saved: false });
+            if (tool is not (PlannerTool.Plots or PlannerTool.Interiors)) Add("Built in", builtIn);
+            else foreach (var group in Enum.GetValues<PlotGroup>()) Add(GroupName(group), builtIn.Where(o => o.Style is PlotStyle style && style.Group == group));
         }
         else if (from is not null)
         {

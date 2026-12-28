@@ -228,12 +228,12 @@ internal sealed class RoadStyle(string name, LayoutPart[] parts, StyleVariant[] 
 /// <param name="shore">From 0 it's a pond: how wide its sloping shore is, in cells. Its foundation is the shore.</param>
 /// <param name="uneven">How uneven a pond's edge is, from 0 to 10.</param>
 /// <param name="interior">What lies inside as it comes, in the materials of the style.</param>
-/// <param name="group">For an interior: which kind it is.</param>
+/// <param name="group">Where it is in the list.</param>
 /// <param name="layout">For an interior: what is laid out on its floor.</param>
 /// <param name="walk">A covered walk behind its edge.</param>
 internal sealed class PlotStyle(string name, Use pad, Use foundation, int gate, LayoutPart[] parts, StyleVariant[] own, StyleVariant[]? fit = null,
     int lift = 0, int padThickness = 1, bool posts = false, string was = "", int shore = PlotProfile.NoPond, int uneven = 0,
-    string interior = PlotProfile.Plain, InteriorGroup group = InteriorGroup.Plain, InteriorLayout? layout = null, CoveredWalk? walk = null) : PlanStyle(name, own, fit, was)
+    string interior = PlotProfile.Plain, PlotGroup group = PlotGroup.Open, InteriorLayout? layout = null, CoveredWalk? walk = null) : PlanStyle(name, own, fit, was)
 {
     public LayoutPart[] Parts => parts;
 
@@ -243,8 +243,8 @@ internal sealed class PlotStyle(string name, Use pad, Use foundation, int gate, 
     /// <summary>Its covered walk, without blocks.</summary>
     public CoveredWalk? Walk => walk;
 
-    /// <summary>Which of the lists of interiors it is in.</summary>
-    public InteriorGroup Group => group;
+    /// <summary>Where it is in the list.</summary>
+    public PlotGroup Group => group;
 
     /// <summary>With those of what lies inside as it comes.</summary>
     public LayoutPart[] AllParts => [.. PlotPreset.FloorParts(interior), .. parts];

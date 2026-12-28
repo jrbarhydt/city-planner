@@ -54,13 +54,7 @@ internal sealed partial class PlannerMode
         (PieceKind.Site, "Site", "Level ground for your own building. Everything else goes around it."),
     ];
 
-    private static string GroupName(InteriorGroup group) => group switch
-    {
-        InteriorGroup.Cemetery => "Cemeteries",
-        InteriorGroup.Farm => "Farms",
-        InteriorGroup.Square => "Squares",
-        _ => group.ToString(),
-    };
+    private static string GroupName(PlotGroup group) => group == PlotGroup.Castles ? "Castles and temples" : group.ToString();
 
     private void DrawInteriorPage(PlannerClientConfig s, bool creative)
     {
@@ -362,7 +356,7 @@ internal sealed partial class PlannerMode
             at += (shown + 1) / 2 * (picH + nameH);
         }
         Section("Your interiors", c => c.Saved);
-        foreach (var group in Enum.GetValues<InteriorGroup>()) Section(GroupName(group), c => c.Style is PlotStyle style && style.Group == group);
+        foreach (var group in Enum.GetValues<PlotGroup>()) Section(GroupName(group), c => c.Style is PlotStyle style && style.Group == group);
         _thumbsWidth = at - top > end - y ? LeftW - 14 : LeftW;
         g.EndScroll(at);
         if (chosen >= 0)

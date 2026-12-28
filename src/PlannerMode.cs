@@ -104,7 +104,8 @@ internal sealed partial class PlannerMode(
     private KeyListener? _inputListener;
     private UiScreen? _menu;
     private long _openedAt;
-    private int _wheelNotches;
+    private int _wheelNotches;          // turned since the last frame
+    private int _wheel;                 // in this frame, for the page that is there
     private int _panKeys;
     private volatile bool _deleteKeyPressed;
     private volatile bool _buildKeyPressed;

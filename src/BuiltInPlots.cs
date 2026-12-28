@@ -43,7 +43,7 @@ internal sealed partial record PlotPreset
                 [Soil] = "Springlands Dirt", [Base] = "Fancy Stone Block|Refined Stone Block", [Wall] = "Highly Polished Stone Block|Fancy Stone Block",
                 [Trim] = "Red Marble Block|Fired Bricks Block",
             },
-        ], fit: Timbered),
+        ], fit: Timbered, group: PlotGroup.Walls),
         new("Cloister", Grass, Base, gate: 4,
         [
             new("Retaining Base", RoadBoxKind.Foundation, 0, 1, -2, 1, Base, Mirror: false, FillToGround: true, CarveAbove: false),
@@ -70,7 +70,7 @@ internal sealed partial record PlotPreset
             // So that the columns stand out from the arches, and the arches from the floor.
             new("Revelwood") { [Trim] = "Citywall Block" }, new("Nomad Highlands") { [Trim] = "Mixed Sandstone Block" },
             new("Albaneve Summits") { [Walk] = "Polished Granite Block|Granite Block" }, new("Veilwater Basin") { [Walk] = "Shell Limestone Block" },
-        ], walk: new CoveredWalk()),
+        ], walk: new CoveredWalk(), group: PlotGroup.Cloisters),
         // Open to the sky, so that it goes well around a garden.
         new("Vine Cloister", Grass, Base, gate: 4,
         [
@@ -84,7 +84,7 @@ internal sealed partial record PlotPreset
                 [Beam] = "Highly Polished Stone Block|Refined Stone Block", [Hedge] = "Foliage",
             },
             new("Bamboo") { [Grass] = "Moss", [Base] = "Shell Limestone Block", [Wall] = "Shell Limestone Block", [Walk] = "Limestone Block", [Beam] = "Bamboo Wood Block", [Hedge] = "Foliage" },
-        ], walk: new CoveredWalk(arches: false, roof: WalkRoof.Beams, lowWall: false)),
+        ], walk: new CoveredWalk(arches: false, roof: WalkRoof.Beams, lowWall: false), group: PlotGroup.Cloisters),
         new("Tiled Courtyard", Road, Base, gate: 6,
         [
             new("Wall Base", RoadBoxKind.Foundation, 0, 1, -2, 2, Base, Mirror: false, FillToGround: true, CarveAbove: false),
@@ -94,7 +94,7 @@ internal sealed partial record PlotPreset
             new("Red Tile") { [Road] = "Shell Limestone Road Block|Limestone Road Block", [Base] = "Limestone Block", [Roof] = "Roof Tiles Block" },
             new("Blue Tile") { [Road] = "Smooth Stone Road Block", [Base] = "Highly Polished Stone Block|Fancy Stone Block", [Roof] = "Desert Shingle Roof Block" },
             new("Thatched") { [Road] = "Dirt Road Block", [Base] = "Rough Stone Block", [Roof] = "Straw Roof Block" },
-        ]),
+        ], group: PlotGroup.Walls),
         new("Tiled Garden", Grass, Base, gate: 4,
         [
             new("Wall Base", RoadBoxKind.Foundation, 0, 1, -2, 2, Base, Mirror: false, FillToGround: true, CarveAbove: false),
@@ -108,7 +108,7 @@ internal sealed partial record PlotPreset
             },
             new("Red Tile") { [Grass] = "Fertile Revelwood Dirt", [Flowers] = "Flower Soil", [Base] = "Limestone Block", [Roof] = "Roof Tiles Block" },
             new("Golden Tile") { [Grass] = "Fertile Springlands Dirt", [Flowers] = "Flower Soil", [Base] = "Weathered Stone Block", [Roof] = "Drak Temple Roof Block" },
-        ], was: "Blue Tile Garden", interior: PlotProfile.FlowerBorder),
+        ], was: "Blue Tile Garden", interior: PlotProfile.FlowerBorder, group: PlotGroup.Gardens),
         new("Shingled Manor", Road, Base, gate: 6,
         [
             new("Wall Base", RoadBoxKind.Foundation, 0, 1, -2, 1, Base, Mirror: false, FillToGround: true, CarveAbove: false),
@@ -127,7 +127,7 @@ internal sealed partial record PlotPreset
                 [Wall] = "Highly Polished Stone Block|Fancy Stone Block", [Roof] = "Desert Shingle Roof Block",
             },
             new("Thatched") { [Road] = "Dirt Road Block", [Base] = "Rough Stone Block", [Wall] = "Plaited Block|Refined Wood Block|Rough Wood Block", [Roof] = "Plant Fiber Roof Block" },
-        ], fit: Timbered, posts: true),
+        ], fit: Timbered, posts: true, group: PlotGroup.Walls),
         new("Hedge Garden", Grass, Soil, gate: 4,
         [
             new("Hedge Bed", RoadBoxKind.Foundation, 0, 2, -1, 1, Field, Mirror: false, FillToGround: true, CarveAbove: false),
@@ -137,7 +137,7 @@ internal sealed partial record PlotPreset
             new("Green") { [Grass] = "Fertile Springlands Dirt", [Soil] = "Springlands Dirt", [Field] = "Farm Soil", [Hedge] = "Foliage" },
             new("Flowers") { [Grass] = "Flower Soil", [Soil] = "Springlands Dirt", [Field] = "Farm Soil", [Hedge] = "Foliage" },
             new("Sand Garden") { [Grass] = "Fine Sand|Sand", [Soil] = "Sand", [Field] = "Farm Soil", [Hedge] = "Foliage" },
-        ], fit: [new("Springlands") { [Field] = "Fertile Springlands Dirt" }]),
+        ], fit: [new("Springlands") { [Field] = "Fertile Springlands Dirt" }], group: PlotGroup.Gardens),
         new("Fenced Garden", Flowers, Soil, gate: 4,
         [
             new("Garden Border", RoadBoxKind.Wall, 0, 1, 0, 2, Beam, Mirror: false, FillToGround: true, CarveAbove: true),
@@ -150,7 +150,7 @@ internal sealed partial record PlotPreset
             {
                 [Flowers] = "Fertilised Farm Soil|Farm Soil", [Soil] = "Springlands Dirt", [Beam] = "Plaited Block", [Wood] = "Roof Tiles Block",
             },
-        ], fit: [new("Springlands") { [Beam] = "Rough Stone Block" }]),
+        ], fit: [new("Springlands") { [Beam] = "Rough Stone Block" }], group: PlotGroup.Gardens),
         new("Sunken Garden", Grass, Wall, gate: 6,
         [
             new("Retaining Wall", RoadBoxKind.Wall, 0, 1, -1, 5, Wall, Mirror: false, FillToGround: true, CarveAbove: true),
@@ -159,7 +159,7 @@ internal sealed partial record PlotPreset
             new("Stone") { [Grass] = "Fertile Springlands Dirt", [Flowers] = "Flower Soil", [Wall] = "Weathered Stone Block" },
             new("White Stone") { [Grass] = "Fertile Springlands Dirt", [Flowers] = "Flower Soil", [Wall] = "Highly Polished Stone Block|Fancy Stone Block" },
             new("Mossy") { [Grass] = "Moss", [Flowers] = "Fertile Revelwood Dirt", [Wall] = "Drak Temple Block|Mycelium Overgrown Block" },
-        ], lift: -3, interior: PlotProfile.FlowerBorder),
+        ], lift: -3, interior: PlotProfile.FlowerBorder, group: PlotGroup.Gardens),
         new("Farmstead", Field, Soil, gate: 6,
         [
             new("Field Wall", RoadBoxKind.Wall, 0, 1, -1, 3, Base, Mirror: false, FillToGround: true, CarveAbove: true),
@@ -168,7 +168,7 @@ internal sealed partial record PlotPreset
             new("Rough Stone") { [Field] = "Farm Soil", [Soil] = "Springlands Dirt", [Base] = "Rough Flintstone Block" },
             new("Timber") { [Field] = "Farm Soil", [Soil] = "Springlands Dirt", [Base] = Tarred },
             new("Woven Fence") { [Field] = "Fertilised Farm Soil|Farm Soil", [Soil] = "Springlands Dirt", [Base] = "Plaited Block|Refined Wood Block|Rough Wood Block" },
-        ]),
+        ], group: PlotGroup.Gardens),
         new("Palisade", Road, Base, gate: 6,
         [
             new("Wall Base", RoadBoxKind.Foundation, 0, 1, -2, 1, Base, Mirror: false, FillToGround: true, CarveAbove: false),
@@ -183,7 +183,7 @@ internal sealed partial record PlotPreset
             new("Revelwood") { [Beam] = "Brick-Timbered Block|Fired Bricks Block" },
             new("Nomad Highlands") { [Beam] = "Plaited Block|Limestone Block" },
             new("Kindlewastes") { [Beam] = "Desert Shingle Roof Block" },
-        ], posts: true),
+        ], posts: true, group: PlotGroup.Walls),
         new("Plaza", Road, Base, gate: 6,
         [
             new("Plaza Curb", RoadBoxKind.Curb, 0, 1, 0, 2, Trim, Mirror: false, FillToGround: true, CarveAbove: true),
@@ -232,7 +232,7 @@ internal sealed partial record PlotPreset
                 [Deck] = "Polished Granite Block|Granite Block", [Base] = "Castle Wall Stone Block|Citywall Block", [Wall] = "Obsidian Block|Polished Granite Block",
                 [Trim] = "Metal Block",
             },
-        ], lift: 3, padThickness: 2, posts: true),
+        ], lift: 3, padThickness: 2, posts: true, group: PlotGroup.Castles),
         new("Temple Terrace", Deck, Base, gate: 12,
         [
             new("Retaining Wall", RoadBoxKind.Foundation, 0, 2, -5, 1, Base, Mirror: false, FillToGround: true, CarveAbove: false),
@@ -255,7 +255,7 @@ internal sealed partial record PlotPreset
                 [Deck] = "Midnight Tomb Block|Polished Granite Block", [Base] = "Polished Granite Block|Granite Block",
                 [Wall] = "Midnight Tomb Block|Polished Granite Block", [Metal] = "Bronze Block|Copper Block",
             },
-        ], lift: 4, padThickness: 2, posts: true),
+        ], lift: 4, padThickness: 2, posts: true, group: PlotGroup.Castles),
         new("Moated Keep", Road, Quay, gate: 6,
         [
             new("Wall Base", RoadBoxKind.Foundation, 0, 2, -2, 1, Quay, Mirror: false, FillToGround: true, CarveAbove: false),
@@ -267,7 +267,7 @@ internal sealed partial record PlotPreset
             new("Castle") { [Road] = "Rocky Stone Road Block", [Quay] = "Castle Wall Stone Block|Citywall Block", [Trim] = "Castle Block|Fancy Stone Block" },
             new("Brick") { [Road] = "Rocky Stone Road Block", [Quay] = "Fired Bricks Block", [Trim] = "Granite Block|Roughly Cut Stone Block" },
             new("Obsidian") { [Road] = "Ancient Road Block|Granite Rubble Road Block", [Quay] = "Obsidian Block|Polished Granite Block", [Trim] = "Metal Block" },
-        ], fit: [new("Veilwater Basin") { [Quay] = "Castle Block|Shell Limestone Block" }], posts: true),
+        ], fit: [new("Veilwater Basin") { [Quay] = "Castle Block|Shell Limestone Block" }], posts: true, group: PlotGroup.Castles),
 
     ];
 }

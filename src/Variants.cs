@@ -4,13 +4,13 @@ namespace CityPlanner;
 internal sealed partial class PlannerMode
 {
     private static readonly PlanStyle[] SortedRoads = Sorted(RoadPreset.BuiltInSpecs), SortedCanals = Sorted(RoadPreset.CanalBuiltInSpecs),
-        SortedBridges = Sorted(RoadPreset.BridgeBuiltInSpecs), SortedPlots = Sorted(PlotPreset.BuiltInSpecs),
+        SortedBridges = Sorted(RoadPreset.BridgeBuiltInSpecs), SortedPlots = [.. PlotPreset.BuiltInSpecs.OrderBy(o => o.Group).ThenBy(o => o.Size)],
         SortedInteriors = PlotPreset.BuiltInInteriors;
 
     private static PlanStyle[] Sorted(IEnumerable<PlanStyle> styles) => [.. styles.OrderBy(o => o.Size)];
 
-    /// <summary>The styles that come with the mod, from narrow to wide. Plots are as wide as they are drawn, so they go from low
-    /// to high, and interiors by what they are for.</summary>
+    /// <summary>The styles that come with the mod, from narrow to wide. Plots are as wide as they are drawn, so they go by what is
+    /// around them and from low to high, and interiors by what they are for.</summary>
     private static IReadOnlyList<PlanStyle> BuiltInStyles(PlannerTool tool) => tool switch
     {
         PlannerTool.Canals => SortedCanals,

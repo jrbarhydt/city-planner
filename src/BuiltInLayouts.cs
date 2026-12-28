@@ -40,7 +40,7 @@ internal sealed partial record PlotPreset
         return made;
     }
 
-    private static PlotStyle Laid(string name, InteriorGroup group, Fill floor, StyleVariant[] own, params InteriorPiece[] pieces) =>
+    private static PlotStyle Laid(string name, PlotGroup group, Fill floor, StyleVariant[] own, params InteriorPiece[] pieces) =>
         new(name, Grass, Base, gate: 0, [], own, group: group, layout: new InteriorLayout(floor, [.. pieces]));
 
     /// <summary>What nearly every garden is made of. A variant only names what it has otherwise.</summary>
@@ -124,54 +124,54 @@ internal sealed partial record PlotPreset
 
     private static PlotStyle[] Layouts =>
     [
-        Laid("Cross Garden", InteriorGroup.Gardens, Fill.Lawn, Gardens,
+        Laid("Cross Garden", PlotGroup.Gardens, Fill.Lawn, Gardens,
             Piece(PieceKind.Gates, Fill.Path, (Width, 3)), Piece(PieceKind.Cross, Fill.Path, (Width, 3)), Piece(PieceKind.Beds), Piece(PieceKind.Edging),
             Piece(PieceKind.Plaza, Fill.Path, (Size, 35)), Water(WaterKind.Basin, (Size, 20), (PieceNumber.Depth, 2))),
-        Laid("Ring Walk", InteriorGroup.Gardens, Fill.Lawn, Gardens,
+        Laid("Ring Walk", PlotGroup.Gardens, Fill.Lawn, Gardens,
             Piece(PieceKind.Border, Fill.Bed, (Width, 3)), Piece(PieceKind.Ring, Fill.Path, (Edge, 3), (Width, 3)), Piece(PieceKind.Gates, Fill.Path, (Width, 3)),
             Water(WaterKind.Garden, (Size, 60), (PieceNumber.Around, 1), (Uneven, 2))),
-        Laid("Knot Garden", InteriorGroup.Gardens, Fill.Lawn, Gardens,
+        Laid("Knot Garden", PlotGroup.Gardens, Fill.Lawn, Gardens,
             Piece(PieceKind.Border, Fill.Path), Piece(PieceKind.Gates, Fill.Path, (Width, 2)), Piece(PieceKind.Cross, Fill.Path, (Width, 2)),
             Piece(PieceKind.Beds, Fill.Moss, (Edge, 0)), Piece(PieceKind.Edging, Fill.Hedge), Round(Piece(PieceKind.Plaza, Fill.Path, (Size, 30))), Piece(PieceKind.Planter, Fill.Bed, (Size, 15))),
-        Laid("House and Garden", InteriorGroup.Gardens, Fill.Lawn, Gardens,
+        Laid("House and Garden", PlotGroup.Gardens, Fill.Lawn, Gardens,
             Piece(PieceKind.Site, Fill.Soil, (Size, 50)), Piece(PieceKind.Gates, Fill.Path, (Width, 3)), Piece(PieceKind.Beds), Piece(PieceKind.Edging)),
-        Laid("Pergola Walk", InteriorGroup.Gardens, Fill.Lawn, Gardens,
+        Laid("Pergola Walk", PlotGroup.Gardens, Fill.Lawn, Gardens,
             Piece(PieceKind.Ring, Fill.Path, (Edge, 2), (Width, 4)), Piece(PieceKind.Gates), Piece(PieceKind.Corners, Fill.Bed, (Edge, 8), (Width, 4)),
             Piece(PieceKind.Planter, Fill.Bed, (Size, 25)), Piece(PieceKind.Pergola)),
-        Laid("Pagoda Garden", InteriorGroup.Gardens, Fill.Lawn, Pagodas,
+        Laid("Pagoda Garden", PlotGroup.Gardens, Fill.Lawn, Pagodas,
             Piece(PieceKind.Border, Fill.Hedge, (Width, 2)), Piece(PieceKind.Corners, Fill.Bed, (Edge, 4), (Width, 4)), Piece(PieceKind.Gates),
             Round(Piece(PieceKind.Plaza, Fill.Path, (Size, 65))), Piece(PieceKind.Planter, Fill.Bed, (Size, 15)), Covered(RoofKind.Pagoda, RoofSides.Posts, Fill.Tiles, (Size, 45), (Every, 6))),
 
-        Laid("Water Garden", InteriorGroup.Water, Fill.Lawn, Gardens,
+        Laid("Water Garden", PlotGroup.Water, Fill.Lawn, Gardens,
             Piece(PieceKind.Gates, Fill.Path, (Width, 6)), Piece(PieceKind.Cross, Fill.Path, (Width, 6)), Piece(PieceKind.Cross, Fill.Water, (Width, 2)),
             Piece(PieceKind.Beds), Piece(PieceKind.Edging), Piece(PieceKind.Plaza, Fill.Tiles, (Size, 40)), Water(WaterKind.Basin, (Size, 25), (PieceNumber.Depth, 2))),
-        Laid("Water Pavilion", InteriorGroup.Water, Fill.Lawn, Pagodas,
+        Laid("Water Pavilion", PlotGroup.Water, Fill.Lawn, Pagodas,
             Water(WaterKind.Pool, (Size, 90), (PieceNumber.Around, 0)), Piece(PieceKind.Gates, Fill.Path, (Width, 3)), Piece(PieceKind.Plaza, Fill.Tiles, (Size, 45)),
             Covered(RoofKind.Pagoda, RoofSides.Posts, Fill.Tiles, (Size, 35), (Every, 6))),
-        Laid("Vaulted Bathhouse", InteriorGroup.Water, Fill.Lawn, Baths,
+        Laid("Vaulted Bathhouse", PlotGroup.Water, Fill.Lawn, Baths,
             Piece(PieceKind.Gates), Water(WaterKind.Pool, (Size, 60)), Covered(RoofKind.Vault, RoofSides.Arches, Fill.Tiles, (Over, 2), (Height, 7), (Every, 6))),
 
-        Laid("Kitchen Garden", InteriorGroup.Farm, Fill.Lawn, Farms,
+        Laid("Kitchen Garden", PlotGroup.Farms, Fill.Lawn, Farms,
             Piece(PieceKind.Cross, Fill.Path, (Width, 3)), Piece(PieceKind.Gates, Fill.Path, (Width, 3)), Piece(PieceKind.Ring, Fill.Path, (Edge, 0), (Width, 2)),
             Piece(PieceKind.Rows, Fill.Crop, (Gap, 1)), Round(Piece(PieceKind.Plaza, Fill.Path, (Size, 25))), Water(WaterKind.Basin, (Size, 15), (PieceNumber.Depth, 2))),
-        Laid("Farmyard", InteriorGroup.Farm, Fill.Lawn, Barns,
+        Laid("Farmyard", PlotGroup.Farms, Fill.Lawn, Barns,
             Piece(PieceKind.Gates, Fill.Path), Piece(PieceKind.Rows, Fill.Crop, (Edge, 2)), At(PiecePlace.Top, Covered(RoofKind.Gable, RoofSides.Posts, Fill.Path, (Size, 40), (Edge, 1)))),
 
-        Laid("Graveyard", InteriorGroup.Cemetery, Fill.Lawn, Cemeteries,
+        Laid("Graveyard", PlotGroup.Cemeteries, Fill.Lawn, Cemeteries,
             Piece(PieceKind.Border, Fill.Hedge, (Width, 1)), Piece(PieceKind.Cross, Fill.Path, (Width, 3)), Piece(PieceKind.Gates, Fill.Path, (Width, 3)), Piece(PieceKind.Graves)),
-        Laid("Churchyard", InteriorGroup.Cemetery, Fill.Lawn, Cemeteries,
+        Laid("Churchyard", PlotGroup.Cemeteries, Fill.Lawn, Cemeteries,
             Piece(PieceKind.Border, Fill.Hedge, (Width, 1)), Piece(PieceKind.Gates), Piece(PieceKind.Graves),
             At(PiecePlace.Top, Covered(RoofKind.Gable, RoofSides.Walls, Fill.Tiles, (Size, 40), (Edge, 3), (Height, 8)))),
-        Laid("Mausoleum", InteriorGroup.Cemetery, Fill.Moss, Tombs,
+        Laid("Mausoleum", PlotGroup.Cemeteries, Fill.Moss, Tombs,
             Piece(PieceKind.Border, Fill.Hedge, (Width, 2)), Piece(PieceKind.Cross, Fill.Path, (Width, 3)), Piece(PieceKind.Gates, Fill.Path, (Width, 3)), Piece(PieceKind.Plaza, Fill.Tiles, (Size, 50)),
             Piece(PieceKind.Graves, Fill.Soil, (Gap, 3), (Row, 4)), Covered(RoofKind.Vault, RoofSides.Walls, Fill.Tiles, (Size, 30))),
 
-        Laid("Fountain Square", InteriorGroup.Square, Fill.Tiles, Squares,
+        Laid("Fountain Square", PlotGroup.Squares, Fill.Tiles, Squares,
             Piece(PieceKind.Border, Fill.Path), Piece(PieceKind.Corners, Fill.Bed, (Width, 4), (Edge, 3)), Piece(PieceKind.Edging),
             Round(Piece(PieceKind.Plaza, Fill.Path, (Size, 55))), Round(Water(WaterKind.Basin, (Size, 30), (PieceNumber.Depth, 2)))),
-        Laid("Market Square", InteriorGroup.Square, Fill.Path, Squares,
+        Laid("Market Square", PlotGroup.Squares, Fill.Path, Squares,
             Piece(PieceKind.Border, Fill.Tiles, (Width, 3)), Piece(PieceKind.Gates, Fill.Tiles, (Width, 5)), Piece(PieceKind.Plaza, Fill.Tiles, (Size, 60))),
-        Laid("Covered Market", InteriorGroup.Square, Fill.Tiles, Markets,
+        Laid("Covered Market", PlotGroup.Squares, Fill.Tiles, Markets,
             Water(WaterKind.Basin, (Size, 25), (PieceNumber.Depth, 2)), At(PiecePlace.Left, Covered(RoofKind.Flat, RoofSides.Posts, Fill.Path)), At(PiecePlace.Right, Covered(RoofKind.Flat, RoofSides.Posts, Fill.Path))),
     ];
 }

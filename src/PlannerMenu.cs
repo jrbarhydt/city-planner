@@ -203,7 +203,6 @@ internal sealed partial class PlannerMode
         var img = _mapImage;
         if (map is null || (!view3D && img is null) || map.Width <= 0 || map.Depth <= 0)
         {
-            Interlocked.Exchange(ref _wheelNotches, 0);
             var msg = _scanStatus ?? "Looking at the base...";
             var tw = Math.Min(areaW - 80, g.Measure(msg, 21) + 2);
             var th = g.WrappedHeight(msg, tw, 21);
@@ -1661,14 +1660,13 @@ internal sealed partial class PlannerMode
             }
         }
 
-        var wheel = Interlocked.Exchange(ref _wheelNotches, 0);
-        if (wheel != 0 && PointerOf(ui) is { } wp && f.Has(wp) && !IsOverMapControls(wp))
+        if (_wheel != 0 && PointerOf(ui) is { } wp && f.Has(wp) && !IsOverMapControls(wp))
         {
             // The spot under the pointer stays there.
             float offX = wp.X - (f.X + f.W / 2f), offY = wp.Y - (f.Y + f.H / 2f);
             float mapU = _viewCenterX + offX / fullW, mapV = _viewCenterY + offY / fullH;
             var before = _zoom;
-            _zoom = Math.Clamp(_zoom * MathF.Pow(1.22f, wheel), MinZoom, MaxZoom);
+            _zoom = Math.Clamp(_zoom * MathF.Pow(1.22f, _wheel), MinZoom, MaxZoom);
             fullW *= _zoom / before;
             fullH *= _zoom / before;
             _viewCenterX = mapU - offX / fullW;
@@ -1797,9 +1795,8 @@ internal sealed partial class PlannerMode
             if (ui.KeyPressed(UiKey.Down, repeat: true, claim: true)) _cam3D.Orbit(0.0, -0.05);
         }
 
-        var wheel = Interlocked.Exchange(ref _wheelNotches, 0);
-        if (wheel != 0 && PointerOf(ui) is { } wp && f.Has(wp) && !IsOverMapControls(wp))
-            _cam3D.ZoomByFactor(Math.Pow(0.86, wheel));
+        if (_wheel != 0 && PointerOf(ui) is { } wp && f.Has(wp) && !IsOverMapControls(wp))
+            _cam3D.ZoomByFactor(Math.Pow(0.86, _wheel));
 
         var leftDown = IsHeld(ui, UiMouseButton.Left);
         var rightDown = IsHeld(ui, UiMouseButton.Right);

@@ -25,8 +25,9 @@ public enum PieceNumber : byte { Width = 0, Edge = 1, Size = 2, Gap = 3, Row = 4
 /// <summary>Where in the plot a piece lies. Top is the side to the north, as on the map.</summary>
 public enum PiecePlace : byte { Middle = 0, Top = 1, Bottom = 2, Left = 3, Right = 4, Corners = 5 }
 
-/// <summary>What interiors are for: the lists are divided by it.</summary>
-internal enum InteriorGroup : byte { Plain, Gardens, Water, Farm, Cemetery, Square }
+/// <summary>The lists of plots and interiors are divided by it: plots by what is around them, from low to high, and interiors by
+/// what they are for.</summary>
+internal enum PlotGroup : byte { Open, Plain, Gardens, Water, Farms, Cemeteries, Squares, Walls, Cloisters, Castles }
 
 public enum WaterKind : byte { Natural = 0, Garden = 1, Pool = 2, Basin = 3 }
 

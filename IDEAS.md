@@ -3,9 +3,6 @@
 An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what the first version does and what has to be found out. When it's built and has been played, it goes to Implemented.
 
 ## To Do
-- **Arcades and cloisters:**
-  - *Arcades* (built and played): any part of a road, canal or bridge can go on posts or arches at even distances, with a post at each end, corner and crossing. Styles: Pergola Walk, Arcade Street, Arcade Quay and Covered Bridge, and an Arcade button on the Details page.
-  - *Cloisters* (built): a covered walk around the inside of a plot, open to the garden in the middle. Any plot style can have one (Covered Walk on the Details page), on posts or arches, with a sloped or flat roof or beams with leaves. Styles: Cloister and Vine Cloister.
 - **Interiors of plots:** A plot is a style (its edge) with a variant, and an interior (what lies inside) with a variant of its own.
   - *The split* (built and tried out): Plain, Flower Border and the three ponds can go into every plot style. "Same as Style" takes the plot's materials. The style "Plain" has no edge, and the ponds that were styles before are now that style with a pond in it.
   - *The interior designer* (built and played): the page Interior, where an interior is made of pieces that fit themselves to the plot: paths to the gates, in a cross or in a ring, borders, beds, crop rows, water, raised beds, graves, a plaza and a building site. Gardens, water, farms, a graveyard and a square come with it. What is made there is saved as an interior.
@@ -41,6 +38,8 @@ An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what t
 - Building in parts: a plan is built as far as the materials reach, and the rest stays a plan. Roads, canals and bridges from their first point on, plots whole or not at all. Each part has its own undo, which brings its plan back.
 - Ponds: a free shape becomes a pond with sloping shores, a depth, a water level and an edge from smooth to wild. On a slope the lowest point of the shore sets the water level. Any ground holds the water.
 - Select tool: click anywhere on what is built or planned, click again for what lies below it, right-click for a list, and a padlock that keeps something from being changed, deleted or undone. The drawing tools only draw.
+- Arcades: any part of a road, canal or bridge can go on posts or arches at even distances, with a post at each end, corner and crossing. Styles: Pergola Walk, Arcade Street, Arcade Quay and Covered Bridge, and an Arcade button on the Details page.
+- Cloisters: a covered walk around the inside of a plot, open to the garden in the middle. Any plot style can have one (Covered Walk on the Details page), on posts or arches, with a sloped or flat roof or beams with leaves. Styles: Cloister and Vine Cloister.
 - Live 3D bird's-eye view (`Kiln.Camera`) with planning, Info Views and the snap grid drawn over the real base.
 
 ## Open Ideas

@@ -22,6 +22,9 @@ internal sealed partial class PlannerMode
         var screens = Ui.OpenScreens; // the top one is the last
         var top = _menu is { IsOpen: true } && screens.Count > 0 && screens[^1] != _menu ? screens[^1] : null;
         var behind = top is not null || ui.MenuOpen;
+        // Read on every page. A page that doesn't use it would leave it to the map.
+        var wheel = Interlocked.Exchange(ref _wheelNotches, 0);
+        _wheel = behind ? 0 : wheel;
         if (behind != _behind) log.Info(behind ? $"planner menu: under {(top is null ? "the Kiln menu" : $"'{top.Title}'")}" : "planner menu: on top again");
         _behindFrames = behind ? _behindFrames + 1 : 0;
         if (!behind) _pointerSeen = ui.Pointer;
@@ -35,7 +38,6 @@ internal sealed partial class PlannerMode
         if (!behind) return;
 
         Interlocked.Exchange(ref _panKeys, 0);
-        Interlocked.Exchange(ref _wheelNotches, 0);
         _escPressed = _backKeyPressed = _deleteKeyPressed = _buildKeyPressed = _arrowFocus = false;
         // Read all the same, so that a button still held afterwards isn't a new press.
         var panel = _padPanel;

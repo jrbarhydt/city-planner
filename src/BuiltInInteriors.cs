@@ -22,7 +22,7 @@ internal sealed partial record PlotPreset
             Floor("Lawn", "Fertile Springlands Dirt"),
             Floor("Paved", "Smooth Stone Road Block"),
             Floor("Timber", Palm),
-        ]),
+        ], group: PlotGroup.Plain),
         new(PlotProfile.FlowerBorder, Grass, Base, gate: 0,
         [
             new("Flower Bed", RoadBoxKind.Custom, -3, 0, 0, 1, Flowers, Mirror: false, FillToGround: false, CarveAbove: true),
@@ -31,7 +31,7 @@ internal sealed partial record PlotPreset
             new("Mossy") { [Grass] = "Moss", [Base] = "Rough Stone Block", [Flowers] = "Fertile Revelwood Dirt" },
             new("Kitchen Garden") { [Grass] = "Springlands Dirt", [Base] = "Rough Stone Block", [Flowers] = "Farm Soil" },
             new("Sandy") { [Grass] = "Fine Sand|Sand", [Base] = "Rough Sandstone Block|Rough Stone Block", [Flowers] = "Flower Soil" },
-        ]),
+        ], group: PlotGroup.Plain),
 
         // Ponds.
         new("Natural Pond", Bed, Grass, gate: 0, [],
@@ -39,7 +39,7 @@ internal sealed partial record PlotPreset
             new("Meadow") { [Bed] = "Field Stones", [Grass] = "Flower Soil" },
             new("Mossy") { [Bed] = "Stone", [Grass] = "Moss" },
             new("Sandy") { [Bed] = "Veilwater Basin Sand|Rubble", [Grass] = "Fine Sand|Sand" },
-        ], lift: -4, shore: 8, uneven: 4, group: InteriorGroup.Water),
+        ], lift: -4, shore: 8, uneven: 4, group: PlotGroup.Water),
         new("Garden Pond", Bed, Grass, gate: 0,
         [
             new("Stone Edge", RoadBoxKind.Curb, 0, 1, 0, 1, Trim, Mirror: false, FillToGround: true, CarveAbove: true),
@@ -49,7 +49,7 @@ internal sealed partial record PlotPreset
             new("Stone") { [Bed] = "Field Stones", [Grass] = "Moss", [Trim] = "Weathered Stone Block", [Flowers] = "Flower Soil" },
             new("White Stone") { [Bed] = "Limestone", [Grass] = "Fertile Springlands Dirt", [Trim] = "Fancy Stone Block|Refined Stone Block", [Flowers] = "Flower Soil" },
             new("Timber") { [Bed] = "Rubble", [Grass] = "Fertile Springlands Dirt", [Trim] = Tarred, [Flowers] = "Flower Soil" },
-        ], lift: -3, shore: 4, uneven: 3, group: InteriorGroup.Water),
+        ], lift: -3, shore: 4, uneven: 3, group: PlotGroup.Water),
         new("Bathing Pool", Deck, Deck, gate: 0,
         [
             new("Pool Edge", RoadBoxKind.Curb, 0, 1, 0, 1, Trim, Mirror: false, FillToGround: true, CarveAbove: true),
@@ -58,7 +58,7 @@ internal sealed partial record PlotPreset
         [
             new("White Stone") { [Deck] = "Highly Polished Stone Block|Fancy Stone Block", [Trim] = "Red Marble Block|Fired Bricks Block", [Walk] = "Fancy Stone Block|Refined Stone Block" },
             new("Limestone") { [Deck] = "Limestone Block", [Trim] = "Fancy Stone Block", [Walk] = "Shell Limestone Block|Weathered Stone Block" },
-        ], lift: -4, shore: 0, group: InteriorGroup.Water),
+        ], lift: -4, shore: 0, group: PlotGroup.Water),
     ];
 
     /// <summary>In the order of the lists.</summary>
