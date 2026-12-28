@@ -48,7 +48,7 @@ internal sealed partial class PlannerMode
         {
             Picker.Style => ("STYLE", "L.style"),
             Picker.Interior => ("INTERIOR", "L.interior"),
-            Picker.InteriorVariant => ("VARIANT", "L.insidevariant"),
+            Picker.InteriorVariant => ("INTERIOR VARIANT", "L.insidevariant"),
             _ => ("VARIANT", "L.variant"),
         };
         var label = g.Text(name, x, y + 9, 15.5f, GameLook.Caption, bold: true);
