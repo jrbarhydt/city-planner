@@ -164,10 +164,22 @@ internal sealed class BaseScanner(MaterialCatalog catalog, Scheduler scheduler, 
             }
         }
 
-        // Coarse water check (2 m step, refined only where wet) so water pops on the map in < 2 ms.
+        // Water is looked for every 2 m, then column by column there and in the squares around it: its edge can lie in one whose own spot is dry.
         if (Queries.WaterAvailable)
         {
             const int step = 4;
+            int squaresX = (width + step - 1) / step, squaresZ = (depth + step - 1) / step;
+            var wet = new bool[squaresX * squaresZ];
+            bool HasWetBeside(int sx, int sz)
+            {
+                for (var z = Math.Max(0, sz - 1); z <= Math.Min(squaresZ - 1, sz + 1); z++)
+                    for (var x = Math.Max(0, sx - 1); x <= Math.Min(squaresX - 1, sx + 1); x++)
+                        if (wet[z * squaresX + x]) return true;
+                return false;
+            }
+            for (var sz = 0; sz < squaresZ; sz++)
+                for (var sx = 0; sx < squaresX; sx++)
+                    wet[sz * squaresX + sx] = IsWetColumn(raw, width, minX, minY, minZ, sx * step, sz * step);
             for (var wz = 0; wz < depth; wz += step)
             {
                 if (slice.Elapsed.TotalMilliseconds >= SliceMs)
@@ -182,7 +194,7 @@ internal sealed class BaseScanner(MaterialCatalog catalog, Scheduler scheduler, 
 
                 for (var wx = 0; wx < width; wx += step)
                 {
-                    if (!IsWetColumn(raw, width, minX, minY, minZ, wx, wz)) continue;
+                    if (!HasWetBeside(wx / step, wz / step)) continue;
                     var endZ = Math.Min(depth, wz + step);
                     var endX = Math.Min(width, wx + step);
                     for (var rz = wz; rz < endZ; rz++)

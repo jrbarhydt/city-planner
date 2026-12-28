@@ -625,7 +625,6 @@ internal sealed partial class RoadPlanner(
             RememberBuild(player.Entity, new BuiltRoad(journalId, paidItems, eval.At, [.. eval.PaidCells], planBefore) { WaterBefore = waterBefore });
             registry.RecordBlueprintBuild(journalId, eval.ReplacedEntryIds, eval.NetworkCaptures, eval.Given);
             sw.Stop();
-            if (hasWaterFill) _ = WatchWater(eval.WaterRuns, player.Entity);
 
             var label = eval.Demands.Count == 1 && eval.Demands[0].ItemId != 0
                 ? Items.DisplayName(new ItemId(eval.Demands[0].ItemId)) ?? buildKindLabel
@@ -2226,7 +2225,6 @@ internal sealed partial class RoadPlanner(
             refundNote += $" Nothing back for {stayed} {(stayed == 1 ? "block" : "blocks")} dug out or changed since.";
 
         sw.Stop();
-        _changes++;
         log.Info($"player {player.Entity.Value}: undid journal {last.JournalId} in {sw.Elapsed.TotalMilliseconds:0.0} ms " +
                  $"(kept {kept} newer cells of {undone.CellsKept}, refunded {totalReturned}/{totalPaid}){refundNote}");
 
@@ -2454,7 +2452,6 @@ internal sealed partial class RoadPlanner(
 
     private void RememberBuild(EntityId player, BuiltRoad built)
     {
-        _changes++;
         if (!_history.TryGetValue(player, out var list))
             _history[player] = list = [];
         list.Add(built);
