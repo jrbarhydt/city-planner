@@ -201,7 +201,7 @@ internal sealed partial class PlannerMode
             var edge = EdgeInHand(s);
             var look = PlainFloor(s, plot, edge);
             var floor = ChoiceOf(s, PlannerTool.Interiors, look.Style, look.Variant).Plot!;
-            var isPlain = plot.IsPond || IsPlain(edge);
+            var isPlain = plot.IsPond || IsBare(plot, edge);
             if (plot.IsPond)
             {
                 var none = BuiltInStyle(PlannerTool.Plots, PlotProfile.Plain)!;
@@ -211,7 +211,7 @@ internal sealed partial class PlannerMode
             plot = Together(isPlain, plot, look, floor);
             plot.SaveToConfig(s);
         }
-        var inside = InsideOf(plot, IsPlain(EdgeInHand(s)));
+        var inside = InsideOf(plot, IsBare(plot, EdgeInHand(s)));
         inside.Layout = layout;
         // Nothing is left on a floor that had nothing on it: then it is only that floor again.
         if (layout.Pieces.Count == 0 && StyleBehind(s, PlannerTool.Interiors, plot.Interior) is { Plot.Layout: null })

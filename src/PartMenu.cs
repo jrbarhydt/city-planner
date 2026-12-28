@@ -143,18 +143,18 @@ internal sealed partial class PlannerMode
             if (g.Pad) AddPasteRow(s, d, rows, null);
             if (!several) AddOrderRows(s, d, rows);
             if (WithPartsReset(s, d) is { } reset) rows.Add(new("reset", ResetText(d), Icon.Refresh, GameLook.Caption, "", () => ResetParts(s, reset)));
-            var goes = several ? "Delete These Parts" : _part is PartSteps or PartPiers ? $"Remove {PartName(d, _part)}" : "Delete";
-            if (several || _part is PartSteps or PartPiers || (_part >= 0 && (d.Plot is not null || d.Parts.Count > 1)))
+            var goes = several ? "Delete These Parts" : IsWalkPart(_part) ? "Remove Covered Walk" : _part is PartSteps or PartPiers ? $"Remove {PartName(d, _part)}" : "Delete";
+            if (several || _part is PartSteps or PartPiers || IsWalkPart(_part) || (_part >= 0 && (d.Plot is not null || d.Parts.Count > 1)))
                 rows.Add(new("delete", goes, Icon.Trash, GameLook.DangerInk, g.Pad ? "" : "Del", () => DeletePart(s, d), Danger: true));
         }
         else
         {
             AddPasteRow(s, d, rows, menu.CellX);
             var i = 0;
-            foreach (var (label, kind) in AddableParts(d.Tool))
+            foreach (var part in AddableParts(d.Tool))
             {
-                if (CanAdd(d, kind))
-                    rows.Add(new($"add{i}", label, null, AddColor(d, kind), "", () => AddPart(s, d, kind, menu.CellX)));
+                if (CanAdd(d, part))
+                    rows.Add(new($"add{i}", part.Label, null, AddColor(d, part), "", () => AddPart(s, d, part, menu.CellX)));
                 i++;
             }
             rows.Add(new("fit", "Fit the Picture", Icon.Fit, GameLook.Caption, "", FitCrossSection));
@@ -254,7 +254,7 @@ internal sealed partial class PlannerMode
     /// <summary>What can be done with one part, but for its material.</summary>
     private void AddPartRows(PlannerClientConfig s, Draft d, List<MenuRow> rows)
     {
-        if (_part == PartSteps && d.Plot is { } plot)
+        if (_part == PartSteps && d.Plot is { Walk: null } plot)
         {
             rows.Add(new("inside", plot.StepsGoInside ? "Put Them Outside" : "Put Them Inside", Icon.Stairs, GameLook.Caption, "", () =>
             {

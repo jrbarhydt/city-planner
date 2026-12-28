@@ -148,13 +148,20 @@ internal sealed partial class PlannerMode
         PlotFloor floor = default)
     {
         if (style is PlayerStyle own)
-            return own.In(variant, use => StyleBlocks.Pick(variant, use, _materials, isAllowed, fallback), BlockName, isAllowed);
+        {
+            var saved = own.In(variant, use => StyleBlocks.Pick(variant, use, _materials, isAllowed, fallback), BlockName, isAllowed);
+            if (saved.Plot is { } its && variant.Own is null) its.Walk = Walk(its.Walk, variant);
+            return saved;
+        }
         // One that the player saved has the blocks of its own on the style as it comes.
         var made = variant.Own is null ? variant : style.Variants[0];
         var road = style is RoadStyle r ? StyleProfile(KindOf(tool), RoadPreset.ResolveBuiltIn(r, made, _materials, isAllowed, fallback), r.Bridge, fallback) : null;
         var isFloor = tool == PlannerTool.Interiors && IsFloor(style);
+        CoveredWalk? Walk(CoveredWalk? walk, StyleVariant of) => walk is null ? null
+            : SameFor(new Look(style, of)) is var blocks ? walk.In(fill => StyleBlocks.Pick(blocks, walk.UseOf(fill), _materials, isAllowed, fallback)) : null;
         var plot = style is PlotStyle p ? p.Build(use => StyleBlocks.Pick(made, isFloor && p.Layout is null && use == Use.Soil ? floor.Use : use, _materials, isAllowed, fallback)) : null;
         if (isFloor) plot!.FillPadToGround = floor.Plain;
+        if (plot is not null) plot.Walk = Walk(plot.Walk, made);
         return variant.Own is { } blocks ? (road is null ? null : blocks.On(road, isAllowed), plot is null ? null : blocks.On(plot, isAllowed)) : (road, plot);
     }
 
@@ -182,10 +189,11 @@ internal sealed partial class PlannerMode
                 if (b.Kind == RoadBoxKind.Median) hedge = Math.Max(hedge, b.MaxY - 1);
             }
             if (plot.IsPond) return $"{plot.PondDepthCells * 0.5f:0.#} m deep, {(plot.ShoreCells == 0 ? "no shore" : $"{plot.ShoreCells * 0.5f:0.#} m of shore")}";
-            if (plot.HasMoat) return "With a moat around it";
+            var walk = plot.Walk is not null;
+            if (plot.HasMoat) return walk ? "With a moat and a covered walk" : "With a moat around it";
             var lift = plot.ElevationOffsetMetres;
-            if (lift < 0) return $"Sunken {-lift:0.#} m";
-            var around = wall > 0 ? $"wall {wall * 0.5f:0.#} m high" : hedge > 0 ? $"hedge {hedge * 0.5f:0.#} m high" : plot.PerimeterBoxes.Exists(b => b.MaxX > 0) ? "no wall" : "nothing around it";
+            if (lift < 0) return $"Sunken {-lift:0.#} m{(walk ? ", with a covered walk" : "")}";
+            var around = walk ? $"covered walk {plot.Walk!.WidthCells * 0.5f:0.#} m wide" : wall > 0 ? $"wall {wall * 0.5f:0.#} m high" : hedge > 0 ? $"hedge {hedge * 0.5f:0.#} m high" : plot.PerimeterBoxes.Exists(b => b.MaxX > 0) ? "no wall" : "nothing around it";
             return lift > 0 ? $"Raised {lift:0.#} m, {around}" : char.ToUpperInvariant(around[0]) + around[1..];
         }
         if (road is null) return "";
@@ -327,15 +335,18 @@ internal sealed partial class PlannerMode
             into.Add(new(i, b.MinX, b.MaxX, b.MinY, b.MaxY, BoxKindColor(b.Kind), 0, CutLook.Water, Name: b.Name));
         }
 
+        var walkway = p.Walk is null ? 0 : CutWalk(into, p, top);
         if (p.Posts && p.HighestPart is { } highest)
-            into.Add(new(PartNone, -1, 2, top, lift + Math.Max(highest.MaxY, 2) + 1, default, Look: CutLook.Post));
+            into.Add(new(PartNone, -1, 2, top, lift + Math.Max(Math.Max(highest.MaxY, 2), p.WalkWall is null ? 0 : WalkGeometry.CapOf(p) + 1) + 1, default, Look: CutLook.Post));
         for (var i = 0; i < p.PerimeterBoxes.Count; i++)
         {
             var b = p.PerimeterBoxes[i];
             if (b.IsFluidOrAir) continue;
             if (b.FillToGround && b.MinY + lift > ground)
                 into.Add(new(i, b.MinX, b.MaxX, ground, b.MinY + lift, default, Look: CutLook.Support));
-            into.Add(new(i, b.MinX, b.MaxX, b.MinY + lift, b.MaxY + lift, BoxKindColor(b.Kind), p.EffectivePerimeterMaterial(b), Name: b.Name));
+            // What lies flat inside is in the garden behind the walk.
+            var behind = p.Walk is not null && PlotProfile.IsBehindWalk(b) ? WalkReach(p) : 0;
+            into.Add(new(i, b.MinX - behind, b.MaxX - behind, b.MinY + lift, b.MaxY + lift, BoxKindColor(b.Kind), p.EffectivePerimeterMaterial(b), Name: b.Name));
         }
 
         float stand = -5;
@@ -348,9 +359,11 @@ internal sealed partial class PlannerMode
                 into[i] = into[i] with { Part = PartNone, X0 = into[i].X0 - at, X1 = into[i].X1 - at, Y0 = into[i].Y0 + lift, Y1 = into[i].Y1 + lift };
             stand = -(taken + pond.RoomCells / 2f);
         }
+        // Under the roof one sees how high it is.
+        if (p.Walk is not null) stand = walkway;
         var steps = StepCount(p);
         var inside = steps > 0 && p.StepsGoInside;
-        float outer = MathF.Max(p.MaxOuterCells, 0), inner = MathF.Max(-p.MinInnerCells, 0);
+        float outer = MathF.Max(p.MaxOuterCells, 0), inner = MathF.Max(-p.MinEdgeCells, 0);
         if (p.HasMoat && p.GateWidthCells > 0 && outer > outerWall)
         {
             var deck = MathF.Max(inside ? ground : top, ground);
@@ -373,15 +386,15 @@ internal sealed partial class PlannerMode
             into.Add(new(PartSteps, x0, x1, Math.Min(ground, height) - 1, height, ZoneStepFill, p.EffectiveStepMaterial,
                 Name: p.Steps == GateSteps.Ramp ? "Ramp" : "Stairs"));
         }
-        if (inside && p.Pond is null) stand = -(inner + steps * p.StepRun + 2.5f);
+        if (inside && p.Pond is null && p.Walk is null) stand = -(inner + steps * p.StepRun + 2.5f);
         return (stand, top);
     }
 
     /// <summary>How far a plot's parts and its stairs come in from its edge in the picture.</summary>
-    private static float InsideTaken(PlotProfile p) => MathF.Max(-p.MinInnerCells, 0) + (p.StepsGoInside ? StepCount(p) * p.StepRun : 0);
+    private static float InsideTaken(PlotProfile p) => p.Walk is not null ? MathF.Max(-p.MinInnerCells, WalkReach(p)) : MathF.Max(-p.MinInnerCells, 0) + (p.StepsGoInside ? StepCount(p) * p.StepRun : 0);
 
     /// <summary>How much of the inside of a plot a picture shows: enough for the water of a pond that lies there.</summary>
-    private static float LeftEnd(PlotProfile? p) => p?.Pond is { } pond ? -(InsideTaken(p) + pond.InsetCells + pond.ShoreCells + 5) : -10;
+    private static float LeftEnd(PlotProfile? p) => p?.Pond is { } pond ? -(InsideTaken(p) + pond.InsetCells + pond.ShoreCells + 5) : p?.Walk is not null ? -(InsideTaken(p) + 5) : -10;
 
     /// <summary>A small picture of a style cut across, with a person for size. The parts have the same colours as on the
     /// Details pages, and show their block where there is room.</summary>

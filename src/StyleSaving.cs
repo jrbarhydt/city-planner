@@ -30,7 +30,7 @@ internal sealed partial class PlannerMode
     private Draft DraftOf(PlannerClientConfig s, PlannerTool tool) => tool switch
     {
         PlannerTool.Plots => new(tool, null, PlotProfile.FromConfig(s)),
-        PlannerTool.Interiors => new(tool, null, InsideOf(PlotProfile.FromConfig(s), IsPlain(EdgeInHand(s)))),
+        PlannerTool.Interiors => new(tool, null, PlotProfile.FromConfig(s) is var on ? InsideOf(on, IsBare(on, EdgeInHand(s))) : null),
         PlannerTool.Canals => new(tool, RoadProfile.CanalFromConfig(s), null),
         PlannerTool.Bridges => new(tool, RoadProfile.BridgeFromConfig(s), null),
         _ => new(tool, RoadProfile.FromConfig(s), null),
@@ -85,7 +85,8 @@ internal sealed partial class PlannerMode
     {
         if (d.Tool == PlannerTool.Interiors)
         {
-            var next = WithInside(PlotProfile.FromConfig(s), d.Plot!, IsPlain(EdgeInHand(s)));
+            var on = PlotProfile.FromConfig(s);
+            var next = WithInside(on, d.Plot!, IsBare(on, EdgeInHand(s)));
             if (name is not null) next.Interior = name.Length > 0 ? name : NameAfterChange(s, d);
             next.SaveToConfig(s);
             StyleChanged(immediate);
@@ -139,6 +140,7 @@ internal sealed partial class PlannerMode
         }
         if (d.Plot is { } now && was.Plot is { } before)
         {
+            if (WalkDifference(now.Walk, before.Walk) is { } walk) return walk;
             if (now.WaterDownCells != before.WaterDownCells) return now.WaterDownCells < before.WaterDownCells ? "Higher Water" : "Lower Water";
             if (now.IsPond && now.ElevationOffsetCells != before.ElevationOffsetCells) return $"{Size(now.PondDepthCells)} Deep";
             if (now.ShoreCells != before.ShoreCells) return now.ShoreCells == 0 ? "no Shore" : $"{Size(now.ShoreCells)} Shore";
@@ -250,6 +252,9 @@ internal sealed partial class PlannerMode
             if (part.MaterialId == 0 && was.Parts[at].MaterialId == 0) continue;
             if (d.MaterialOf(part) != was.MaterialOf(was.Parts[at])) return $"{ShortName(d.MaterialOf(part))} {part.Name}";
         }
+        if (d.Plot?.Walk is { } walk && was.Plot?.Walk is { } its)
+            foreach (var fill in walk.Used)
+                if (its.UseOf(fill) == walk.UseOf(fill) && d.Plot.EffectiveWalkMaterial(fill) != was.Plot.EffectiveWalkMaterial(fill)) return $"{ShortName(d.Plot.EffectiveWalkMaterial(fill))} {walk.NameOf(fill)}";
         if (d.Plot is { } now && was.Plot is { } before && now.Steps == before.Steps && StepCount(now) > 0 && now.EffectiveStepMaterial != before.EffectiveStepMaterial)
             return $"{ShortName(now.EffectiveStepMaterial)} {(now.Steps == GateSteps.Ramp ? "Ramp" : "Stairs")}";
         if (d.Road is { Bridge.PierSpacingCells: > 0 } road && was.Road is { IsBridge: true } oldRoad && road.EffectivePierMaterial() != oldRoad.EffectivePierMaterial())
@@ -348,6 +353,8 @@ internal sealed partial class PlannerMode
         AddOther(PartBlocks.Piers, d.Road?.Bridge?.PierMaterialId, from.Road?.Bridge?.PierMaterialId);
         if (d.Plot?.Layout is { } layout)
             foreach (var fill in InteriorLayout.WithBlocks) AddOther(PartBlocks.NameOf(fill), layout[fill], from.Plot?.Layout?[fill]);
+        if (d.Plot?.Walk is { } walk)
+            foreach (var fill in CoveredWalk.WithBlocks) AddOther(PartBlocks.NameOfWalk(fill), walk[fill], from.Plot?.Walk?[fill]);
         return kept;
     }
 
@@ -566,6 +573,7 @@ internal sealed partial class PlannerMode
                 {
                     var made = AsItComes(s, look, new(lies.Style, lies.Variant), isAllowed);
                     if (made.Layout is null && plot.Layout is { } laid) made.Layout = laid.In(FillsOf(s, new(lies.Style, lies.Variant), look, made, laid.Floor, isAllowed));
+                    if (plot.Walk is { } walk) made.Walk = WalkIn(s, walk, look, made, isAllowed);
                     return new(PlannerTool.Plots, null, made);
                 }, before, AsItCame)?.Plot ?? next;
         }
@@ -607,6 +615,8 @@ internal sealed partial class PlannerMode
             next.PerimeterBoxes.AddRange(parts);
             if (next.Layout is { } layout && now.Plot.Layout is { } wanted)
                 foreach (var fill in InteriorLayout.WithBlocks) layout[fill] = Pick(PartFills - (int)fill, plot.Layout![fill], old?.Plot!.Layout?[fill] ?? 0, wanted[fill]);
+            if (next.Walk is { } walk && now.Plot.Walk is { } its)
+                foreach (var fill in CoveredWalk.WithBlocks) walk[fill] = Pick(WalkPart(fill), plot.Walk![fill], old?.Plot!.Walk?[fill] ?? 0, its[fill]);
             return changed ? new(d.Tool, null, next) : null;
         }
         var road = d.Road!;

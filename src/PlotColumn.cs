@@ -39,10 +39,17 @@ internal sealed class PlotColumn
             Laid(col, p, layout);
             return;
         }
+        if (col.Part == PlotPart.Walk && p.Walk is { } walk)
+        {
+            Pad(col.PadY, p);
+            Put(col.PadY, walk[Fill.Tiles]);
+            Over(col, p);
+            return;
+        }
         if (col.InsidePlot && col.Part != PlotPart.Step) Pad(col.PadY, p);
         foreach (var box in p.PerimeterBoxes)
         {
-            if (!box.OwnsLateral(col.SignedEdgeDistCells) || (p.IsPond && box.IsFluidOrAir)) continue;
+            if (!PlotProfile.Owns(box, col.SignedEdgeDistCells, col.Shift) || (p.IsPond && box.IsFluidOrAir)) continue;
             if (box.IsFluidOrAir ? col.Part is PlotPart.Post or PlotPart.StepWall : col.Part == PlotPart.Step || (col.InGate && box.MaxY > 1)) continue;
             Part(col, p, box);
             // A pool on a slope is cut into the higher ground, all the way up.
@@ -82,6 +89,7 @@ internal sealed class PlotColumn
                 if (overMoat) Put(Math.Max(y, col.GroundY), crossing);
                 break;
         }
+        Over(col, p);
     }
 
     /// <summary>The bed goes up to the waterline, and the shore is above it.</summary>
@@ -142,14 +150,20 @@ internal sealed class PlotColumn
         Over(col, p);
     }
 
-    public static byte MaterialOver(PlotProfile p, Fill fill) => p.Layout![fill] is not 0 and var own ? own : p.EffectiveFoundationMaterial;
+    /// <summary>What stands over a column is of the layout or of the covered walk. For no fill it is the plot's own wall.</summary>
+    public static byte MaterialOver(PlotColumnEntry col, PlotProfile p, Fill fill)
+    {
+        if (col.Part != PlotPart.Laid && fill != Fill.None) return p.EffectiveWalkMaterial(fill);
+        var own = col.Part == PlotPart.Laid ? p.Layout?[fill] ?? 0 : p.WalkWall is { } wall ? p.EffectivePerimeterMaterial(wall) : (byte)0;
+        return own != 0 ? own : p.EffectiveFoundationMaterial;
+    }
 
     /// <summary>Posts, walls and roofs. Whatever ground is between them goes, however high they are.</summary>
     private void Over(PlotColumnEntry col, PlotProfile p)
     {
         if (col.Over is not { Length: > 0 } parts) return;
         foreach (var part in parts)
-            for (var y = part.From; y <= part.To; y++) Put(col.PadY + y, MaterialOver(p, part.Fill));
+            for (var y = part.From; y <= part.To; y++) Put(col.PadY + y, MaterialOver(col, p, part.Fill));
         Clear(Math.Max(col.PadY, col.PartTop) + 1, col.PadY + parts[^1].To + 1);
     }
 
@@ -194,7 +208,7 @@ internal sealed class PlotColumn
             var bed = col.GroundY + b.MinY - 1;
             var rim = Math.Max(col.GroundY + b.MaxY - 1, col.GroundY);
             var material = p.LiningMaterial(b);
-            if (b.OwnsLateral(col.SignedEdgeDistCells))
+            if (PlotProfile.Owns(b, col.SignedEdgeDistCells, col.Shift))
             {
                 over = true;
                 // A post stands on the bed.
@@ -202,7 +216,7 @@ internal sealed class PlotColumn
                 for (var y = bed; y <= top; y++) PutIfFree(y, material);
                 FillDown(bed - 1, material);
             }
-            else if (b.IsLining(col.SignedEdgeDistCells))
+            else if (PlotProfile.IsLining(b, col.SignedEdgeDistCells, col.Shift))
             {
                 over = true;
                 for (var y = bed; y <= rim; y++) PutIfFree(y, material);

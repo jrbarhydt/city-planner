@@ -385,13 +385,20 @@ internal sealed partial class InteriorGeometry
             float inX = -spot.Uz, inZ = spot.Ux;
             if (!PlotGeometry.PointInPolygon(spot.X + inX, spot.Z + inZ, shape.Points)) (inX, inZ) = (-inX, -inZ);
             var side = MathF.Abs(inX) > MathF.Abs(inZ) ? inX > 0 ? Side.Left : Side.Right : inZ > 0 ? Side.Bottom : Side.Top;
-            float x = spot.X - _plan.X0, z = spot.Z - _plan.Z0;
-            for (var deep = 0f; deep <= _frame + 3; deep++)
+            if (LeadsIn(spot) || profile.Walk is null || WalkGeometry.WayIn(shape, profile, spot) is not var (wx, wz)) continue;
+            LeadsIn(spot with { X = wx - inX * _frame, Z = wz - inZ * _frame });
+
+            bool LeadsIn(PlotGeometry.GateSpot at)
             {
-                int cx = (int)MathF.Round(x + inX * deep), cz = (int)MathF.Round(z + inZ * deep);
-                if (cx < 0 || cz < 0 || cx >= _w || cz >= _h || !_free[cz * _w + cx]) continue;
-                _gates.Add(new Entry(side, side is Side.Top or Side.Bottom ? x + 0.5f : z + 0.5f, cx, cz, MathF.Min(MathF.Abs(inX), MathF.Abs(inZ)) > 0.1f, spot, inX, inZ));
-                break;
+                float x = at.X - _plan.X0, z = at.Z - _plan.Z0;
+                for (var deep = 0f; deep <= _frame + 3; deep++)
+                {
+                    int cx = (int)MathF.Round(x + inX * deep), cz = (int)MathF.Round(z + inZ * deep);
+                    if (cx < 0 || cz < 0 || cx >= _w || cz >= _h || !_free[cz * _w + cx]) continue;
+                    _gates.Add(new Entry(side, side is Side.Top or Side.Bottom ? x + 0.5f : z + 0.5f, cx, cz, MathF.Min(MathF.Abs(inX), MathF.Abs(inZ)) > 0.1f, at, inX, inZ));
+                    return true;
+                }
+                return false;
             }
         }
     }
@@ -419,6 +426,8 @@ internal sealed partial class InteriorGeometry
             while (_free[at + by * far]) far++;
             var usual = side == _layout.Pieces[piece].Place switch { PiecePlace.Bottom => Side.Top, PiecePlace.Left => Side.Right, PiecePlace.Right => Side.Left, _ => Side.Bottom };
             if (usual && far >= w + 2) far = int.MaxValue;
+            // With little room before it, a path goes right in under a roof.
+            else if (usual && _layout.Pieces[piece].Kind != PieceKind.Site) return (box.X + box.Width / 2f, box.Z + box.Depth / 2f);
             if (far >= w && far > most) (front, most) = (side, far);
         }
         float x = box.X + box.Width / 2f, z = box.Z + box.Depth / 2f;

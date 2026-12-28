@@ -5,12 +5,11 @@ An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what t
 ## To Do
 - **Arcades and cloisters:**
   - *Arcades* (built and played): any part of a road, canal or bridge can go on posts or arches at even distances, with a post at each end, corner and crossing. Styles: Pergola Walk, Arcade Street, Arcade Quay and Covered Bridge, and an Arcade button on the Details page.
-  - *Then, cloisters:* an arcade around the inside of a plot, open to the garden in the middle.
+  - *Cloisters* (built): a covered walk around the inside of a plot, open to the garden in the middle. Any plot style can have one (Covered Walk on the Details page), on posts or arches, with a sloped or flat roof or beams with leaves. Styles: Cloister and Vine Cloister.
 - **Interiors of plots:** A plot is a style (its edge) with a variant, and an interior (what lies inside) with a variant of its own.
   - *The split* (built and tried out): Plain, Flower Border and the three ponds can go into every plot style. "Same as Style" takes the plot's materials. The style "Plain" has no edge, and the ponds that were styles before are now that style with a pond in it.
   - *The interior designer* (built and played): the page Interior, where an interior is made of pieces that fit themselves to the plot: paths to the gates, in a cross or in a ring, borders, beds, crop rows, water, raised beds, graves, a plaza and a building site. Gardens, water, farms, a graveyard and a square come with it. What is made there is saved as an interior.
   - *Covered buildings and pergolas* (built and played): a flat roof, a gable roof, a vault or a pagoda, on posts, arches or walls, that other pieces can lie under, and beams with leaves over the paths. With them come Pergola Walk, Pagoda Garden, Water Pavilion, Vaulted Bathhouse, Mausoleum and Covered Market, and the Farmyard has a barn and the Churchyard a chapel.
-  - *Then, cloisters* (above).
   - *Then, a brush* for what the pieces can't do, by hand on one plot.
   - *Later:* a floor that isn't leveled ("Natural Ground"), and trees.
 - **Material review:** Go through the materials of every road, canal, bridge, plot and interior in the game, by hand: the variants that are a style's own and the biome ones. What isn't right gets changed in the styles afterwards.

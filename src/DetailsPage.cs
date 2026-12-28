@@ -243,13 +243,13 @@ internal sealed partial class PlannerMode
         var adds = AddableParts(d.Tool);
         var ay = picY + picH + 12;
         var from = ix + g.Text("ADD PART", ix, ay + 20, 16, GameLook.Caption, bold: true) + 14;
-        var each = (ix + iw - from - (adds.Length - 1) * 8) / adds.Length;
-        for (var i = 0; i < adds.Length; i++)
+        var room = ix + iw - from - (adds.Length - 1) * 8;
+        var bx = from;
+        foreach (var (i, each) in WidthsFor([.. adds.Select(a => g.Measure(a.Label, 17) + 23)], room).Index())
         {
-            var (label, kind) = adds[i];
-            var steps = d.Plot is not null && kind is null;
-            var can = CanAdd(d, kind);
-            var bx = from + i * (each + 8);
+            var (label, kind, isWalk) = adds[i];
+            var steps = d.Plot is not null && kind is null && !isWalk;
+            var can = CanAdd(d, adds[i]);
             var hit = g.Hit($"D.add.{i}", bx, ay, each, 40, can);
             g.FadeBox(bx, ay, each, 40, GameLook.StepTop, GameLook.StepBottom);
             if (hit.Hovered) g.Rect(bx, ay, each, 40, GameLook.Ink.WithAlpha(hit.Held ? (byte)12 : (byte)32));
@@ -257,20 +257,37 @@ internal sealed partial class PlannerMode
             if (hit.Focused) g.FocusRing(bx, ay, each, 40);
             var lw = g.Measure(label, 17);
             var sx = bx + (each - lw - 23) / 2;
-            var color = AddColor(d, kind);
+            var color = AddColor(d, adds[i]);
             g.Box(sx, ay + 12, 15, 15, can ? color : color.WithAlpha(90), new Color(255, 255, 255, can ? (byte)120 : (byte)50));
             g.Text(label, sx + 23, ay + 19, 17, can ? GameLook.ButtonInk : GameLook.ButtonInk.WithAlpha(80), maxW: each - 30);
             if (steps) g.Tooltip("Stairs from the gate to the ground, on a raised or lowered plot");
+            else if (isWalk) g.Tooltip("A covered walk around the inside, as in a cloister");
             else if (label == "Arcade") g.Tooltip("Arches and a roof over the sidewalk");
-            if (hit.Clicked) AddPart(s, d, kind);
+            if (hit.Clicked) AddPart(s, d, adds[i]);
+            bx += each + 8;
         }
         if (g.Pad && _padPanel == PadPanel.Bar) g.Outline(ix - 7, ay - 7, iw + 14, 54, GameLook.Gold, 2);
     }
 
-    private static readonly (string Label, RoadBoxKind? Kind)[] PondParts =
+    /// <summary>Buttons of the same width, or if a name is too long for that, each as wide as its name needs.</summary>
+    private static float[] WidthsFor(float[] names, float room)
+    {
+        var each = room / names.Length;
+        if (names.All(n => n + 12 <= each)) return [.. names.Select(_ => each)];
+        var beside = Math.Max((room - names.Sum()) / names.Length, 4);
+        return [.. names.Select(n => Math.Min(n + beside, room))];
+    }
+
+    /// <param name="Kind">Null: something that isn't one of the boxes of a style.</param>
+    private readonly record struct NewPartOf(string Label, RoadBoxKind? Kind, bool IsWalk = false)
+    {
+        public static implicit operator NewPartOf((string Label, RoadBoxKind? Kind) of) => new(of.Label, of.Kind);
+    }
+
+    private static readonly NewPartOf[] PondParts =
         [("Edge", RoadBoxKind.Curb), ("Path", RoadBoxKind.Sidewalk), ("Flower Bed", RoadBoxKind.Custom), ("Hedge", RoadBoxKind.Median), ("Wall", RoadBoxKind.Wall)];
 
-    private static (string Label, RoadBoxKind? Kind)[] AddableParts(PlannerTool tool) => tool switch
+    private static NewPartOf[] AddableParts(PlannerTool tool) => tool switch
     {
         PlannerTool.Canals => [("Water", RoadBoxKind.Water), ("Dig Out", RoadBoxKind.Carve), ("Canal Wall", RoadBoxKind.Wall), ("Wall Cap", RoadBoxKind.Curb),
             ("Walkway", RoadBoxKind.Sidewalk), ("Canal Bed", RoadBoxKind.Foundation), ("Arcade", null)],
@@ -278,22 +295,27 @@ internal sealed partial class PlannerMode
             ("Railing", RoadBoxKind.Wall), ("Median", RoadBoxKind.Median), ("Piers", null)],
         PlannerTool.Interiors => PondParts,
         PlannerTool.Plots => [("Wall", RoadBoxKind.Wall), ("Wall Top", RoadBoxKind.Curb), ("Hedge", RoadBoxKind.Median), ("Path", RoadBoxKind.Sidewalk),
-            ("Base", RoadBoxKind.Foundation), ("Moat", RoadBoxKind.Water), ("Stairs", null)],
+            ("Base", RoadBoxKind.Foundation), ("Moat", RoadBoxKind.Water), ("Stairs", null), new("Covered Walk", null, IsWalk: true)],
         _ => [("Road", RoadBoxKind.Roadway), ("Curb", RoadBoxKind.Curb), ("Sidewalk", RoadBoxKind.Sidewalk), ("Median", RoadBoxKind.Median),
             ("Wall", RoadBoxKind.Wall), ("Foundation", RoadBoxKind.Foundation), ("Arcade", null)],
     };
 
-    private static bool CanAdd(Draft d, RoadBoxKind? kind) =>
-        kind is not null ? CanAddBoxes(d)
+    private static bool CanAdd(Draft d, NewPartOf part) =>
+        part.Kind is not null ? CanAddBoxes(d)
+        : part.IsWalk ? d.Plot is { Walk: null }
         : d.Plot is { } plot ? plot.Steps == GateSteps.None || plot.GateWidthCells == 0
         : d.Road!.Bridge is { } bridge ? bridge.PierSpacingCells == 0 : CanAddBoxes(d, 3);
 
-    private static Color AddColor(Draft d, RoadBoxKind? kind) => kind is { } k ? BoxKindColor(k) : d.Plot is not null ? ZoneStepFill : d.Road!.IsBridge ? ZoneFoundFill : ZoneWallFill;
+    private static Color AddColor(Draft d, NewPartOf part) => part.Kind is { } k ? BoxKindColor(k) : part.IsWalk ? InteriorPicture.Shown(Fill.Roof) : d.Plot is not null ? ZoneStepFill : d.Road!.IsBridge ? ZoneFoundFill : ZoneWallFill;
 
     /// <param name="cellX">Where to put it, if it doesn't lie in the middle. A road's side parts go to both sides.</param>
-    private void AddPart(PlannerClientConfig s, Draft d, RoadBoxKind? kind, float? cellX = null)
+    private void AddPart(PlannerClientConfig s, Draft d, NewPartOf add, float? cellX = null)
     {
-        if (kind is { } k)
+        if (add.IsWalk)
+        {
+            AddWalk(s, d);
+        }
+        else if (add.Kind is { } k)
         {
             var part = NewPart(d, k);
             if (cellX is { } x && part.MinX != -part.MaxX)
@@ -754,6 +776,7 @@ internal sealed partial class PlannerMode
             else if (part == PartFoundation) d.Plot!.PadFoundationMaterial = material;
             else if (part == PartSteps) d.Plot!.StepMaterial = material;
             else if (part >= 0) d.Parts[part] = d.Parts[part] with { MaterialId = material };
+            else if (IsWalkPart(part) && d.Plot?.Walk is { } walk) walk[WalkFillOf(part)] = material;
             else if (part <= PartFills && d.Plot?.Layout is { } layout) layout[FillOf(part)] = material;
         }
         if (IsChosen(PartPiers) && d.Road?.Bridge is { } bridge) ApplyBridge(s, d.Road, bridge with { PierMaterialId = material }, "");
@@ -768,6 +791,7 @@ internal sealed partial class PlannerMode
         PartSteps => d.Plot!.EffectiveStepMaterial,
         PartPiers => d.Road!.EffectivePierMaterial(),
         <= PartFills => d.Plot!.Layout![FillOf(part)],
+        < PartWalk => d.Plot!.EffectiveWalkMaterial(WalkFillOf(part)),
         _ => d.Parts[part] is { IsFluidOrAir: true } b && (d.Plot is null || b.Kind != RoadBoxKind.Water) ? null : d.MaterialOf(d.Parts[part]),
     };
 
@@ -779,6 +803,7 @@ internal sealed partial class PlannerMode
     {
         // Of an interior that is laid out, the floor is one of the fills.
         <= PartFills => d is { Tool: PlannerTool.Interiors, Plot.Layout: { } layout } && PartFills - part < InteriorLayout.Fills && layout[FillOf(part)] != 0,
+        < PartWalk => d is { Tool: PlannerTool.Plots, Plot.Walk: { } walk } && walk.Uses(WalkFillOf(part)),
         PartPad => d.Plot is not null && d is not { Tool: PlannerTool.Interiors, Plot.Layout: not null },
         // Under a floor that lies in a plot is that of the plot.
         PartFoundation => d.Plot is { } plot && (d.Tool == PlannerTool.Plots || plot.IsPond || plot.FillPadToGround),
@@ -803,6 +828,8 @@ internal sealed partial class PlannerMode
         if (d is { Tool: PlannerTool.Interiors, Plot.Layout: { } layout })
             foreach (var fill in layout.Used)
                 if (layout[fill] != 0) yield return PartFills - (int)fill;
+        if (d is { Tool: PlannerTool.Plots, Plot.Walk: { } walk })
+            foreach (var fill in walk.Used) yield return WalkPart(fill);
         foreach (var part in (int[])[PartSteps, PartPad, PartFoundation, PartPiers])
             if (HasPart(d, part)) yield return part;
     }
@@ -814,6 +841,7 @@ internal sealed partial class PlannerMode
         PartSteps => d.Plot!.Steps == GateSteps.Ramp ? "Ramp" : "Stairs",
         PartPiers => "Piers",
         <= PartFills => InteriorLayout.NameOf(FillOf(part)),
+        < PartWalk => d.Plot!.Walk!.NameOf(WalkFillOf(part)),
         _ => d.Parts[part].Name,
     };
 
@@ -827,6 +855,7 @@ internal sealed partial class PlannerMode
             case PartSteps: return StepCount(d.Plot!) == 0 ? "Nothing to build" : d.Plot!.StepsGoInside ? "Inside" : "Outside";
             case PartPiers: return $"Every {d.Road!.Bridge!.PierSpacingMetres:0.#} m";
             case <= PartFills: return "";
+            case < PartWalk: return WalkPartSize(d.Plot!.Walk!, WalkFillOf(part));
         }
         var b = d.Parts[part];
         if (d.Plot is not null && b.Kind is not (RoadBoxKind.Water or RoadBoxKind.Carve or RoadBoxKind.Sidewalk))
@@ -841,6 +870,7 @@ internal sealed partial class PlannerMode
         PartSteps => ZoneStepFill,
         PartPiers => ZoneFoundFill,
         <= PartFills => InteriorPicture.Shown(FillOf(part)),
+        < PartWalk => InteriorPicture.Shown(WalkFillOf(part)),
         _ => BoxKindColor(d.Parts[part].Kind),
     };
 
@@ -890,6 +920,7 @@ internal sealed partial class PlannerMode
             PartPad or PartFoundation => DrawPadOptions(s, d, ix, at, iw),
             PartSteps => DrawStepOptions(s, d, ix, at, iw),
             PartPiers => DrawPierOptions(s, d, ix, at, iw),
+            < PartWalk and > PartFills => DrawWalkOptions(s, d, ix, at, iw),
             _ => DrawBoxOptions(s, d, ix, at, iw),
         };
 
@@ -972,6 +1003,7 @@ internal sealed partial class PlannerMode
         var p = d.Plot!;
         var note = StepCount(p) == 0
             ? "The plot is level with the ground, so there is nothing to build. Raise or lower it by 1 m or more."
+            : p.Walk is not null ? p.StepsGoInside ? "They are inside, since outside they would have to come up through the moat." : "They are outside, since there is a covered walk inside."
             : _g.Pad ? "In the picture, press left or right on the D-pad to put them inside or outside."
             : "Drag them across the edge in the picture to put them inside or outside.";
         y += 8;
@@ -1145,6 +1177,12 @@ internal sealed partial class PlannerMode
             _part = PartPad;
             ApplyDraft(s, d);
         }
+        else if (IsWalkPart(_part))
+        {
+            d.Plot!.Walk = null;
+            _part = PartPad;
+            ApplyDraft(s, d);
+        }
         else if (_part >= 0 && _part < d.Parts.Count && (d.Plot is not null || d.Parts.Count > 1))
         {
             d.Parts.RemoveAt(_part);
@@ -1160,6 +1198,7 @@ internal sealed partial class PlannerMode
         if (d.Plot is null && gone.Count(part => part >= 0) == d.Parts.Count) gone.Remove(FirstPart(d));
         var piers = gone.Contains(PartPiers) ? d.Road?.Bridge : null;
         if (gone.Contains(PartSteps)) d.Plot!.Steps = GateSteps.None;
+        if (gone.Exists(IsWalkPart)) d.Plot!.Walk = null;
         foreach (var part in gone.Where(part => part >= 0).OrderDescending()) d.Parts.RemoveAt(part);
         ChoosePart(PartNone, add: false); // the page picks another one
         if (piers is not null) ApplyBridge(s, d.Road!, piers with { PierSpacingCells = 0 }, "");
@@ -1226,7 +1265,7 @@ internal sealed partial class PlannerMode
             var name = presetName.Length > 0 ? presetName : NameAfterChange(s, new(PlannerTool.Plots, null, profile));
             // A floor with materials of its own goes by its own name.
             if (presetName.Length == 0 && profile is { IsPond: false, Pond: null } && StyleBehind(s, PlannerTool.Interiors, profile.Interior) is { Variant.IsSame: false } lies && IsFloor(lies.Style))
-                profile.Interior = NameAfterChange(s, new(PlannerTool.Interiors, null, InsideOf(profile, IsPlain(EdgeInHand(s)))));
+                profile.Interior = NameAfterChange(s, new(PlannerTool.Interiors, null, InsideOf(profile, IsBare(profile, EdgeInHand(s)))));
             s.ActivePlotPreset = name;
         }
         profile.SaveToConfig(s);

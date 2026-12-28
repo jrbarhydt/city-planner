@@ -215,6 +215,10 @@ internal sealed partial class PlannerMode
                 var spec = d.Road!.Bridge! with { PierSpacingCells = old.PierSpacingCells, PierWidthCells = old.PierWidthCells, PierMaterialId = old.PierMaterialId };
                 next = next with { Road = new RoadProfile(next.Road!.FallbackMaterial, next.Road.Boxes, sealEnds: false, bridge: spec) };
             }
+            else if (IsWalkPart(part))
+            {
+                next.Plot!.Walk = WalkReset(s, next.Plot.Walk!, was.Plot?.Walk, WalkFillOf(part));
+            }
             else if (next.Plot is { } plot && was.Plot is { } old)
             {
                 if (part == PartSteps)
@@ -254,6 +258,7 @@ internal sealed partial class PlannerMode
             PartFoundation => (material, d.Plot!.FillPadToGround, d.Plot.ShoreCells, d.Plot.Uneven, d.Plot.IsPond && d.Plot.Straight),
             PartSteps => (material, d.Plot!.Steps, d.Plot.StepsInside),
             PartPiers => (material, d.Road!.Bridge!.PierSpacingCells, d.Road.Bridge.PierWidthCells),
+            < PartWalk => d.Plot!.Walk!.Format(),
             _ => d.Parts[part] with { MaterialId = material },
         };
     }

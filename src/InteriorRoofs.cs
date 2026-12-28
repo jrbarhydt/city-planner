@@ -405,18 +405,10 @@ internal sealed partial class InteriorGeometry
         foreach (var i in beams)
         {
             Stand(i, PergolaRoom + 1, PergolaRoom + 1, Fill.Post);
-            if (HasLeaves(i)) Stand(i, PergolaRoom + 2, PergolaRoom + 2, Fill.Hedge);
+            if (WalkGeometry.HasLeaves(i % _w, i / _w)) Stand(i, PergolaRoom + 2, PergolaRoom + 2, Fill.Hedge);
         }
         for (var i = 0; i < on.Length; i++)
             if (on[i] || beams.Contains(i)) _plan.Roof[i] = (byte)(k + 1);
         _count[k] = cells;
-    }
-
-    /// <summary>On about every third cell of the beams, always the same ones.</summary>
-    private bool HasLeaves(int i)
-    {
-        var n = unchecked((uint)(i % _w * 374761393 + i / _w * 668265263));
-        n = unchecked((n ^ (n >> 13)) * 1274126177);
-        return (n ^ (n >> 16)) % 3 == 0;
     }
 }

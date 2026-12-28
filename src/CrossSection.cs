@@ -224,6 +224,7 @@ internal sealed partial class PlannerMode
                 _cutDragStart = ToCell(p);
                 _cutDragOriginBox = hover >= 0 ? d.Parts[hover] : null;
                 _pondDragFrom = plot is { IsPond: true } ? plot.Clone() : null;
+                _walkDragFrom = IsWalkPart(hover) ? plot?.Walk?.Clone() : null;
                 _padDragFrom = plot is null ? 0 : plot.IsPond && hover == PartFoundation ? plot.ShoreCells : hoverMode == CutDragMode.Move ? plot.ElevationOffsetCells : plot.PadThicknessCells;
             }
         }
@@ -356,9 +357,9 @@ internal sealed partial class PlannerMode
         var g = _g;
         float bx0 = Math.Max(x + 1, toX(b.X0)), bx1 = Math.Min(x + w - 1, toX(b.X1)), by0 = toY(b.Y1), by1 = toY(b.Y0);
         if (bx1 - bx0 < 1) return;
-        if (b.Part is PartPad or PartFoundation && _editBoxes.Exists(o => o.Look == CutLook.Slice)) Around();
+        if (_editBoxes.Exists(o => o.Part == b.Part && o.Look == CutLook.Slice)) Around();
         else g.Outline(bx0, by0, bx1 - bx0, by1 - by0, otherSide ? GameLook.Gold.WithAlpha(150) : GameLook.Gold, 2.4f);
-        if (b.Part is PartSteps or PartFoundation || b.Look == CutLook.Slice || _alsoParts.Count > 0) return;
+        if (b.Part is PartSteps or PartFoundation || IsWalkPart(b.Part) || b.Look == CutLook.Slice || _alsoParts.Count > 0) return;
 
         // A slope is drawn as slices: the line goes around all of them, not around each.
         void Around()
@@ -388,7 +389,7 @@ internal sealed partial class PlannerMode
             Handle(mx, by0, CutDragMode.Move);
             if (b.Look != CutLook.Slice && _editBoxes.Find(o => o.Look == CutLook.Water) is { X1: > float.MinValue } water && water.X1 > water.X0)
                 Handle(mx, toY(water.Y1), CutDragMode.ResizeTop);
-            if (_editBoxes.TrueForAll(o => o.Look != CutLook.Slice)) Handle(mx, by1, CutDragMode.ResizeBottom);
+            if (_editBoxes.TrueForAll(o => o.Look != CutLook.Slice || o.Part != PartPad)) Handle(mx, by1, CutDragMode.ResizeBottom);
             return;
         }
         if (otherSide) return;
@@ -471,10 +472,11 @@ internal sealed partial class PlannerMode
                     return PadHeightText(p) + (dragging ? "" : ", drag up or down");
                 case PartSteps:
                     var what = p.Steps == GateSteps.Ramp ? "Ramp" : "Stairs";
-                    return dragging ? $"{what} {(p.StepsGoInside ? "inside" : "outside")}"
+                    return dragging || p.Walk is not null ? $"{what} {(p.StepsGoInside ? "inside" : "outside")}"
                         : p.StepsGoInside ? $"{what}, drag outside" : $"{what}, drag inside";
             }
         }
+        if (IsWalkPart(part)) return $"{PartName(d, part)}. {TellWalk(d.Plot!.Walk!, part, dragging)}";
         if (part < 0 || part >= d.Parts.Count) return "";
         var b = d.Parts[part];
         return $"{b.Name}, {b.WidthMetres:0.#} m wide, {b.HeightMetres:0.#} m high";
@@ -562,9 +564,14 @@ internal sealed partial class PlannerMode
             return;
         }
         if (d.Plot is not { } p) return;
+        if (IsWalkPart(_cutDragPart))
+        {
+            if (_walkDragFrom is { } walk && p.Walk is { } its && ResizeWalk(its, walk, _cutDragPart, dx, dy)) ApplyDraft(s, d, immediate: false);
+            return;
+        }
         if (_cutDragPart == PartSteps)
         {
-            if (p.StepsGoInside == to.X < 0) return;
+            if (p.Walk is not null || p.StepsGoInside == to.X < 0) return;
             p.StepsInside = to.X < 0;
             ApplyDraft(s, d, immediate: false, name: null);
             return;

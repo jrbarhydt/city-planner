@@ -20,13 +20,17 @@ public readonly record struct PlotColumnEntry(
     int Low = 0,        // the lowest cell that is made watertight
     int Level = int.MinValue, // the water ends below this cell
     OverPart[]? Over = null, // what stands over it, measured from the pad
-    byte Roof = 0)      // which of the pieces that is, from 1
+    byte Roof = 0,      // which of the pieces that is, from 1, or WalkRoof
+    int Shift = 0)      // how far inner parts of the edge have moved in here, behind a covered walk
 {
+    /// <summary>Instead of the number of a piece: what is over the covered walk.</summary>
+    public const byte WalkRoof = byte.MaxValue;
+
     /// <summary>Whether the layout has water here.</summary>
     public bool IsLaidWater => Lay == Fill.Water && PartTop + 1 < Level;
 
     /// <summary>The highest cell under what stands over it, measured from the pad.</summary>
-    public int FloorTop => Part == PlotPart.Laid ? PartTop - PadY : 0;
+    public int FloorTop => Part == PlotPart.Laid || (Over is not null && Part != PlotPart.Walk) ? PartTop - PadY : 0;
 
     /// <summary>What this column is built by: its plot, or the pond in it.</summary>
     public PlotProfile ProfileIn(IReadOnlyList<PlannedPlot> planned) => planned[PlotIndex].Profile is var p && Inner ? p.Pond ?? p : p;
@@ -34,8 +38,9 @@ public readonly record struct PlotColumnEntry(
 
 /// <summary>Pond: a column inside a pond's outline. <see cref="PlotColumnEntry.PadY"/> is its highest cell of ground,
 /// PartTop the lowest one that is made watertight, and the water ends below GroundY. Laid: a part of the interior's layout,
-/// with PartTop as the highest cell of what is there.</summary>
-public enum PlotPart : byte { None = 0, Step = 1, StepWall = 2, Post = 3, Pond = 4, Laid = 5 }
+/// with PartTop as the highest cell of what is there. Walk: the covered walk behind the edge. What the edge itself has over it, such as
+/// the wall up to that roof, begins over PartTop.</summary>
+public enum PlotPart : byte { None = 0, Step = 1, StepWall = 2, Post = 3, Pond = 4, Laid = 5, Walk = 6 }
 
 /// <summary>
 /// Pure 2D/3D building plot geometry shared between client map preview and server builder.
@@ -63,6 +68,9 @@ internal static class PlotGeometry
 
         /// <summary>How the layouts came out, by the number of the plot.</summary>
         internal Dictionary<int, InteriorPlan>? Interiors { get; init; }
+
+        /// <summary>How wide the covered walks are that didn't fit as they should be, by the number of the plot. 0: there is none.</summary>
+        internal Dictionary<int, int>? SmallerWalks { get; init; }
     }
 
     public static bool TryBoundsMulti(IReadOnlyList<PlannedPlot> planned, out int minX, out int maxX, out int minZ, out int maxZ)
@@ -99,10 +107,12 @@ internal static class PlotGeometry
         var validPlots = 0;
         var totalArea = 0f;
         var totalPerim = 0f;
+        var profiles = new PlotProfile[planned.Count]; // with the covered walk that fits
+        var smaller = new Dictionary<int, int>();
 
         for (var pi = 0; pi < planned.Count; pi++)
         {
-            var profile = planned[pi].Profile;
+            var profile = profiles[pi] = planned[pi].Profile;
             var plot = planned[pi].Shape;
             var pts = plot.Points;
             var n = pts.Count;
@@ -113,6 +123,8 @@ internal static class PlotGeometry
 
             validPlots++;
             totalArea += areaCells * 0.25f;
+            profiles[pi] = profile = WalkGeometry.Fitted(plot, profile);
+            if (planned[pi].Profile.Walk is { } walk && walk.WidthCells != (profile.Walk?.WidthCells ?? 0)) smaller[pi] = profile.Walk?.WidthCells ?? 0;
 
             var outerMargin = MathF.Ceiling(profile.MaxOuterCells) + 1f;
             var square = profile.SquareOutside;
@@ -165,6 +177,7 @@ internal static class PlotGeometry
             var gates = GateSpots(plot, profile);
             var minPerimX = profile.MinInnerCells;
             var maxPerimX = profile.MaxOuterCells;
+            var shift = profile.WalkShift;
 
             var x0 = minX - outerCeil;
             var x1 = maxX + outerCeil;
@@ -177,7 +190,8 @@ internal static class PlotGeometry
                 {
                     var inside = PointInPolygon(cx, cz, pts);
                     var (dist, nearestEdge, projAlong, edgeLen) = NearestEdge(cx, cz, pts);
-                    if (!inside && square) dist = SquareDistance(cx, cz, pts);
+                    // A walk has square corners where the plot has one that points inwards.
+                    if (inside ? shift > 0 : square) dist = SquareDistance(cx, cz, pts);
                     if (!inside && dist > outerMargin) continue;
 
                     var signedDist = inside ? -dist : dist;
@@ -192,7 +206,7 @@ internal static class PlotGeometry
                     if (!inside && !hasPerimeter) continue;
 
                     var zone = hasPerimeter ? perimZone : RoadZone.PlotPad;
-                    var entry = new PlotColumnEntry(targetY, signedDist, inside, inGate, zone, PlotIndex: pi, PadY: padY, GroundY: groundY);
+                    var entry = new PlotColumnEntry(targetY, signedDist, inside, inGate, zone, PlotIndex: pi, PadY: padY, GroundY: groundY, Shift: shift);
 
                     var key = (cx, cz);
                     if (cols.TryGetValue(key, out var prev))
@@ -211,17 +225,18 @@ internal static class PlotGeometry
             }
             AddSteps(cols, pi, plot, profile, gates, padY, groundY, sampleSurfaceY);
             if (profile.Posts) AddPosts(cols, pi, plot, profile, gates, padY, groundY);
+            WalkGeometry.Lay(cols, pi, plot, profile, gates, padY);
         }
 
         var interiors = new Dictionary<int, InteriorPlan>();
         for (var pi = 0; pi < planned.Count; pi++)
             if (planned[pi] is { Profile.Layout: not null, Shape.Points.Count: >= 3 } plot && PolygonAreaCells(plot.Shape.Points) >= 1f &&
-                InteriorGeometry.Lay(cols, pi, plot.Shape, plot.Profile) is { } laid) interiors[pi] = laid;
+                InteriorGeometry.Lay(cols, pi, plot.Shape, profiles[pi]) is { } laid) interiors[pi] = laid;
 
         var underPonds = new Dictionary<(int X, int Z), PlotColumnEntry>();
         for (var pi = 0; pi < planned.Count; pi++)
             if (planned[pi] is { Profile.Pond: { } inside, Shape.Points.Count: >= 3 } around && PolygonAreaCells(around.Shape.Points) >= 1f)
-                PondGeometry.Rasterize(cols, underPonds, pi, around.Shape, inside, sampleSurfaceY, RoomTaken(cols, pi, around.Profile));
+                PondGeometry.Rasterize(cols, underPonds, pi, around.Shape, inside, sampleSurfaceY, RoomTaken(cols, pi, profiles[pi]));
         for (var pi = 0; pi < planned.Count; pi++)
         {
             if (planned[pi] is not { Profile.IsPond: true, Shape.Points.Count: >= 3 } pond || PolygonAreaCells(pond.Shape.Points) < 1f) continue;
@@ -231,7 +246,7 @@ internal static class PlotGeometry
             totalPerim += around * 0.5f;
         }
 
-        return new PlotFootprint(cols, validPlots, totalArea, totalPerim) { UnderPonds = underPonds, Interiors = interiors };
+        return new PlotFootprint(cols, validPlots, totalArea, totalPerim) { UnderPonds = underPonds, Interiors = interiors, SmallerWalks = smaller };
     }
 
     /// <summary>How far the plot's own parts and its stairs come in from its edge, in cells: a pond in it starts after them.</summary>
@@ -331,7 +346,7 @@ internal static class PlotGeometry
         if (reach == 0) return;
         var run = profile.StepRun;
         var ramp = profile.Steps == GateSteps.Ramp;
-        float outer = MathF.Max(profile.MaxOuterCells, 0f), inner = MathF.Max(-profile.MinInnerCells, 0f);
+        float outer = MathF.Max(profile.MaxOuterCells, 0f), inner = MathF.Max(-profile.MinEdgeCells, 0f);
         foreach (var gate in gates)
         {
             float nx = gate.Uz, nz = -gate.Ux;

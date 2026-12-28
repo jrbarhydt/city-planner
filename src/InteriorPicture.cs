@@ -83,7 +83,10 @@ internal static class InteriorPicture
         {
             case PlotPart.Laid:
                 var floor = c.Lay == Fill.Water ? Wet(c.Level - c.PartTop - 1, c.PadY) : Of(c.Lay, c.PartTop);
-                return c.Over is { Length: > 0 } over ? Under(floor, over, c, profile.Layout!.Pieces[c.Roof - 1], roofs) : floor;
+                return c.Over is { Length: > 0 } over ? Under(floor, over, c, profile.Layout!.Pieces[c.Roof - 1] is var piece && piece.Kind == PieceKind.Pergola ? null : piece.Roof, roofs) : floor;
+            case PlotPart.Walk:
+                var way = Of(Fill.Tiles, c.PadY);
+                return c.Over is { Length: > 0 } roof ? Under(way, roof, c, KindOf(profile.Walk), roofs) : way;
             case PlotPart.Pond:
                 return c.PadY + 1 < c.GroundY ? Wet(c.GroundY - c.PadY - 1, c.GroundY) : Of(Fill.Shore, c.PadY);
             case PlotPart.Post:
@@ -95,8 +98,14 @@ internal static class InteriorPicture
         // What is around the plot: as high as the highest part that is there.
         CrossSectionBox? top = null;
         foreach (var b in profile.PerimeterBoxes)
-            if (!b.IsFluidOrAir && b.OwnsLateral(c.SignedEdgeDistCells) && !(c.InGate && b.MaxY > 1) && b.MaxY > (top?.MaxY ?? int.MinValue)) top = b;
+            if (!b.IsFluidOrAir && PlotProfile.Owns(b, c.SignedEdgeDistCells, c.Shift) && !(c.InGate && b.MaxY > 1) && b.MaxY > (top?.MaxY ?? int.MinValue)) top = b;
         var height = c.PadY + (top is null ? 0f : top.MaxY - 1);
+        // The wall that the roof of a covered walk comes down from, and what is over its gates.
+        if (c.Over is { Length: > 0 } up)
+        {
+            if (c.InGate) return Under(new(Fill.Path, Deck, height, true), up, c, KindOf(profile.Walk), roofs);
+            height = c.PadY + up[^1].To;
+        }
         return c.Zone switch
         {
             RoadZone.Water => Wet(3, c.PadY - 1),
@@ -110,18 +119,21 @@ internal static class InteriorPicture
 
     /// <summary>A floor with something over it. What stands on it shows in any case, but not higher than a person, and so does a wall with
     /// a window in it.</summary>
-    private static Cell Under(Cell floor, OverPart[] over, PlotColumnEntry c, InteriorPiece piece, RoofView roofs)
+    /// <param name="kind">Null: a pergola.</param>
+    private static Cell Under(Cell floor, OverPart[] over, PlotColumnEntry c, RoofKind? kind, RoofView roofs)
     {
         const int shown = 3;
         var top = over[^1];
         var isStanding = over[0].From <= c.PartTop - c.PadY + 1;
         if (isStanding && roofs != RoofView.Solid) return new(over[0].Fill, ColorOf(over[0].Fill), c.PadY + shown, true);
         if (roofs == RoofView.Hidden) return floor;
-        var isPergola = piece.Kind == PieceKind.Pergola;
-        var (roof, ridge) = Roofs[(int)piece.Roof];
+        var isPergola = kind is null;
+        var (roof, ridge) = Roofs[(int)(kind ?? RoofKind.Flat)];
         var color = top.Fill switch { Fill.Roof => roof, Fill.Ridge => ridge, Fill.Hedge => Leaves, Fill.House => House, _ => isPergola ? Post.By(1.45f) : Post };
         return floor with { Cover = roofs == RoofView.Solid ? 1 : isPergola ? 0.85f : top.Fill == Fill.Ridge ? 0.72f : 0.45f, Above = color, AboveHeight = c.PadY + top.To };
     }
+
+    private static RoofKind? KindOf(CoveredWalk? walk) => walk?.Roof switch { WalkRoof.Sloped => RoofKind.Gable, WalkRoof.Flat => RoofKind.Flat, _ => null };
 
     private static Cell Wet(int deep, float height) => new(Fill.Water, Water[Math.Clamp(deep - 1, 0, Water.Length - 1)], height, true);
 

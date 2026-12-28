@@ -21,6 +21,9 @@ internal sealed partial class PlannerMode
 
     private static bool IsPlain(Look? edge) => edge is { } look && IsPlain(look.Style);
 
+    /// <summary>The plot is only what lies in it. With a covered walk around that it has an edge, whatever its style.</summary>
+    private static bool IsBare(PlotProfile plot, Look? edge) => plot.Walk is null && IsPlain(edge);
+
     /// <summary>An interior that is a floor, with whatever is laid out on it. The others are ponds.</summary>
     private static bool IsFloor(PlanStyle interior) => interior is PlotStyle { IsPond: false } or PlayerStyle { HasLayout: true };
 
@@ -59,6 +62,8 @@ internal sealed partial class PlannerMode
         }
         else if (look.Style is PlotStyle plot)
         {
+            if (plot.Walk is { } walk)
+                foreach (var fill in walk.Used) Take(walk.UseOf(fill), own.Of(PartBlocks.NameOfWalk(fill)));
             Take(plot.Foundation, own.Of(PartBlocks.Foundation));
             for (var i = 0; i < plot.AllParts.Length; i++) Take(plot.AllParts[i].Use, own.Of(plot.AllParts[i].Name, i));
             Take(plot.Pad, own.Of(PartBlocks.Pad));
@@ -113,6 +118,7 @@ internal sealed partial class PlannerMode
         if (plot.Pond is { } pond) return pond;
         var floor = plot.With(plot.FallbackMaterial, plot.PadMaterial, plot.PadFoundationMaterial, 0, PartsWhere(plot, inside: true), null, plot.Layout?.Clone());
         floor.FillPadToGround = plain; // under the floor is the plot's, if that has more than a floor
+        floor.Walk = null;
         return floor;
     }
 
@@ -282,7 +288,7 @@ internal sealed partial class PlannerMode
     {
         var now = PlotProfile.FromConfig(s);
         var edge = EdgeInHand(s);
-        var plain = now.IsPond || IsPlain(edge);
+        var plain = now.IsPond || IsBare(now, edge);
         var plot = now;
         if (now.IsPond)
         {
@@ -304,11 +310,18 @@ internal sealed partial class PlannerMode
     private PlotProfile InVariant(PlannerClientConfig s, PlotProfile now, StyleChoice to)
     {
         var edge = new Look(to.Style, to.Variant);
-        if (InsideNamed(s, now.Interior, EdgeInHand(s)) is not { } lies) return InMaterials(now, to.Plot!, inside: false);
-        var same = lies.Variant.IsSame;
-        var look = new Look(lies.Style, same ? SameFor(edge) : lies.Variant);
-        var made = AsItComes(s, edge, look, IsMaterialAllowed);
-        return InMaterials(now, made, edge: true, inside: same, fills: now.Layout is { } laid ? FillsOf(s, look, edge, made, laid.Floor) : null);
+        var next = Made();
+        if (now.Walk is { } walk) next.Walk = WalkIn(s, walk, edge, to.Plot);
+        return next;
+
+        PlotProfile Made()
+        {
+            if (InsideNamed(s, now.Interior, EdgeInHand(s)) is not { } lies) return InMaterials(now, to.Plot!, inside: false);
+            var same = lies.Variant.IsSame;
+            var look = new Look(lies.Style, same ? SameFor(edge) : lies.Variant);
+            var made = AsItComes(s, edge, look, IsMaterialAllowed);
+            return InMaterials(now, made, edge: true, inside: same, fills: now.Layout is { } laid ? FillsOf(s, look, edge, made, laid.Floor) : null);
+        }
     }
 
     // ---- the Details page ----

@@ -483,6 +483,13 @@ internal sealed partial class PlannerMode(
                         layout[fill] = 0;
                         plotChanged = true;
                     }
+            if (plotProfile.Walk is { } walk)
+                foreach (var fill in CoveredWalk.WithBlocks)
+                    if (walk[fill] != 0 && !IsMaterialAllowed(walk[fill]))
+                    {
+                        walk[fill] = 0;
+                        plotChanged = true;
+                    }
             if (plotChanged)
             {
                 plotProfile.SaveToConfig(s);
@@ -1607,7 +1614,7 @@ internal sealed partial class PlannerMode(
             }
             if (item.Chain is { HeightCells: not 0 } chain && RoadGeometry.RasterizeMulti([chain], (_, _) => 0f).Columns is { } road)
                 foreach (var (key, col) in road) lift[key] = col.Primary.SurfaceY;
-            if (item.Plot is { Profile: { ElevationOffsetCells: not 0 } or { Pond: not null } or { Layout: not null } } plot && PlotGeometry.RasterizeMulti([plot], (_, _) => 0f).Columns is { } pad)
+            if (item.Plot is { Profile: { ElevationOffsetCells: not 0 } or { Pond: not null } or { Layout: not null } or { Walk: not null } } plot && PlotGeometry.RasterizeMulti([plot], (_, _) => 0f).Columns is { } pad)
                 foreach (var (key, col) in pad) lift[key] = col.Over is { } over ? col.PadY + over[^1].To + 1 : plot.Profile.IsPond || col.Inner || col.Part == PlotPart.Laid ? col.SurfaceY : plot.Profile.ElevationOffsetCells;
         }
         return Lowered(map, lift);
@@ -1619,7 +1626,7 @@ internal sealed partial class PlannerMode(
     /// <summary>Adds how high the posts, arches and roof of a built road stand above the road itself, and those in a plot above its floor.</summary>
     private static void AddRoof(Dictionary<(int X, int Z), float> lift, BuiltNetworkItem item)
     {
-        if (item.Plot is { Profile.Layout.HasRoofs: true } plot && PlotGeometry.RasterizeMulti([plot], (_, _) => 0f).Columns is { } floor)
+        if (item.Plot is { Profile.HasRoofs: true } plot && PlotGeometry.RasterizeMulti([plot], (_, _) => 0f).Columns is { } floor)
             foreach (var (key, at) in floor)
                 if (at.Over is { } over) lift[key] = over[^1].To - at.FloorTop;
         if (item.Chain is not { } road || !road.Profile.Boxes.Exists(road.Profile.StandsOnRoad) ||

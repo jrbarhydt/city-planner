@@ -474,6 +474,11 @@ internal sealed partial class PlannerMode
         if (d.Plot is not { } plot) return;
         var (inside, height, thick, shore) = (plot.StepsInside, plot.ElevationOffsetCells, plot.PadThicknessCells, plot.ShoreCells);
         if (_part == PartSteps && dx != 0 && plot.StepsGoInside != dx < 0) plot.StepsInside = dx < 0;
+        else if (IsWalkPart(_part) && plot.Walk is { } walk)
+        {
+            if (ResizeWalk(walk, walk.Clone(), _part, dx, dy)) ApplyDraft(s, d);
+            return;
+        }
         else if (_part == PartPad) plot.ElevationOffsetCells = plot.ClampOffset(height + dy);
         else if (_part == PartFoundation && plot.IsPond) plot.ShoreCells = Math.Clamp(shore - dx, PlotProfile.MinShoreCells, PlotProfile.MaxShoreCells);
         else if (_part == PartFoundation) plot.PadThicknessCells = Math.Clamp(thick - dy, 1, 4);

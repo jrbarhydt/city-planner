@@ -44,6 +44,47 @@ internal sealed partial record PlotPreset
                 [Trim] = "Red Marble Block|Fired Bricks Block",
             },
         ], fit: Timbered),
+        new("Cloister", Grass, Base, gate: 4,
+        [
+            new("Retaining Base", RoadBoxKind.Foundation, 0, 1, -2, 1, Base, Mirror: false, FillToGround: true, CarveAbove: false),
+            new("Cloister Wall", RoadBoxKind.Wall, 0, 1, 1, 6, Wall, Mirror: false, FillToGround: false, CarveAbove: true),
+        ],
+        [
+            new("Stone")
+            {
+                [Grass] = "Fertile Springlands Dirt", [Base] = "Rough Stone Block", [Wall] = "Weathered Stone Block", [Trim] = "Fancy Stone Block", [Walk] = "Regular Stone Block",
+                [Roof] = "Stone Shingle Roof Block", [Ridge] = "Refined Stone Block", [Beam] = "Tarred Wood Block",
+            },
+            new("Red Tile")
+            {
+                [Grass] = "Fertile Revelwood Dirt", [Base] = "Weathered Stone Block", [Wall] = "Limestone Block", [Trim] = "Shell Limestone Block", [Walk] = "Mixed Sandstone Block",
+                [Roof] = "Roof Tiles Block", [Ridge] = "Fired Bricks Block", [Beam] = "Ornate Wood Block",
+            },
+            new("Timber")
+            {
+                [Grass] = "Fertile Springlands Dirt", [Base] = "Rough Stone Block", [Wall] = Palm, [Trim] = "Tarred Wood Block", [Walk] = "Rough Stone Block",
+                [Roof] = Thatch, [Ridge] = "Tarred Straw Block|Tarred Wood Block", [Beam] = "Tarred Wood Block",
+            },
+        ], fit:
+        [
+            // So that the columns stand out from the arches, and the arches from the floor.
+            new("Revelwood") { [Trim] = "Citywall Block" }, new("Nomad Highlands") { [Trim] = "Mixed Sandstone Block" },
+            new("Albaneve Summits") { [Walk] = "Polished Granite Block|Granite Block" }, new("Veilwater Basin") { [Walk] = "Shell Limestone Block" },
+        ], walk: new CoveredWalk()),
+        // Open to the sky, so that it goes well around a garden.
+        new("Vine Cloister", Grass, Base, gate: 4,
+        [
+            new("Low Wall", RoadBoxKind.Wall, 0, 1, -1, 3, Wall, Mirror: false, FillToGround: true, CarveAbove: true),
+        ],
+        [
+            new("Timber") { [Grass] = "Fertile Springlands Dirt", [Base] = "Rough Stone Block", [Wall] = "Weathered Stone Block", [Walk] = "Rough Stone Block", [Beam] = "Tarred Wood Block", [Hedge] = "Foliage" },
+            new("White Stone")
+            {
+                [Grass] = "Fertile Springlands Dirt", [Base] = "Fancy Stone Block|Refined Stone Block", [Wall] = "Fancy Stone Block|Refined Stone Block", [Walk] = "Red Marble Block|Fired Bricks Block",
+                [Beam] = "Highly Polished Stone Block|Refined Stone Block", [Hedge] = "Foliage",
+            },
+            new("Bamboo") { [Grass] = "Moss", [Base] = "Shell Limestone Block", [Wall] = "Shell Limestone Block", [Walk] = "Limestone Block", [Beam] = "Bamboo Wood Block", [Hedge] = "Foliage" },
+        ], walk: new CoveredWalk(arches: false, roof: WalkRoof.Beams, lowWall: false)),
         new("Tiled Courtyard", Road, Base, gate: 6,
         [
             new("Wall Base", RoadBoxKind.Foundation, 0, 1, -2, 2, Base, Mirror: false, FillToGround: true, CarveAbove: false),

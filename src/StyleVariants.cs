@@ -230,14 +230,18 @@ internal sealed class RoadStyle(string name, LayoutPart[] parts, StyleVariant[] 
 /// <param name="interior">What lies inside as it comes, in the materials of the style.</param>
 /// <param name="group">For an interior: which kind it is.</param>
 /// <param name="layout">For an interior: what is laid out on its floor.</param>
+/// <param name="walk">A covered walk behind its edge.</param>
 internal sealed class PlotStyle(string name, Use pad, Use foundation, int gate, LayoutPart[] parts, StyleVariant[] own, StyleVariant[]? fit = null,
     int lift = 0, int padThickness = 1, bool posts = false, string was = "", int shore = PlotProfile.NoPond, int uneven = 0,
-    string interior = PlotProfile.Plain, InteriorGroup group = InteriorGroup.Plain, InteriorLayout? layout = null) : PlanStyle(name, own, fit, was)
+    string interior = PlotProfile.Plain, InteriorGroup group = InteriorGroup.Plain, InteriorLayout? layout = null, CoveredWalk? walk = null) : PlanStyle(name, own, fit, was)
 {
     public LayoutPart[] Parts => parts;
 
     /// <summary>What an interior lays out on the floor, without blocks.</summary>
     public InteriorLayout? Layout => layout;
+
+    /// <summary>Its covered walk, without blocks.</summary>
+    public CoveredWalk? Walk => walk;
 
     /// <summary>Which of the lists of interiors it is in.</summary>
     public InteriorGroup Group => group;
@@ -260,7 +264,8 @@ internal sealed class PlotStyle(string name, Use pad, Use foundation, int gate, 
     public Use Foundation => foundation;
 
     // The ground is at 1 in a plot. The plain one comes first, and ponds after what has none.
-    public override (float, float) Size => shore >= 0 ? (100, shore) : parts.Length == 0 ? (-100, 0) : (lift < 0 ? lift : lift + parts.Max(p => p.MaxY) - 1, 0);
+    public override (float, float) Size => shore >= 0 ? (100, shore) : parts.Length == 0 ? (-100, 0)
+        : (lift < 0 ? lift : lift + Math.Max(parts.Max(p => p.MaxY) - 1, walk is null ? 0 : walk.HeightCells + 2), 0);
 
     public PlotProfile Build(Func<Use, byte> block)
     {
@@ -277,6 +282,7 @@ internal sealed class PlotStyle(string name, Use pad, Use foundation, int gate, 
             shoreCells: shore,
             uneven: uneven,
             interior: IsPond ? "" : Interior,
-            layout: layout?.In(fill => block(InteriorLayout.UseOf(fill, layout.HasFlatRoofs))));
+            layout: layout?.In(fill => block(InteriorLayout.UseOf(fill, layout.HasFlatRoofs))),
+            walk: walk?.In(fill => walk.Uses(fill) ? block(walk.UseOf(fill)) : (byte)0));
     }
 }

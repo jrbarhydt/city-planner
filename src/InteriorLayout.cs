@@ -300,10 +300,10 @@ public sealed class InteriorLayout
             if (piece[PieceNumber.Over] is > 0 and var over) piece[PieceNumber.Over] = now(over - 1) + 1;
     }
 
-    /// <summary>Whether something in it stands over the rest: a covered building or a pergola.</summary>
     /// <summary>All of its roofs are flat: those are of other blocks than sloped ones.</summary>
     internal bool HasFlatRoofs => Pieces.Exists(p => p.Kind == PieceKind.Roof) && Pieces.TrueForAll(p => p.Kind != PieceKind.Roof || p.Roof == RoofKind.Flat);
 
+    /// <summary>Whether something in it stands over the rest: a covered building or a pergola.</summary>
     internal bool HasRoofs => Pieces.Exists(p => p.IsOverhead && !p.Hidden);
 
     internal bool HasWater => Pieces.Exists(p => !p.Hidden && p.Fill == Fill.Water);

@@ -149,6 +149,8 @@ public sealed class PlotProfile
     public InteriorLayout? Layout { get; set; }
     /// <summary>A pond that lies in a plot: how much room there is around it, up to the edge of the plot. Else <see cref="NoRoom"/>.</summary>
     public int RoomCells { get; set; }
+    /// <summary>The covered walk behind the plot's edge. A pond has none.</summary>
+    public CoveredWalk? Walk { get; set; }
     public List<CrossSectionBox> PerimeterBoxes { get; }
 
     public PlotProfile(
@@ -172,7 +174,8 @@ public sealed class PlotProfile
         string interior = "",
         PlotProfile? pond = null,
         int roomCells = NoRoom,
-        InteriorLayout? layout = null)
+        InteriorLayout? layout = null,
+        CoveredWalk? walk = null)
     {
         FallbackMaterial = fallbackMaterial;
         _padMaterial = padMaterial;
@@ -192,6 +195,7 @@ public sealed class PlotProfile
         Uneven = IsPond ? Math.Clamp(uneven, 0, MostUneven) : 0;
         Straight = straight;
         Layout = IsPond ? null : layout;
+        Walk = IsPond ? null : walk;
         Pond = IsPond || Layout is not null || pond is not { IsPond: true } ? null : pond;
         if (Pond is { RoomCells: < MinRoomCells }) Pond.RoomCells = UsualRoomCells;
         RoomCells = IsPond && roomCells >= 0 ? Math.Clamp(roomCells, MinRoomCells, MaxRoomCells) : NoRoom;
@@ -244,6 +248,7 @@ public sealed class PlotProfile
     public byte EffectivePadMaterial => PadMaterial != 0 ? PadMaterial : FallbackMaterial;
     public byte EffectiveFoundationMaterial => PadFoundationMaterial != 0 ? PadFoundationMaterial : EffectivePadMaterial;
     public byte EffectivePerimeterMaterial(CrossSectionBox box) => box.MaterialId != 0 ? box.MaterialId : EffectiveFoundationMaterial;
+    public byte EffectiveWalkMaterial(Fill fill) => Walk?[fill] is > 0 and var own ? own : EffectiveFoundationMaterial;
 
     /// <summary>Stairs are made of blocks and ramps of ground, which can slope, where the plot has them.</summary>
     public byte EffectiveStepMaterial
@@ -261,8 +266,8 @@ public sealed class PlotProfile
         }
     }
 
-    /// <summary>Outside a lowered plot, stairs would have to come up through the moat.</summary>
-    public bool StepsGoInside => StepsInside || (HasMoat && ElevationOffsetCells < 0);
+    /// <summary>Outside a lowered plot, stairs would have to come up through the moat. Else a covered walk leaves no room for them inside.</summary>
+    public bool StepsGoInside => (StepsInside && Walk is null) || (HasMoat && ElevationOffsetCells < 0);
 
     /// <summary>Cells from one step to the next.</summary>
     public int StepRun => Steps == GateSteps.Ramp ? 3 : 2;
@@ -289,6 +294,62 @@ public sealed class PlotProfile
         }
     }
 
+    // ---- the covered walk: its rows count from the edge to the garden ----
+
+    /// <summary>The wall that a walk's roof comes down from. Without one it stands on posts at both sides, as a pergola always does.</summary>
+    public CrossSectionBox? WalkWall
+    {
+        get
+        {
+            CrossSectionBox? wall = null;
+            if (Walk is not null and not { Roof: WalkRoof.Beams })
+                foreach (var b in PerimeterBoxes)
+                    if (b is { Kind: RoadBoxKind.Wall, MaxY: >= LeastWallCells } && b.OwnsLateral(0) && (wall is null || b.MaxY > wall.MaxY)) wall = b;
+            return wall;
+        }
+    }
+
+    /// <summary>A lower one is only a fence beside a walk.</summary>
+    private const int LeastWallCells = 4;
+
+    /// <summary>What lies flat inside the edge, such as a flower border, is in the garden.</summary>
+    internal static bool IsBehindWalk(CrossSectionBox b) => b.MaxX <= 0 && (b.IsFluidOrAir || b.MaxY <= 1);
+
+    /// <summary>Its first row: behind all that belongs to the edge.</summary>
+    public int WalkFrom
+    {
+        get
+        {
+            var from = 0;
+            foreach (var b in PerimeterBoxes)
+                if (b.MinX <= 0 && !IsBehindWalk(b)) from = Math.Max(from, 1 - b.MinX);
+            return from;
+        }
+    }
+
+    /// <summary>The row of its posts at the garden. One more is under the eave.</summary>
+    public int WalkPosts => Walk is null ? 0 : WalkFrom + Walk.WidthCells + (WalkWall is null ? 2 : 0);
+
+    /// <summary>How far that has moved in which lies behind the walk: its last row. 0: there is no walk.</summary>
+    public int WalkShift => Walk is null ? 0 : WalkPosts + 1;
+
+    public bool HasRoofs => Walk is not null || Layout is { HasRoofs: true };
+
+    /// <summary>Whether a part is what a column of the edge has.</summary>
+    /// <param name="shift">See <see cref="PlotColumnEntry.Shift"/>.</param>
+    public static bool Owns(CrossSectionBox b, float signedEdgeDistCells, int shift) =>
+        b.OwnsLateral(shift > 0 && IsBehindWalk(b) ? signedEdgeDistCells + shift : signedEdgeDistCells);
+
+    public static bool IsLining(CrossSectionBox b, float signedEdgeDistCells, int shift) =>
+        b.IsLining(shift > 0 && IsBehindWalk(b) ? signedEdgeDistCells + shift : signedEdgeDistCells);
+
+    /// <summary>The row of a column behind the edge. A place on it is in row 0.</summary>
+    public static int RowOf(float signedEdgeDistCells) => (int)MathF.Ceiling(-signedEdgeDistCells - 0.01f);
+
+    public bool IsWalkRow(float signedEdgeDistCells) => Walk is not null && IsWalkRow(signedEdgeDistCells, WalkShift);
+
+    private bool IsWalkRow(float signedEdgeDistCells, int last) => signedEdgeDistCells < 0.01f && RowOf(signedEdgeDistCells) is var row && row <= last && row >= WalkFrom;
+
     public bool HasWater => IsPond || Pond is not null || HasMoat || Layout is { HasWater: true };
 
     /// <summary>Water around the plot.</summary>
@@ -314,15 +375,18 @@ public sealed class PlotProfile
         }
     }
 
-    public float MinInnerCells
+    public float MinInnerCells => MathF.Min(-WalkShift, MinWithoutWalk(WalkShift));
+
+    /// <summary>How far the parts come in that a walk lies behind.</summary>
+    public float MinEdgeCells => Walk is null ? MinInnerCells : MinWithoutWalk(0, behind: false);
+
+    private float MinWithoutWalk(int shift, bool behind = true)
     {
-        get
-        {
-            var min = 0f;
-            foreach (var b in PerimeterBoxes)
-                min = MathF.Min(min, b.Kind == RoadBoxKind.Water && b.MinX <= 0 ? b.MinX - 1 : b.MinX);
-            return min;
-        }
+        var min = 0f;
+        foreach (var b in PerimeterBoxes)
+            if (behind || !IsBehindWalk(b))
+                min = MathF.Min(min, (b.Kind == RoadBoxKind.Water && b.MinX <= 0 ? b.MinX - 1 : b.MinX) - (IsBehindWalk(b) ? shift : 0));
+        return min;
     }
 
     public float ElevationOffsetMetres => ElevationOffsetCells * 0.5f;
@@ -333,17 +397,23 @@ public sealed class PlotProfile
         var found = false;
         var bestZone = RoadZone.Foundation;
         var bestTop = int.MinValue;
+        var shift = WalkShift;
+        if (shift > 0 && IsWalkRow(signedEdgeDistCells, shift))
+        {
+            zone = inGate ? RoadZone.PlotGate : RoadZone.Sidewalk;
+            return true;
+        }
 
         for (var i = 0; i < PerimeterBoxes.Count; i++)
         {
             var b = PerimeterBoxes[i];
-            if (b.IsLining(signedEdgeDistCells))
+            if (IsLining(b, signedEdgeDistCells, shift))
             {
                 if (!found) bestZone = RoadZone.Foundation;
                 found = true;
                 continue;
             }
-            if (!b.OwnsLateral(signedEdgeDistCells)) continue;
+            if (!Owns(b, signedEdgeDistCells, shift)) continue;
             if (inGate && !b.IsFluidOrAir && b.MaxY > 1) continue;
 
             var z = b.ToPreviewZone();
@@ -371,7 +441,7 @@ public sealed class PlotProfile
     /// <summary>The same plot with other parts and materials.</summary>
     public PlotProfile With(byte fallback, byte pad, byte foundation, byte steps, List<CrossSectionBox> parts, PlotProfile? pond, InteriorLayout? layout) => new(
         fallback, pad, foundation, PadThicknessCells, FillPadToGround, CarvePadAbove, ElevationOffsetCells, GateWidthCells, parts,
-        Steps, steps, Posts, StepsInside, ShoreCells, WaterDownCells, Uneven, Straight, Interior, pond, RoomCells, layout);
+        Steps, steps, Posts, StepsInside, ShoreCells, WaterDownCells, Uneven, Straight, Interior, pond, RoomCells, layout, Walk?.Clone());
 
     public PlotProfile Clone() =>
         With(FallbackMaterial, PadMaterial, PadFoundationMaterial, StepMaterial, PerimeterBoxes.Select(b => b with { }).ToList(), Pond?.Clone(), Layout?.Clone());
@@ -399,7 +469,8 @@ public sealed class PlotProfile
             named ? Uri.EscapeDataString(Interior) : "",
             Pond is null ? "" : Uri.EscapeDataString($"{Pond.FallbackMaterial.ToString(CultureInfo.InvariantCulture)}/{Pond.FormatData(named)}"),
             RoomCells.ToString(CultureInfo.InvariantCulture),
-            Layout is null ? "" : Uri.EscapeDataString(Layout.Format()));
+            Layout is null ? "" : Uri.EscapeDataString(Layout.Format())) +
+            (Walk is null ? "" : $",{Uri.EscapeDataString(Walk.Format())}");
         var boxes = string.Join(";", PerimeterBoxes.Take(MaxPerimeterBoxes).Select(b => b.Clamped().Format()));
         return $"{header}##{boxes}";
     }
@@ -453,7 +524,8 @@ public sealed class PlotProfile
             h.Length >= 16 ? Uri.UnescapeDataString(h[15]) : "",
             pond,
             h.Length >= 18 && int.TryParse(h[17], CultureInfo.InvariantCulture, out var room) ? room : NoRoom,
-            h.Length >= 19 && h[18].Length > 0 ? InteriorLayout.Parse(Uri.UnescapeDataString(h[18])) : null);
+            h.Length >= 19 && h[18].Length > 0 ? InteriorLayout.Parse(Uri.UnescapeDataString(h[18])) : null,
+            h.Length >= 20 && h[19].Length > 0 ? CoveredWalk.Parse(Uri.UnescapeDataString(h[19])) : null);
         return true;
     }
 

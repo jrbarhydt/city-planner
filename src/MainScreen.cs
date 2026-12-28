@@ -899,8 +899,9 @@ internal sealed partial class PlannerMode
                 if (plot.Steps != GateSteps.None)
                 {
                     var moat = plot.HasMoat && plot.ElevationOffsetCells < 0;
-                    side = Choice("L.side", Icon.Stairs, plot.Steps == GateSteps.Ramp ? "Ramp goes" : "Stairs go", ["Outside", "Inside"], plot.StepsGoInside ? 1 : 0, moat ? 0 : -1);
+                    side = Choice("L.side", Icon.Stairs, plot.Steps == GateSteps.Ramp ? "Ramp goes" : "Stairs go", ["Outside", "Inside"], plot.StepsGoInside ? 1 : 0, moat ? 0 : plot.Walk is not null ? 1 : -1);
                     g.Tooltip(moat ? "Outside they would have to come up through the moat."
+                        : plot.Walk is not null ? "A covered walk leaves no room for them inside."
                         : "Inside they take room from the plot, and the gate is level with the ground. A plot that is too small gets them outside.");
                 }
             }

@@ -11,6 +11,9 @@ internal sealed class PartBlocks
     /// <summary>What a fill of a layout is kept as.</summary>
     public static string NameOf(Fill fill) => $"*{fill.ToString().ToLowerInvariant()}";
 
+    /// <summary>The same for a part of a covered walk.</summary>
+    public static string NameOfWalk(Fill fill) => $"*walk-{fill.ToString().ToLowerInvariant()}";
+
     private readonly List<(string Part, byte Block)> _blocks = [];
 
     public IReadOnlyList<(string Part, byte Block)> All => _blocks;
@@ -58,6 +61,9 @@ internal sealed class PartBlocks
         if (plot.Layout is { } layout)
             foreach (var fill in InteriorLayout.WithBlocks)
                 if (layout[fill] != 0) made.Add(NameOf(fill), layout[fill]);
+        if (plot.Walk is { } walk)
+            foreach (var fill in CoveredWalk.WithBlocks)
+                if (walk[fill] != 0) made.Add(NameOfWalk(fill), walk[fill]);
         return made;
     }
 
@@ -78,7 +84,9 @@ internal sealed class PartBlocks
         List<CrossSectionBox> parts = [.. plot.PerimeterBoxes.Select((b, i) => b with { MaterialId = Take(Of(b.Name, i) ?? b.MaterialId) })];
         byte pad = Take(Of(Pad) ?? plot.PadMaterial), foundation = Take(Of(Foundation) ?? plot.PadFoundationMaterial);
         var first = parts.Find(b => !b.IsFluidOrAir && b.MaterialId != 0)?.MaterialId ?? (foundation != 0 ? foundation : pad != 0 ? pad : plot.FallbackMaterial);
-        return plot.With(first, pad, foundation, Take(Of(Steps) ?? 0), parts, plot.Pond?.Clone(), plot.Layout?.In(fill => Take(Of(NameOf(fill)) ?? plot.Layout[fill])));
+        var made = plot.With(first, pad, foundation, Take(Of(Steps) ?? 0), parts, plot.Pond?.Clone(), plot.Layout?.In(fill => Take(Of(NameOf(fill)) ?? plot.Layout[fill])));
+        made.Walk = plot.Walk?.In(fill => Take(Of(NameOfWalk(fill)) ?? plot.Walk[fill]));
+        return made;
     }
 }
 
@@ -156,6 +164,8 @@ internal sealed class PlayerStyle : PlanStyle
     public IEnumerable<(Use Use, byte? Block)> Made(PartBlocks blocks, Func<byte, string?> nameOf)
     {
         var uses = UsesBy(nameOf);
+        if (_plot?.Walk is { } walk)
+            foreach (var fill in walk.Used) yield return (walk.UseOf(fill), blocks.Of(PartBlocks.NameOfWalk(fill)));
         yield return (uses.Foundation, blocks.Of(PartBlocks.Foundation));
         for (var i = 0; i < Parts.Count; i++)
             if (!Parts[i].IsFluidOrAir) yield return (uses.Parts[i].Use, blocks.Of(Parts[i].Name, i));

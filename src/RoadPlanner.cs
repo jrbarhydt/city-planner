@@ -754,6 +754,10 @@ internal sealed partial class RoadPlanner(
                         return Error($"Material {laid} ({InteriorLayout.NameOf(fill)}) cannot be placed in survival mode.", creative);
                 if (layout.HasWater) NoteDrain(layout[Fill.PondBed]);
             }
+            if (prof.Walk is { } walk && !creative)
+                foreach (var fill in walk.Used)
+                    if (walk[fill] is not 0 and var its && catalog.ItemIdFor(its) == 0)
+                        return Error($"Material {its} ({walk.NameOf(fill)}) cannot be placed in survival mode.", creative);
             foreach (var part in prof.Pond is { } pond ? [prof, pond] : (PlotProfile[])[prof])
             {
                 if (part.IsPond) NoteDrain(part.EffectivePadMaterial);
@@ -1176,11 +1180,11 @@ internal sealed partial class RoadPlanner(
                     underRoof[key] = height;
         }
 
-        // The covered buildings and pergolas in built plots, with the level of the floor: under them that is the ground.
+        // The covered buildings, pergolas and covered walks in built plots, with the level of the floor: under them that is the ground.
         var halls = new List<(PlotProfile Profile, int Pad, Dictionary<(int X, int Z), PlotColumnEntry> Columns)>();
         foreach (var item in registry.GetItemsInBounds(minX, maxX, minZ, maxZ))
         {
-            if (item.Plot is not { Profile.Layout.HasRoofs: true } plot || replacedIds.Contains(item.EntryId)) continue;
+            if (item.Plot is not { Profile.HasRoofs: true } plot || replacedIds.Contains(item.EntryId)) continue;
             var columns = (PlotGeometry.RasterizeMulti([plot], (_, _) => 0f).Columns ?? []).Where(q => q.Value.Over is not null).ToDictionary();
             // As most of the roof says: a road may have cut it, or somebody has built on it.
             var pads = new Dictionary<int, int>();
@@ -1363,12 +1367,19 @@ internal sealed partial class RoadPlanner(
             foreach (var (key, slot, _, _) in Through(columns, pad, hasPlots: true).Where(c => c.IsLow))
             {
                 if (!standing.TryGetValue(key, out var parts)) standing[key] = parts = (slot, []);
-                foreach (var part in columns[key].Over!) parts.Parts.Add((pad + part.From, pad + part.To + 1, PlotColumn.MaterialOver(profile, part.Fill), false));
+                foreach (var part in columns[key].Over!) parts.Parts.Add((pad + part.From, pad + part.To + 1, PlotColumn.MaterialOver(columns[key], profile, part.Fill), false));
             }
         if (plotFp.Columns is not null && roadFp.Columns is not null)
             foreach (var plot in plotFp.Columns.Where(q => q.Value.Over is not null).GroupBy(q => q.Value.PlotIndex))
-                foreach (var (key, _, cleared, isLow) in Through(plot.ToDictionary(), plot.First().Value.PadY, hasPlots: false))
-                    opened[key] = isLow ? cleared with { To = int.MaxValue } : cleared;
+            {
+                var ways = Through(plot.ToDictionary(), plot.First().Value.PadY, hasPlots: false);
+                foreach (var (key, _, cleared, isLow) in ways) opened[key] = isLow ? cleared with { To = int.MaxValue } : cleared;
+                // Between two beams there is nothing overhead, but the floor there would be left hanging over a road that lies lower.
+                foreach (var ((x, z), _, _, _) in ways)
+                    foreach (var (dx, dz) in (ReadOnlySpan<(int, int)>)[(1, 0), (0, 1)])
+                        if (opened.TryGetValue((x + 2 * dx, z + 2 * dz), out var far) && plotFp.Columns.TryGetValue((x + dx, z + dz), out var gap) && gap.PlotIndex == plot.Key && gap.Over is null)
+                            opened.TryAdd((x + dx, z + dz), far);
+            }
 
         List<((int X, int Z) Key, int Slot, (int From, int To) Cleared, bool IsLow)> Through(Dictionary<(int X, int Z), PlotColumnEntry> columns, int pad, bool hasPlots)
         {
@@ -1899,8 +1910,8 @@ internal sealed partial class RoadPlanner(
                 }
                 var here = plotUnderByY;
                 plotOwnerSlot = -(pCol.PlotIndex + 1);
-                inPond = pCol.Inner || pCol.Part == PlotPart.Laid || plots[pCol.PlotIndex].Profile.IsPond;
-                var overCanal = pCol is { InsidePlot: true, Part: PlotPart.None or PlotPart.Laid } && canals.Contains((cx, cz));
+                inPond = pCol.Inner || pCol.Part is PlotPart.Laid or PlotPart.Walk || plots[pCol.PlotIndex].Profile.IsPond;
+                var overCanal = pCol is { InsidePlot: true, Part: PlotPart.None or PlotPart.Laid or PlotPart.Walk } && canals.Contains((cx, cz));
                 plotColumn.Build(pCol, pCol.ProfileIn(plots), minY, maxY, y =>
                     here is null ? IsFilled(y) && !(overCanal && shared[colOffset + (y - minY) * spanX])
                     : here.TryGetValue(y, out var made) ? IsSolid(made) : IsFilled(y) && !(y >= plotUnderLo && y <= plotUnderHi));
