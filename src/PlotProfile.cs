@@ -91,7 +91,7 @@ public sealed class PlotProfile
     public const int NoPond = -1; // instead of the width of a shore
     public const int MinShoreCells = 0; // straight down at the edge
     public const int MaxShoreCells = 16;
-    public const int MinPondCells = 2; // how deep its water is
+    public const int MinPondCells = 1; // how deep its water is
     public const int MinWaterCells = -1; // up to the brim
     public const int MaxWaterCells = 8;
     public const int MostUneven = 10;

@@ -269,7 +269,10 @@ internal sealed partial class PlannerMode
         var foot = p.ShoreCells + 1f; // where the bed begins to be level
         while (foot < p.ShoreCells + 6 && Height(foot + 0.25f) > bed + 0.01f) foot++;
         into.Add(new(PartNone, -reach, 0, bed, ground, default, Look: CutLook.Opening));
-        into.Add(new(PartNone, -reach, 0, bed, level, ZoneWaterFill, 0, CutLook.Water));
+        var wet = 0f; // where the water begins. A cell without any beside it is only the end of the slope.
+        while (wet < foot && !PondGeometry.IsWet(Height(wet + slice / 2), level)) wet += slice;
+        wet = Math.Max(0, wet - 1);
+        into.Add(new(PartNone, -reach, -wet, bed, level, ZoneWaterFill, 0, CutLook.Water));
         for (var at = foot - slice; at >= 0; at -= slice)
         {
             var height = Height(at + slice / 2);

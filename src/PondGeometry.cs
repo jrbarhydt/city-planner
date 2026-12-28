@@ -114,6 +114,9 @@ internal static class PondGeometry
     /// <summary>The highest cell of a surface at this height.</summary>
     public static int TopCell(float surface) => (int)MathF.Ceiling(surface - 0.001f) - 1;
 
+    /// <summary>Whether there is water over ground of this height: only in cells with no ground in them.</summary>
+    public static bool IsWet(float surface, int waterLevel) => TopCell(surface) + 1 < waterLevel;
+
     /// <summary>The water ends below this cell: half a metre or less under the lowest place of the shore, or as far as it's lowered.
     /// A pool lies as high as the middle one of them, like a plot.</summary>
     /// <param name="shore">The heights of the ground along the shore.</param>
@@ -181,7 +184,7 @@ internal static class PondGeometry
                 : HeightAt(Sloped(inside, x - first.CellX, z - first.CellZ, profile, sloped), ground, level, profile, wide);
         }
         // A plot that has no room for water stays as it is.
-        if (inner && !heights.Values.Any(h => TopCell(h) + 1 < level)) return default;
+        if (inner && !heights.Values.Any(h => IsWet(h, level))) return default;
 
         foreach (var ((x, z), (inside, ground)) in near)
         {
@@ -235,8 +238,8 @@ internal static class PondGeometry
                     float x = x0 + (i + 0.5f) * step, z = z1 - (row + 0.5f) * step, inside = Inside(line, x, z) - inset;
                     if (inside > 0)
                     {
-                        var under = inside <= Rim ? 0 : level - HeightAt(Sloped(inside, x - corners[0].CellX, z - corners[0].CellZ, p, sloped), ground, level, p, wide);
-                        look = under < 0.5f ? 0 : 1 + Math.Min(3, (int)(under / 2));
+                        var height = inside <= Rim ? ground : HeightAt(Sloped(inside, x - corners[0].CellX, z - corners[0].CellZ, p, sloped), ground, level, p, wide);
+                        look = IsWet(height, level) ? 1 + Math.Min(3, (int)((level - height) / 2)) : 0;
                     }
                 }
                 if (look == last) continue;
