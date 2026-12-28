@@ -47,14 +47,16 @@ internal sealed partial record PlotPreset
     private static StyleVariant Garden(string name, StyleVariant other) => new StyleVariant(name)
     {
         [Grass] = "Fertile Springlands Dirt", [Flowers] = "Flower Soil", [Field] = "Farm Soil", [Use.Moss] = "Moss", [Hedge] = "Foliage", [Soil] = "Springlands Dirt",
-        [Bed] = "Field Stones", [Roof] = "Roof Tiles Block", [Beam] = "Refined Wood Block|Rough Wood Block",
+        [Bed] = "Field Stones", [Roof] = "Roof Tiles Block", [Ridge] = "Stone Shingle Roof Block", [Beam] = "Tarred Wood Block",
     }.With(other);
 
     private static StyleVariant[] Gardens =>
     [
         Garden("Stone", new("") { [Road] = "Rocky Stone Road Block", [Deck] = "Refined Stone Block", [Trim] = "Rough Stone Block", [Wall] = "Regular Stone Block", [Base] = "Rough Stone Block" }),
-        Garden("Limestone", new("") { [Road] = "Limestone Road Block", [Deck] = "Shell Limestone Block", [Trim] = "Limestone Block", [Wall] = "Limestone Block", [Base] = "Weathered Stone Block", [Roof] = "Desert Shingle Roof Block", [Beam] = "Limestone Block" }),
-        Garden("Timber", new("") { [Road] = "Dirt Road Block", [Deck] = "Refined Wood Block", [Trim] = "Rough Wood Block", [Wall] = "Rough Stone Block", [Base] = "Rough Stone Block", [Roof] = Thatch, [Beam] = "Rough Wood Block" }),
+        Garden("Limestone", new("") { [Road] = "Limestone Road Block", [Deck] = "Shell Limestone Block", [Trim] = "Limestone Block", [Wall] = "Limestone Block", [Base] = "Weathered Stone Block",
+            [Roof] = "Desert Shingle Roof Block", [Ridge] = "Shell Limestone Shingles|Limestone Block", [Beam] = "Limestone Block" }),
+        Garden("Timber", new("") { [Road] = "Dirt Road Block", [Deck] = Palm, [Trim] = Tarred, [Wall] = "Rough Stone Block", [Base] = "Rough Stone Block",
+            [Roof] = Thatch, [Ridge] = "Tarred Straw Block|Tarred Wood Block", [Beam] = "Shroud Wood Block" }),
     ];
 
     private const string Thatch = "Straw Roof Block|Plant Fiber Roof Block";
@@ -62,40 +64,41 @@ internal sealed partial record PlotPreset
     private static StyleVariant[] Pagodas =>
     [
         Garden("Green Tile", new("") { [Road] = "Rocky Stone Road Block", [Deck] = "Refined Stone Block", [Trim] = "Rough Stone Block", [Wall] = "Limestone Block", [Base] = "Rough Stone Block",
-            [Roof] = "Castle Roof Block", [Rail] = "Copper Block|Refined Wood Block", [Beam] = "Red Marble Block|Refined Wood Block" }),
+            [Roof] = "Castle Roof Block", [Ridge] = "Copper Block", [Beam] = "Red Marble Block" }),
         Garden("Blue Tile", new("") { [Road] = "Limestone Road Block", [Deck] = "Shell Limestone Block", [Trim] = "Limestone Block", [Wall] = "Highly Polished Stone Block|Fancy Stone Block", [Base] = "Weathered Stone Block",
-            [Roof] = "Desert Shingle Roof Block", [Rail] = "Bronze Block|Copper Block|Limestone Block", [Beam] = "Tarred Wood Block|Rough Wood Block" }),
+            [Roof] = "Desert Shingle Roof Block", [Ridge] = "Bronze Block|Copper Block|Limestone Block", [Beam] = "Tarred Wood Block" }),
         Garden("Red Tile", new("") { [Road] = "Smooth Stone Road Block", [Deck] = "Weathered Stone Block", [Trim] = "Rough Stone Block", [Wall] = "Limestone Block", [Base] = "Rough Stone Block",
-            [Roof] = "Roof Tiles Block", [Rail] = "Refined Wood Block", [Beam] = "Rough Wood Block" }),
+            [Roof] = "Roof Tiles Block", [Ridge] = "Drak Temple Roof Block|Shell Limestone Shingles", [Beam] = "Ornate Wood Block" }),
     ];
 
     /// <summary>Of a vault the roof is stone too.</summary>
     private static StyleVariant[] Baths =>
     [
         Garden("Limestone", new("") { [Road] = "Limestone Road Block", [Deck] = "Shell Limestone Block", [Trim] = "Limestone Block", [Wall] = "Shell Limestone Block", [Base] = "Weathered Stone Block",
-            [Roof] = "Shell Limestone Block", [Rail] = "Limestone Block", [Beam] = "Limestone Block" }),
+            [Roof] = "Shell Limestone Block", [Ridge] = "Limestone Block", [Beam] = "Limestone Block" }),
         Garden("Marble", new("") { [Road] = "Shell Limestone Road Block|Limestone Road Block", [Deck] = "Highly Polished Stone Block|Fancy Stone Block", [Trim] = "Red Marble Block|Fired Bricks Block", [Wall] = "Fancy Stone Block|Refined Stone Block", [Base] = "Limestone Block",
-            [Roof] = "Highly Polished Stone Block|Fancy Stone Block", [Rail] = "Red Marble Block|Fired Bricks Block", [Beam] = "Fancy Stone Block|Refined Stone Block" }),
+            [Roof] = "Highly Polished Stone Block|Fancy Stone Block", [Ridge] = "Red Marble Block|Fired Bricks Block", [Beam] = "Fancy Stone Block|Refined Stone Block" }),
         Garden("Brick", new("") { [Road] = "Rocky Stone Road Block", [Deck] = "Refined Stone Block", [Trim] = "Rough Stone Block", [Wall] = "Fired Bricks Block", [Base] = "Rough Stone Block",
-            [Roof] = "Fired Bricks Block", [Rail] = "Refined Stone Block", [Beam] = "Refined Stone Block" }),
+            [Roof] = "Fired Bricks Block", [Ridge] = "Refined Stone Block", [Beam] = "Refined Stone Block" }),
     ];
 
     private static StyleVariant[] Farms =>
     [
-        Garden("Timber", new("") { [Road] = "Dirt Road Block", [Deck] = "Refined Wood Block", [Trim] = "Rough Wood Block", [Wall] = "Rough Stone Block", [Base] = "Rough Stone Block", [Roof] = Thatch, [Beam] = "Rough Wood Block" }),
+        Garden("Timber", new("") { [Road] = "Dirt Road Block", [Deck] = Palm, [Trim] = "Plaited Block|Refined Wood Block|Rough Wood Block", [Wall] = "Rough Stone Block", [Base] = "Rough Stone Block",
+            [Roof] = Thatch, [Ridge] = "Tarred Straw Block|Tarred Wood Block", [Beam] = "Tarred Wood Block" }),
         Garden("Stone", new("") { [Road] = "Rocky Stone Road Block", [Deck] = "Rough Stone Block", [Trim] = "Rough Stone Block", [Wall] = "Rough Stone Block", [Base] = "Rough Stone Block" }),
     ];
 
-    private static StyleVariant[] Barns => [Farms[0].With(new("") { [Wall] = "Refined Wood Block" }), Farms[1]];
+    private static StyleVariant[] Barns => [Farms[0].With(new("") { [Wall] = "Shroud Wood Block|Refined Wood Block|Rough Wood Block" }), Farms[1]];
 
     private static StyleVariant[] Cemeteries =>
     [
         Garden("Stone", new("") { [Road] = "Rocky Stone Road Block", [Deck] = "Weathered Stone Block", [Trim] = "Rough Stone Block", [Wall] = "Weathered Stone Block", [Base] = "Weathered Stone Block",
-            [Roof] = "Stone Shingle Roof Block", [Rail] = "Refined Stone Block", [Beam] = "Refined Stone Block" }),
+            [Roof] = "Stone Shingle Roof Block", [Ridge] = "Refined Stone Block", [Beam] = "Refined Stone Block" }),
         Garden("Mossy", new("") { [Grass] = "Moss", [Use.Moss] = "Fertile Revelwood Dirt", [Road] = "Dirt Road Block", [Deck] = "Rough Stone Block", [Trim] = "Rough Stone Block", [Wall] = "Rough Stone Block", [Base] = "Roughly Cut Stone Block|Rough Stone Block", [Soil] = "Revelwood Dirt|Springlands Dirt",
-            [Roof] = "Tarred Shingle Roof Block|Granite Shingle Roof Block", [Beam] = "Rough Wood Block" }),
+            [Roof] = "Tarred Shingle Roof Block", [Ridge] = "Granite Shingle Roof Block", [Beam] = "Shroud Wood Block" }),
         Garden("Marble", new("") { [Road] = "Limestone Road Block", [Deck] = "Limestone Block", [Trim] = "Limestone Block", [Wall] = "Limestone Block", [Base] = "Highly Polished Stone Block|Refined Stone Block",
-            [Roof] = "Desert Shingle Roof Block", [Rail] = "Highly Polished Stone Block|Refined Stone Block", [Beam] = "Highly Polished Stone Block|Refined Stone Block" }),
+            [Roof] = "Desert Shingle Roof Block", [Ridge] = "Highly Polished Stone Block|Refined Stone Block", [Beam] = "Highly Polished Stone Block|Refined Stone Block" }),
     ];
 
     private static StyleVariant[] Tombs =>
@@ -111,12 +114,12 @@ internal sealed partial record PlotPreset
         Garden("Marble", new("") { [Road] = "Limestone Road Block", [Deck] = "Highly Polished Stone Block|Fancy Stone Block", [Trim] = "Red Marble Block|Fired Bricks Block", [Wall] = "Fancy Stone Block|Refined Stone Block", [Base] = "Limestone Block" }),
     ];
 
-    /// <summary>With flat roofs, of planks or slabs.</summary>
+    /// <summary>With flat roofs, of planks or slabs, and tiles around them.</summary>
     private static StyleVariant[] Markets =>
     [
-        Squares[0].With(new("") { [Roof] = "Refined Wood Block", [Beam] = "Rough Wood Block" }),
-        Squares[1].With(new("") { [Roof] = "Ornate Wood Block|Refined Wood Block", [Beam] = "Tarred Wood Block|Rough Wood Block" }),
-        Squares[2].With(new("") { [Roof] = "Fancy Stone Block|Refined Stone Block", [Rail] = "Red Marble Block|Fired Bricks Block", [Beam] = "Highly Polished Stone Block|Refined Stone Block" }),
+        Squares[0].With(new("") { [Slab] = "Shroud Wood Block", [Eaves] = "Roof Tiles Block", [Beam] = "Tarred Wood Block" }),
+        Squares[1].With(new("") { [Slab] = "Ornate Wood Block", [Eaves] = "Castle Roof Block", [Beam] = "Tarred Wood Block" }),
+        Squares[2].With(new("") { [Slab] = "Fancy Stone Block|Refined Stone Block", [Eaves] = "Red Marble Block|Fired Bricks Block", [Beam] = "Highly Polished Stone Block|Refined Stone Block" }),
     ];
 
     private static PlotStyle[] Layouts =>

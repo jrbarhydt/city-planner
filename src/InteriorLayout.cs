@@ -301,6 +301,9 @@ public sealed class InteriorLayout
     }
 
     /// <summary>Whether something in it stands over the rest: a covered building or a pergola.</summary>
+    /// <summary>All of its roofs are flat: those are of other blocks than sloped ones.</summary>
+    internal bool HasFlatRoofs => Pieces.Exists(p => p.Kind == PieceKind.Roof) && Pieces.TrueForAll(p => p.Kind != PieceKind.Roof || p.Roof == RoofKind.Flat);
+
     internal bool HasRoofs => Pieces.Exists(p => p.IsOverhead && !p.Hidden);
 
     internal bool HasWater => Pieces.Exists(p => !p.Hidden && p.Fill == Fill.Water);
@@ -330,7 +333,7 @@ public sealed class InteriorLayout
     }
 
     /// <summary>What a style's variant has a block for.</summary>
-    internal static Use UseOf(Fill fill) => fill switch
+    internal static Use UseOf(Fill fill, bool flatRoofs = false) => fill switch
     {
         Fill.Path => Use.Road,
         Fill.Tiles => Use.Deck,
@@ -344,8 +347,8 @@ public sealed class InteriorLayout
         Fill.Stone => Use.Base,
         Fill.PondBed => Use.Bed,
         Fill.Post => Use.Beam,
-        Fill.Roof => Use.Roof,
-        Fill.Ridge => Use.Rail,
+        Fill.Roof => flatRoofs ? Use.Slab : Use.Roof,
+        Fill.Ridge => flatRoofs ? Use.Eaves : Use.Ridge,
         Fill.House => Use.Wall,
         _ => Use.Grass,
     };

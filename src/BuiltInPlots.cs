@@ -5,6 +5,9 @@ namespace CityPlanner;
 /// <summary>The plots that come with the mod: what is around them. What lies inside is in BuiltInInteriors. When a name changes, the old one goes in "was".</summary>
 internal sealed partial record PlotPreset
 {
+    // Where a part isn't always wood, wood stays wood while the best one isn't learned yet.
+    private const string Palm = "Palm Wood Block|Refined Wood Block|Rough Wood Block", Tarred = "Tarred Wood Block|Rough Wood Block";
+
     // Walls of a yard can be timbered. Those of a moat or a terrace are stone.
     private static StyleVariant[] Timbered =>
     [
@@ -24,7 +27,7 @@ internal sealed partial record PlotPreset
         [
             new("Stone") { [Soil] = "Springlands Dirt", [Base] = "Rough Stone Block", [Trim] = "Refined Stone Block" },
             new("Brick") { [Soil] = "Springlands Dirt", [Base] = "Rough Stone Block", [Trim] = "Fired Bricks Block" },
-            new("Timber") { [Soil] = "Springlands Dirt", [Base] = "Rough Stone Block", [Trim] = "Rough Wood Block" },
+            new("Timber") { [Soil] = "Springlands Dirt", [Base] = "Rough Stone Block", [Trim] = Tarred },
         ], fit: [new("Springlands") { [Trim] = "Regular Stone Block" }]),
         new("Walled Estate", Soil, Base, gate: 4,
         [
@@ -82,7 +85,7 @@ internal sealed partial record PlotPreset
                 [Road] = "Shell Limestone Road Block|Limestone Road Block", [Base] = "Fancy Stone Block|Refined Stone Block",
                 [Wall] = "Highly Polished Stone Block|Fancy Stone Block", [Roof] = "Desert Shingle Roof Block",
             },
-            new("Thatched") { [Road] = "Dirt Road Block", [Base] = "Rough Stone Block", [Wall] = "Rough Wood Block", [Roof] = "Plant Fiber Roof Block" },
+            new("Thatched") { [Road] = "Dirt Road Block", [Base] = "Rough Stone Block", [Wall] = "Plaited Block|Refined Wood Block|Rough Wood Block", [Roof] = "Plant Fiber Roof Block" },
         ], fit: Timbered, posts: true),
         new("Hedge Garden", Grass, Soil, gate: 4,
         [
@@ -100,13 +103,13 @@ internal sealed partial record PlotPreset
             new("Top Rail", RoadBoxKind.Curb, 0, 1, 2, 3, Wood, Mirror: false, FillToGround: false, CarveAbove: false),
         ],
         [
-            new("Timber") { [Flowers] = "Flower Soil", [Soil] = "Springlands Dirt", [Beam] = "Rough Wood Block", [Wood] = "Refined Wood Block" },
-            new("Stone and Timber") { [Flowers] = "Flower Soil", [Soil] = "Springlands Dirt", [Beam] = "Weathered Stone Block", [Wood] = "Refined Wood Block" },
+            new("Timber") { [Flowers] = "Flower Soil", [Soil] = "Springlands Dirt", [Beam] = "Tarred Wood Block", [Wood] = "Palm Wood Block" },
+            new("Stone and Timber") { [Flowers] = "Flower Soil", [Soil] = "Springlands Dirt", [Beam] = "Weathered Stone Block", [Wood] = "Ornate Wood Block" },
             new("Vegetables")
             {
-                [Flowers] = "Fertilised Farm Soil|Farm Soil", [Soil] = "Springlands Dirt", [Beam] = "Rough Wood Block", [Wood] = "Plaited Block|Rough Wood Block",
+                [Flowers] = "Fertilised Farm Soil|Farm Soil", [Soil] = "Springlands Dirt", [Beam] = "Plaited Block", [Wood] = "Roof Tiles Block",
             },
-        ], fit: [new("Springlands") { [Beam] = "Rough Stone Block", [Wood] = "Rough Wood Block" }]),
+        ], fit: [new("Springlands") { [Beam] = "Rough Stone Block" }]),
         new("Sunken Garden", Grass, Wall, gate: 6,
         [
             new("Retaining Wall", RoadBoxKind.Wall, 0, 1, -1, 5, Wall, Mirror: false, FillToGround: true, CarveAbove: true),
@@ -122,8 +125,8 @@ internal sealed partial record PlotPreset
         ],
         [
             new("Rough Stone") { [Field] = "Farm Soil", [Soil] = "Springlands Dirt", [Base] = "Rough Flintstone Block" },
-            new("Timber") { [Field] = "Farm Soil", [Soil] = "Springlands Dirt", [Base] = "Rough Wood Block" },
-            new("Woven Fence") { [Field] = "Fertilised Farm Soil|Farm Soil", [Soil] = "Springlands Dirt", [Base] = "Plaited Block|Rough Wood Block" },
+            new("Timber") { [Field] = "Farm Soil", [Soil] = "Springlands Dirt", [Base] = Tarred },
+            new("Woven Fence") { [Field] = "Fertilised Farm Soil|Farm Soil", [Soil] = "Springlands Dirt", [Base] = "Plaited Block|Refined Wood Block|Rough Wood Block" },
         ]),
         new("Palisade", Road, Base, gate: 6,
         [
@@ -132,8 +135,13 @@ internal sealed partial record PlotPreset
         ],
         [
             new("Timber") { [Road] = "Dirt Road Block", [Base] = "Rough Stone Block", [Beam] = "Tarred Wood Block" },
-            new("Light Timber") { [Road] = "Rocky Stone Road Block", [Base] = "Weathered Stone Block", [Beam] = "Refined Wood Block" },
+            new("Light Timber") { [Road] = "Rocky Stone Road Block", [Base] = "Weathered Stone Block", [Beam] = "Palm Wood Block" },
             new("Bamboo") { [Road] = "Sand", [Base] = "Rough Stone Block", [Beam] = "Bamboo Wood Block" },
+        ], fit:
+        [
+            new("Revelwood") { [Beam] = "Brick-Timbered Block|Fired Bricks Block" },
+            new("Nomad Highlands") { [Beam] = "Plaited Block|Limestone Block" },
+            new("Kindlewastes") { [Beam] = "Desert Shingle Roof Block" },
         ], posts: true),
         new("Plaza", Road, Base, gate: 6,
         [
@@ -160,7 +168,7 @@ internal sealed partial record PlotPreset
         [
             new("Limestone") { [Road] = "Limestone Road Block", [Base] = "Limestone Block", [Trim] = "Fancy Stone Block" },
             new("Brick") { [Road] = "Fired Bricks Block", [Base] = "Weathered Stone Block", [Trim] = "Refined Stone Block" },
-            new("Timber Deck") { [Road] = "Refined Wood Block", [Base] = "Rough Stone Block", [Trim] = "Tarred Wood Block" },
+            new("Timber Deck") { [Road] = Palm, [Base] = "Rough Stone Block", [Trim] = Tarred },
         ], lift: 2),
         new("Terraced Citadel", Deck, Base, gate: 6,
         [

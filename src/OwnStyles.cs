@@ -181,8 +181,8 @@ internal sealed class PlayerStyle : PlanStyle
         if (_road is not null) return (made.On(_road, isAllowed), null);
         made.Add(PartBlocks.Pad, block(uses.Pad));
         made.Add(PartBlocks.Foundation, block(uses.Foundation));
-        if (_plot!.Layout is not null)
-            foreach (var fill in InteriorLayout.WithBlocks) made.Add(PartBlocks.NameOf(fill), block(InteriorLayout.UseOf(fill)));
+        if (_plot!.Layout is { } layout)
+            foreach (var fill in InteriorLayout.WithBlocks) made.Add(PartBlocks.NameOf(fill), block(InteriorLayout.UseOf(fill, layout.HasFlatRoofs)));
         return (null, made.On(_plot, isAllowed));
     }
 }

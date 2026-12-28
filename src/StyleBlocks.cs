@@ -12,8 +12,9 @@ internal static class StyleBlocks
     public static string[] Instead(Use use) => use switch
     {
         Use.Road => ["Smooth Stone Road Block", "Rocky Stone Road Block", "Dirt Road Block"],
-        Use.Wood or Use.Beam or Use.Rail => ["Refined Wood Block", "Rough Wood Block", "Wood Block"],
-        Use.Roof => ["Roof Tiles Block", "Stone Shingle Roof Block", "Tarred Shingle Roof Block", "Plant Fiber Roof Block", "Roof Block"],
+        Use.Wood or Use.Beam or Use.Rail or Use.Ridge or Use.Slab =>
+            ["Tarred Wood Block", "Shroud Wood Block", "Refined Wood Block", "Rough Wood Block", "Wood Block"],
+        Use.Roof or Use.Eaves => ["Roof Tiles Block", "Stone Shingle Roof Block", "Tarred Shingle Roof Block", "Plant Fiber Roof Block", "Roof Block"],
         Use.Soil => ["Springlands Dirt", "Farm Soil", "Dirt"],
         Use.Field => ["Farm Soil", "Springlands Dirt", "Dirt"],
         Use.Flowers => ["Flower Soil", "Farm Soil", "Fertile Springlands Dirt", "Springlands Dirt"],

@@ -9,7 +9,7 @@ An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what t
 - **Interiors of plots:** A plot is a style (its edge) with a variant, and an interior (what lies inside) with a variant of its own.
   - *The split* (built and tried out): Plain, Flower Border and the three ponds can go into every plot style. "Same as Style" takes the plot's materials. The style "Plain" has no edge, and the ponds that were styles before are now that style with a pond in it.
   - *The interior designer* (built and played): the page Interior, where an interior is made of pieces that fit themselves to the plot: paths to the gates, in a cross or in a ring, borders, beds, crop rows, water, raised beds, graves, a plaza and a building site. Gardens, water, farms, a graveyard and a square come with it. What is made there is saved as an interior.
-  - *Covered buildings and pergolas* (built, not played yet): a flat roof, a gable roof, a vault or a pagoda, on posts, arches or walls, that other pieces can lie under, and beams with leaves over the paths. With them come Pergola Walk, Pagoda Garden, Water Pavilion, Vaulted Bathhouse, Mausoleum and Covered Market, and the Farmyard has a barn and the Churchyard a chapel.
+  - *Covered buildings and pergolas* (built and played): a flat roof, a gable roof, a vault or a pagoda, on posts, arches or walls, that other pieces can lie under, and beams with leaves over the paths. With them come Pergola Walk, Pagoda Garden, Water Pavilion, Vaulted Bathhouse, Mausoleum and Covered Market, and the Farmyard has a barn and the Churchyard a chapel.
   - *Then, cloisters* (above).
   - *Then, a brush* for what the pieces can't do, by hand on one plot.
   - *Later:* a floor that isn't leveled ("Natural Ground"), and trees.

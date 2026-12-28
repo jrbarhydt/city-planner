@@ -21,7 +21,7 @@ internal sealed partial record PlotPreset
         [
             Floor("Lawn", "Fertile Springlands Dirt"),
             Floor("Paved", "Smooth Stone Road Block"),
-            Floor("Timber", "Refined Wood Block"),
+            Floor("Timber", Palm),
         ]),
         new(PlotProfile.FlowerBorder, Grass, Base, gate: 0,
         [
@@ -48,7 +48,7 @@ internal sealed partial record PlotPreset
         [
             new("Stone") { [Bed] = "Field Stones", [Grass] = "Moss", [Trim] = "Weathered Stone Block", [Flowers] = "Flower Soil" },
             new("White Stone") { [Bed] = "Limestone", [Grass] = "Fertile Springlands Dirt", [Trim] = "Fancy Stone Block|Refined Stone Block", [Flowers] = "Flower Soil" },
-            new("Timber") { [Bed] = "Rubble", [Grass] = "Fertile Springlands Dirt", [Trim] = "Rough Wood Block", [Flowers] = "Flower Soil" },
+            new("Timber") { [Bed] = "Rubble", [Grass] = "Fertile Springlands Dirt", [Trim] = Tarred, [Flowers] = "Flower Soil" },
         ], lift: -3, shore: 4, uneven: 3, group: InteriorGroup.Water),
         new("Bathing Pool", Deck, Deck, gate: 0,
         [

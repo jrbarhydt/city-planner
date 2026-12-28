@@ -5,6 +5,9 @@ namespace CityPlanner;
 /// <summary>The roads, canals and bridges that come with the mod. When a name changes, the old one goes in "was".</summary>
 internal sealed partial record RoadPreset
 {
+    // Where a part isn't always wood, wood stays wood while the best one isn't learned yet.
+    private const string Palm = "Palm Wood Block|Refined Wood Block|Rough Wood Block", Shroud = "Shroud Wood Block|Refined Wood Block|Rough Wood Block", Tarred = "Tarred Wood Block|Rough Wood Block", Ornate = "Ornate Wood Block|Refined Wood Block|Rough Wood Block";
+
     public static readonly RoadStyle[] BuiltInSpecs =
     [
         new("Plain Road",
@@ -49,15 +52,13 @@ internal sealed partial record RoadPreset
             new("Rafters", RoadBoxKind.Median, -6, 6, 7, 8, Wood, Mirror: false, FillToGround: false, CarveAbove: false) { Run = PartRun.Posts, Every = 3, Post = 1 },
         ],
         [
-            new("Brick Posts") { [Road] = "Field Stones|Rocky Stone Road Block", [Soil] = "Springlands Dirt", [Flowers] = "Flower Soil", [Beam] = "Fired Bricks Block", [Wood] = "Refined Wood Block" },
-            new("Stone Posts") { [Road] = "Weathered Stone Block", [Soil] = "Springlands Dirt", [Flowers] = "Flower Soil", [Beam] = "Highly Polished Stone Block|Refined Stone Block", [Wood] = "Ornate Wood Block|Refined Wood Block" },
-            new("Green Roof") { [Road] = "Smooth Stone Road Block", [Soil] = "Springlands Dirt", [Flowers] = "Flower Soil", [Beam] = "Tarred Wood Block|Rough Wood Block", [Wood] = "Foliage" },
+            new("Brick Posts") { [Road] = "Field Stones|Rocky Stone Road Block", [Soil] = "Springlands Dirt", [Flowers] = "Flower Soil", [Beam] = "Fired Bricks Block", [Wood] = "Tarred Wood Block" },
+            new("Stone Posts") { [Road] = "Weathered Stone Block", [Soil] = "Springlands Dirt", [Flowers] = "Flower Soil", [Beam] = "Highly Polished Stone Block|Refined Stone Block", [Wood] = "Ornate Wood Block" },
+            new("Green Roof") { [Road] = "Smooth Stone Road Block", [Soil] = "Springlands Dirt", [Flowers] = "Flower Soil", [Beam] = "Tarred Wood Block", [Wood] = "Foliage" },
         ],
         [
-            new("Springlands") { [Beam] = "Regular Stone Block", [Wood] = "Rough Wood Block" },
-            new("Revelwood") { [Beam] = "Refined Wood Block", [Wood] = "Roof Tiles Block" },
-            new("Nomad Highlands") { [Beam] = "Limestone Block" },
-            new("Kindlewastes") { [Beam] = "Desert Temple Block|Rough Sandstone Block" },
+            new("Springlands") { [Beam] = "Regular Stone Block", [Wood] = "Shroud Wood Block" },
+            new("Revelwood") { [Beam] = "Ornate Wood Block", [Wood] = "Roof Tiles Block" },
             new("Blackmire") { [Beam] = "Temple Stones|Rough Stone Block", [Wood] = "Tarred Wood Block" },
             new("Albaneve Summits") { [Beam] = "Polished Granite Block|Granite Block" },
             new("Veilwater Basin") { [Beam] = "Drak Temple Block|Shell Limestone Block" },
@@ -180,7 +181,7 @@ internal sealed partial record RoadPreset
         [
             new("Dirt") { [Road] = "Dirt Road Block", [Base] = "Rough Flintstone Block", [Grass] = "Fertile Springlands Dirt" },
             new("Field Stone") { [Road] = "Field Stones|Rocky Stone Road Block", [Base] = "Weathered Stone Block", [Grass] = "Fertile Revelwood Dirt" },
-            new("Flowers") { [Road] = "Dirt Road Block", [Base] = "Rough Wood Block", [Grass] = "Flower Soil" },
+            new("Flowers") { [Road] = "Dirt Road Block", [Base] = "Roof Tiles Block|Fired Bricks Block", [Grass] = "Flower Soil" },
         ]),
         new("Garden Path",
         [
@@ -191,7 +192,7 @@ internal sealed partial record RoadPreset
         [
             new("Light Stone") { [Road] = "Shell Limestone Road Block", [Base] = "Rough Stone Block", [Flowers] = "Flower Soil" },
             new("Brick") { [Road] = "Fired Bricks Block", [Base] = "Granite Block|Roughly Cut Stone Block", [Flowers] = "Flower Soil" },
-            new("Timber") { [Road] = "Refined Wood Block", [Base] = "Rough Wood Block", [Flowers] = "Fertile Blackmire Dirt|Flower Soil" },
+            new("Timber") { [Road] = Palm, [Base] = Shroud, [Flowers] = "Fertile Blackmire Dirt|Flower Soil" },
         ]),
         new("Boardwalk",
         [
@@ -200,10 +201,10 @@ internal sealed partial record RoadPreset
             new("Edge", RoadBoxKind.Curb, 4, 5, 0, 2, Beam, Mirror: true, FillToGround: false, CarveAbove: true),
         ],
         [
-            new("Timber") { [Beam] = "Tarred Wood Block", [Wood] = "Refined Wood Block" },
-            new("Rough Timber") { [Beam] = "Refined Wood Block", [Wood] = "Rough Wood Block" },
-            new("Copper Edge") { [Beam] = "Copper Block", [Wood] = "Refined Wood Block" },
-        ]),
+            new("Timber") { [Beam] = "Tarred Wood Block", [Wood] = "Palm Wood Block" },
+            new("Tiled Edge", was: "Boardwalk, Rough Timber") { [Beam] = "Roof Tiles Block", [Wood] = "Shroud Wood Block" },
+            new("Copper Edge") { [Beam] = "Copper Block", [Wood] = "Ornate Wood Block" },
+        ], fit: [new("Springlands") { [Beam] = "Stone Shingle Roof Block" }]),
         new("Elevated Bridge",
         [
             new("Bridge Deck", RoadBoxKind.Roadway, -4, 4, 4, 5, Deck, Mirror: false, FillToGround: false, CarveAbove: true),
@@ -212,7 +213,7 @@ internal sealed partial record RoadPreset
         [
             new("Stone") { [Deck] = "Refined Stone Block", [Wall] = "Fancy Stone Block" },
             new("Brick") { [Deck] = "Granite Block|Roughly Cut Stone Block", [Wall] = "Fired Bricks Block" },
-            new("Half-Timbered") { [Deck] = "Refined Wood Block", [Wall] = "Half-Timbered Block" },
+            new("Half-Timbered") { [Deck] = Ornate, [Wall] = "Half-Timbered Block" },
         ]),
     ];
 
@@ -235,7 +236,7 @@ internal sealed partial record RoadPreset
         [
             new("Stone") { [Base] = "Rough Stone Block", [Quay] = "Rough Stone Block", [Trim] = "Refined Stone Block" },
             new("Brick") { [Base] = "Rough Stone Block", [Quay] = "Fired Bricks Block", [Trim] = "Granite Block|Roughly Cut Stone Block" },
-            new("Timber") { [Base] = "Rough Stone Block", [Quay] = "Tarred Wood Block", [Trim] = "Refined Wood Block" },
+            new("Timber") { [Base] = "Rough Stone Block", [Quay] = Tarred, [Trim] = Palm },
         ]),
         new("Venetian Quay", Canal(4, 4, 1, Quay,
             new LayoutPart("Coping", RoadBoxKind.Curb, 4, 5, 1, 2, Trim, Mirror: true, FillToGround: false, CarveAbove: true),
@@ -279,7 +280,7 @@ internal sealed partial record RoadPreset
             {
                 [Base] = "Rough Stone Block", [Quay] = "Fired Bricks Block", [Walk] = "Granite Block|Roughly Cut Stone Block", [Trim] = "Refined Stone Block",
             },
-            new("Timber") { [Base] = "Rough Stone Block", [Quay] = "Rough Wood Block", [Walk] = "Refined Wood Block", [Trim] = "Tarred Wood Block" },
+            new("Timber") { [Base] = "Rough Stone Block", [Quay] = Tarred, [Walk] = Shroud, [Trim] = "Roof Tiles Block|Refined Wood Block" },
         ]),
         new("Arcade Quay", Canal(5, 4, 1, Quay,
             new LayoutPart("Walkway", RoadBoxKind.Sidewalk, 6, 11, 0, 1, Walk, Mirror: true, FillToGround: true, CarveAbove: true),
@@ -300,9 +301,9 @@ internal sealed partial record RoadPreset
         new("Wharf", Canal(6, 4, 1, Quay,
             new LayoutPart("Deck", RoadBoxKind.Sidewalk, 7, 13, 0, 1, Wood, Mirror: true, FillToGround: true, CarveAbove: true)),
         [
-            new("Timber") { [Base] = "Rough Stone Block", [Quay] = "Tarred Wood Block|Rough Wood Block", [Wood] = "Refined Wood Block" },
-            new("Stone and Timber") { [Base] = "Rough Stone Block", [Quay] = "Weathered Stone Block", [Wood] = "Refined Wood Block" },
-            new("Dark Timber") { [Base] = "Rough Stone Block", [Quay] = "Tarred Wood Block|Rough Wood Block", [Wood] = "Ornate Wood Block|Refined Wood Block" },
+            new("Timber") { [Base] = "Rough Stone Block", [Quay] = Tarred, [Wood] = "Palm Wood Block" },
+            new("Stone and Timber") { [Base] = "Rough Stone Block", [Quay] = "Weathered Stone Block", [Wood] = "Shroud Wood Block" },
+            new("Dark Timber") { [Base] = "Rough Stone Block", [Quay] = Tarred, [Wood] = "Ornate Wood Block" },
         ], was: "Timber Wharf"),
         new("Grand Canal", Canal(8, 5, 1, Quay,
             new LayoutPart("Coping", RoadBoxKind.Curb, 8, 9, 1, 2, Trim, Mirror: true, FillToGround: false, CarveAbove: true),
@@ -363,10 +364,10 @@ internal sealed partial record RoadPreset
             new("Railing", RoadBoxKind.Wall, 3, 5, 0, 2, Rail, Mirror: true, FillToGround: false, CarveAbove: false),
         ],
         [
-            new("Timber") { [Wood] = "Refined Wood Block", [Rail] = "Rough Wood Block" },
-            new("Dark Timber") { [Wood] = "Ornate Wood Block|Refined Wood Block", [Rail] = "Tarred Wood Block" },
-            new("Stone Rail") { [Wood] = "Refined Wood Block", [Rail] = "Weathered Stone Block" },
-        ], fit: [new("Springlands") { [Wood] = "Rough Wood Block", [Rail] = "Refined Wood Block" }],
+            new("Timber") { [Wood] = "Palm Wood Block", [Rail] = "Tarred Wood Block" },
+            new("Dark Timber") { [Wood] = "Ornate Wood Block", [Rail] = "Tarred Shingle Roof Block" },
+            new("Stone Rail") { [Wood] = "Shroud Wood Block", [Rail] = "Weathered Stone Block" },
+        ],
         bridge: new(DeckClearanceCells: 0, ArchRiseCells: 2, PierSpacingCells: 0, PierWidthCells: 2, VaultedUnderside: false), was: "Timber Footbridge"),
         new("Venetian Canal Bridge",
         [
@@ -437,7 +438,7 @@ internal sealed partial record RoadPreset
         [
             new("Stone") { [Deck] = "Weathered Stone Block", [Base] = "Refined Stone Block", [Flowers] = "Flower Soil", [Wall] = "Refined Stone Block" },
             new("Green") { [Deck] = "Weathered Stone Block", [Base] = "Refined Stone Block", [Flowers] = "Foliage", [Wall] = "Fancy Stone Block|Refined Stone Block" },
-            new("Timber") { [Deck] = "Refined Wood Block", [Base] = "Rough Wood Block", [Flowers] = "Flower Soil", [Wall] = "Rough Wood Block" },
+            new("Timber") { [Deck] = Shroud, [Base] = Tarred, [Flowers] = "Flower Soil", [Wall] = "Plaited Block|Refined Wood Block|Rough Wood Block" },
         ], bridge: new(DeckClearanceCells: 1, ArchRiseCells: 2, PierSpacingCells: 0, PierWidthCells: 2)),
         new("Trestle Bridge",
         [
@@ -446,9 +447,9 @@ internal sealed partial record RoadPreset
             new("Railing", RoadBoxKind.Wall, 4, 5, 0, 3, Rail, Mirror: true, FillToGround: false, CarveAbove: false),
         ],
         [
-            new("Timber") { [Wood] = "Refined Wood Block", [Beam] = "Tarred Wood Block", [Rail] = "Rough Wood Block" },
-            new("Iron") { [Wood] = "Refined Wood Block", [Beam] = "Metal Block", [Rail] = "Iron Block|Metal Block" },
-            new("Copper Rail") { [Wood] = "Ornate Wood Block|Refined Wood Block", [Beam] = "Tarred Wood Block", [Rail] = "Copper Block" },
+            new("Timber") { [Wood] = "Palm Wood Block", [Beam] = "Tarred Wood Block", [Rail] = "Tarred Shingle Roof Block" },
+            new("Iron") { [Wood] = "Shroud Wood Block", [Beam] = "Metal Block", [Rail] = "Iron Block|Metal Block" },
+            new("Copper Rail") { [Wood] = "Ornate Wood Block", [Beam] = "Tarred Wood Block", [Rail] = "Copper Block" },
         ], bridge: new(DeckClearanceCells: 2, ArchRiseCells: 0, PierSpacingCells: 8, PierWidthCells: 1, VaultedUnderside: false), was: "Timber Trestle"),
         new("Covered Bridge",
         [
@@ -461,15 +462,15 @@ internal sealed partial record RoadPreset
             new("Ridge", RoadBoxKind.Curb, -2, 2, 9, 10, Roof, Mirror: false, FillToGround: false, CarveAbove: false),
         ],
         [
-            new("Red Roof") { [Wood] = "Refined Wood Block", [Beam] = "Rough Wood Block", [Rail] = "Half-Timbered Block|Rough Wood Block", [Roof] = "Roof Tiles Block" },
-            new("Dark Timber") { [Wood] = "Ornate Wood Block|Refined Wood Block", [Beam] = "Tarred Wood Block", [Roof] = "Tarred Shingle Roof Block|Granite Shingle Roof Block" },
+            new("Red Roof") { [Wood] = "Shroud Wood Block", [Beam] = "Ornate Wood Block", [Rail] = "Half-Timbered Block", [Roof] = "Roof Tiles Block" },
+            new("Dark Timber") { [Wood] = "Ornate Wood Block", [Beam] = "Tarred Wood Block", [Roof] = "Tarred Shingle Roof Block|Granite Shingle Roof Block" },
             new("Stone Posts") { [Wood] = "Weathered Stone Block", [Beam] = "Refined Stone Block", [Rail] = "Refined Stone Block", [Roof] = "Stone Shingle Roof Block" },
         ],
         [
             new("Springlands") { [Rail] = "Regular Stone Block", [Roof] = "Straw Roof Block|Plant Fiber Roof Block" },
-            new("Revelwood") { [Beam] = "Fired Bricks Block", [Rail] = "Brick-Timbered Block|Fired Bricks Block" },
-            new("Nomad Highlands") { [Beam] = "Limestone Block", [Rail] = "Plaited Block|Limestone Block", [Wood] = "Mixed Sandstone Block" },
-            new("Kindlewastes") { [Beam] = "Desert Temple Block|Rough Sandstone Block", [Rail] = "Desert City Wall|Refined Sandstone Block" },
+            new("Revelwood") { [Rail] = "Brick-Timbered Block|Fired Bricks Block" },
+            new("Nomad Highlands") { [Rail] = "Plaited Block|Limestone Block", [Wood] = "Mixed Sandstone Block" },
+            new("Kindlewastes") { [Rail] = "Desert City Wall|Refined Sandstone Block" },
             new("Blackmire") { [Rail] = "Temple Stones|Rough Stone Block" },
             new("Albaneve Summits") { [Beam] = "Polished Granite Block|Granite Block", [Rail] = "Conifer Wood Block" },
             new("Veilwater Basin") { [Beam] = "Drak Temple Block|Shell Limestone Block", [Rail] = "Bamboo Wood Block", [Wood] = "Palm Wood Block" },
