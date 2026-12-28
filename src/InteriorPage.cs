@@ -613,7 +613,7 @@ internal sealed partial class PlannerMode
         var hover = NoPiece;
         var over = !g.Inert && !g.Pad && !onGate && PointerIn(x, y, w, h);
         Vector2 pointer = default;
-        if (g.Ui.Pointer is { } ptr) pointer = new(picture.X0 + (ptr.X / g.K - left) / cell, picture.Z0 + (bottom - ptr.Y / g.K) / cell);
+        if (PointerOf(g.Ui) is { } ptr) pointer = new(picture.X0 + (ptr.X / g.K - left) / cell, picture.Z0 + (bottom - ptr.Y / g.K) / cell);
         if (over) hover = PieceAt(picture, (int)MathF.Floor(pointer.X), (int)MathF.Floor(pointer.Y), isPond, roofs: !_hidesRoofs);
         var onEdge = over && !isPond && _pieceDrag is null && _piece >= 0 && DragNumber(layout.Pieces[_piece]) is not null &&
             OutlineOf(picture, _piece, isPond).Exists(line => Distance(pointer - new Vector2(picture.X0, picture.Z0), line) * cell < 7);
@@ -628,7 +628,7 @@ internal sealed partial class PlannerMode
         if (_pieceDrag is { } drag)
         {
             if (Vector2.Distance(pointer, drag.From) * cell > 6) drag.Moved = true;
-            var held = g.Ui.ButtonHeld(UiMouseButton.Left);
+            var held = IsHeld(g.Ui, UiMouseButton.Left);
             if (drag.Moved && !isPond && drag.Piece >= 0 && drag.Piece < layout.Pieces.Count) DragPiece(s, shown, picture, layout, drag, pointer, last: !held);
             if (!held)
             {
@@ -656,7 +656,7 @@ internal sealed partial class PlannerMode
 
         // ---- what it is ----
         var told = _pieceDrag is { Moved: true } moving ? moving.Piece : hover;
-        if (told == NoPiece || told >= layout.Pieces.Count || g.Ui.Pointer is not { } tip) return;
+        if (told == NoPiece || told >= layout.Pieces.Count || PointerOf(g.Ui) is not { } tip) return;
         var name = told < 0 ? $"Floor, {InteriorLayout.NameOf(layout.Floor)}" : isPond ? "Pond" : PieceText(layout.Pieces[told]) is { Length: > 0 } text ? $"{layout.Pieces[told].Name}, {text}" : layout.Pieces[told].Name;
         var tw = g.Measure(name, 17) + 22;
         float tx = Math.Min(tip.X / g.K + 18, x + w - tw - 6), ty = Math.Min(tip.Y / g.K + 20, y + h - 36);

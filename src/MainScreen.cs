@@ -47,12 +47,13 @@ internal sealed partial class PlannerMode
     }
 
     private bool PointerIn(float x, float y, float w, float h) =>
-        _g.Ui.Pointer is { } p && p.X >= x * _g.K && p.X <= (x + w) * _g.K && p.Y >= y * _g.K && p.Y <= (y + h) * _g.K;
+        PointerOf(_g.Ui) is { } p && p.X >= x * _g.K && p.X <= (x + w) * _g.K && p.Y >= y * _g.K && p.Y <= (y + h) * _g.K;
 
     private void DrawMenu(UiDraw ui)
     {
         PumpDebouncedPreview();
         UploadMapImage(ui);
+        LookForOtherScreens(ui);
 
         // As the menu opens, also what opened it counts; from then on whatever is used in it.
         var device = UiWidgets.Input.Device;
@@ -68,8 +69,9 @@ internal sealed partial class PlannerMode
         FollowAllowedMaterials(s);
         SyncEditing(s);
         FollowLists(s);
-        _altDown = !gamepad && _tab == PlannerTab.Map && ui.HeldMods.HasFlag(KeyMods.Alt);
-        if (!HandleMenuKeys(ui, s, gamepad, out var padPlace)) return;
+        _altDown = !gamepad && !_behind && _tab == PlannerTab.Map && ui.HeldMods.HasFlag(KeyMods.Alt);
+        var padPlace = false;
+        if (!_behind && !HandleMenuKeys(ui, s, gamepad, out padPlace)) return;
 
         float w = ui.Width, h = ui.Height;
         var k = Math.Min(h / 1080f, w / 1920f);
@@ -78,11 +80,11 @@ internal sealed partial class PlannerMode
         _h = h / k;
         _bottom = _h - 58;
 
-        var left = ui.ButtonHeld(UiMouseButton.Left);
+        var left = IsHeld(ui, UiMouseButton.Left);
         _pressed = left && !_pressedBefore;
         var mouseClicks = left || _pressedBefore;
         _pressedBefore = left;
-        var right = ui.ButtonHeld(UiMouseButton.Right);
+        var right = IsHeld(ui, UiMouseButton.Right);
         var rightPressed = right && !_rightBefore;
         _rightBefore = right;
         if (rightPressed) CloseMenuAt(ui, k);
@@ -166,6 +168,7 @@ internal sealed partial class PlannerMode
         DrawWheel(s);
         _g.DrawFocusTip(_w, _h - 50);
         _g.EndFocus();
+        CloseOtherScreen(ui);
     }
 
     private const ulong RetiredShownFrames = 16; // how long an old map picture lies under the new one
@@ -1733,7 +1736,7 @@ internal sealed partial class PlannerMode
     /// <summary>The road, canal, bridge or plot under the pointer: what it is and how it looks cut across.</summary>
     private void DrawHoverCard(float x, float y, float w, float h)
     {
-        if (IsDraggingHandle || _layerMenu is not null || (PadOnMap ? _padAt : _g.Ui.Pointer) is not { } p) return;
+        if (IsDraggingHandle || _layerMenu is not null || (PadOnMap ? _padAt : PointerOf(_g.Ui)) is not { } p) return;
         if (IsChoosing && _hoverKind != DragKind.PlotGateAdd && _under.Exists(IsSelected))
         {
             DrawNextTag(p, x, y, w, h);

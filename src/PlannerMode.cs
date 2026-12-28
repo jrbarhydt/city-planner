@@ -158,7 +158,7 @@ internal sealed partial class PlannerMode(
                 {
                     if (!p.Down)
                         Interlocked.And(ref _panKeys, ~panBit);
-                    else if (p.Captured && !p.TextInput && _menu is { IsOpen: true })
+                    else if (p.Captured && !p.TextInput && !_behind && _menu is { IsOpen: true })
                         Interlocked.Or(ref _panKeys, panBit);
                     return false;
                 }
@@ -171,13 +171,13 @@ internal sealed partial class PlannerMode(
                         return false;
                     }
                     if (p.Repeat) return _escHeld;
-                    if (!p.Captured || p.TextInput || _menu is not { IsOpen: true }) return false;
+                    if (!p.Captured || p.TextInput || _behind || _menu is not { IsOpen: true }) return false;
                     _escHeld = true;
                     _escPressed = true;
                     return true;
                 }
 
-                if (!p.Down || !p.Captured || _menu is not { IsOpen: true }) return false;
+                if (!p.Down || !p.Captured || _behind || _menu is not { IsOpen: true }) return false;
                 if (p.VirtualKey == 0x2E && !p.Repeat && !p.TextInput)
                 {
                     _deleteKeyPressed = true;
@@ -732,7 +732,7 @@ internal sealed partial class PlannerMode(
         if (_menu is not { } menu) return;
         if (menu.IsOpen)
         {
-            if (Environment.TickCount64 - Interlocked.Read(ref _openedAt) > 250)
+            if (!_behind && Environment.TickCount64 - Interlocked.Read(ref _openedAt) > 250)
                 _closeRequested = true;
             return;
         }

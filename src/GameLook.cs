@@ -46,7 +46,12 @@ internal sealed partial class GameLook : IDisposable
     public bool ShowFocus { get; private set; }
 
     /// <summary>Controls draw but take no pointer: something lies over them.</summary>
-    public bool Inert { get; set; }
+    public bool Inert { get => _inert || Behind; set => _inert = value; }
+
+    /// <summary>Another screen lies over the whole page.</summary>
+    public bool Behind { get; set; }
+
+    private bool _inert;
 
     private bool _mouseClicks;
     private bool _rightPressed;

@@ -126,9 +126,9 @@ internal sealed partial class PlannerMode
         var groundAt = plot is null ? 0f : 1f;
 
         // The pointer, in units. The picture in the corner keeps it to itself.
-        var ptr = !g.Inert && !g.Pad && ui.Pointer is { } at ? new Vector2(at.X / g.K, at.Y / g.K) : (Vector2?)null;
+        var ptr = !g.Inert && !g.Pad && PointerOf(ui) is { } at ? new Vector2(at.X / g.K, at.Y / g.K) : (Vector2?)null;
         var over = ptr is { } o && o.X >= x && o.X <= x + w && o.Y >= y && o.Y <= y + h && !(InsetSize(d) is var (iw, ih) && iw > 0 && o.X > x + w - iw && o.Y < y + ih);
-        bool left = ui.ButtonHeld(UiMouseButton.Left), right = ui.ButtonHeld(UiMouseButton.Right), middle = ui.ButtonHeld(UiMouseButton.Middle);
+        bool left = IsHeld(ui, UiMouseButton.Left), right = IsHeld(ui, UiMouseButton.Right), middle = IsHeld(ui, UiMouseButton.Middle);
         var pressed = left && !_leftButtonWasDown;
         var panPressed = (right && !_rightButtonWasDown) || (middle && !_middleButtonWasDown);
         (_leftButtonWasDown, _rightButtonWasDown, _middleButtonWasDown) = (left, right, middle);

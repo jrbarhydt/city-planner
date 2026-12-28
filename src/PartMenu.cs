@@ -58,7 +58,7 @@ internal sealed partial class PlannerMode
     /// <summary>A right-click beside the menu closes it, and may open it anew.</summary>
     private void CloseMenuAt(UiDraw ui, float k)
     {
-        if (!IsMenuOver || ui.Pointer is not { } p) return;
+        if (!IsMenuOver || PointerOf(ui) is not { } p) return;
         float x = p.X / k, y = p.Y / k;
         if (_layerMenu is not null)
         {

@@ -620,7 +620,7 @@ internal sealed partial class PlannerMode
         at += g.Text(lead > 0 ? "IN THIS INTERIOR" : "IN THIS STYLE", at, rowY + 21, 16, GameLook.Caption, bold: true) + 12;
         byte use = 0, marked = 0, show = 0;
         // The first click of a double click may already have moved these along: the second one counts for the same material.
-        var pointer = g.Ui.Pointer is { } pt ? new Vector2(pt.X, pt.Y) : default;
+        var pointer = PointerOf(g.Ui) is { } pt ? new Vector2(pt.X, pt.Y) : default;
         if (_pressed && Environment.TickCount64 - _quickUsed.At < 400 && Vector2.Distance(pointer, _quickUsed.Where) < 6)
         {
             show = _quickUsed.Material;
@@ -669,7 +669,7 @@ internal sealed partial class PlannerMode
             for (var i = 0; i < showFavorites; i++) Quick("D.favorite", favorites[i]);
         }
 
-        if (!g.Ui.ButtonHeld(UiMouseButton.Left)) _quickTwice = false;
+        if (!IsHeld(g.Ui, UiMouseButton.Left)) _quickTwice = false;
 
         // ---- all of them ----
         _shownMaterials.Clear();
@@ -864,7 +864,7 @@ internal sealed partial class PlannerMode
             var hit = g.Hit($"D.part.{part}", ix, at, iw, rowH - 1);
             if (hit.Clicked) clicked = part;
             if (hit.Double && MaterialOfPart(d, part) is { } made) ShowInList(s, made);
-            if (hit.Right && g.Ui.Pointer is { } p) OpenPartMenu(part, false, new(p.X / g.K, p.Y / g.K), 0);
+            if (hit.Right && PointerOf(g.Ui) is { } p) OpenPartMenu(part, false, new(p.X / g.K, p.Y / g.K), 0);
             var on = IsChosen(part);
             if (g.InView(at, rowH))
             {
