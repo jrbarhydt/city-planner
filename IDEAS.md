@@ -6,7 +6,10 @@ An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what t
 - **Arcades and cloisters:**
   - *Arcades* (built and played): any part of a road, canal or bridge can go on posts or arches at even distances, with a post at each end, corner and crossing. Styles: Pergola Walk, Arcade Street, Arcade Quay and Covered Bridge, and an Arcade button on the Details page.
   - *Then, cloisters:* an arcade around the inside of a plot, open to the garden in the middle.
-  - *Then, gardens for plots:* paths in a cross or a ring, flower beds, hedges, and a pond or tree in the middle. Today the inside of a plot is one flat material, so this is a layout of its own that any plot could use.
+- **Interiors of plots:** A plot is a style (its edge) with a variant, and an interior (what lies inside) with a variant of its own.
+  - *The split* (built, not played yet): Plain, Flower Border and the three ponds can go into every plot style. "Same as Style" takes the plot's materials. The style "Plain" has no edge, and the ponds that were styles before are now that style with a pond in it.
+  - *Then, a garden designer:* pieces (paths in a cross or a ring, beds, hedges, pergolas, a pond or a tree in the middle) and a brush for the rest. What is made there is saved as an interior.
+  - *Then, more to choose from:* covered buildings that other pieces can stand under (a pagoda, a flat roof, a vaulted bathhouse), cemeteries, outbuildings, farm rows.
 - **Find a route:** Click where a road starts and ends, and get a curved road that goes around buildings, water and steep ground, to change by hand afterwards. The map already knows heights, buildings and water.
   - *To find out:* how much of a detour is worth a gentler slope. Maybe a choice between short and gentle.
 

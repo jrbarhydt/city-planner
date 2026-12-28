@@ -143,6 +143,9 @@ public sealed class PlannerClientConfig
     [Comment("Saved custom building plot presets (including pad, terrace offset, gate width, and perimeter boxes).")]
     public List<string> CustomPlotPresets { get; set; } = [];
 
+    [Comment("Saved ponds of your own, to put in plots.")]
+    public List<string> CustomInteriors { get; set; } = [];
+
     [Comment("In Survival, show what your plan still needs while you hold the Planner Hammer.")]
     public bool ShowShoppingList { get; set; } = true;
 

@@ -154,7 +154,7 @@ internal sealed partial class PlannerMode
 
     private bool ChosenHasMaterial(PlannerClientConfig s)
     {
-        var d = DraftOf(s, _tool);
+        var d = DraftOf(s, EditTool(s));
         return PartsOf(d).Any(p => IsChosen(p) && MaterialOfPart(d, p) is not null);
     }
 
@@ -174,7 +174,7 @@ internal sealed partial class PlannerMode
                 break;
             case PadPanel.Materials:
                 // The material that the part has now.
-                var d = DraftOf(s, _tool);
+                var d = DraftOf(s, EditTool(s));
                 var has = PartsOf(d).Where(IsChosen).Select(p => MaterialOfPart(d, p)).FirstOrDefault(m => m is not null);
                 _g.WantFocus($"D.material.{has}", $"D.tab.{(_filter == MaterialFilter.All ? 0 : _filter == MaterialFilter.Favorites ? 4 : (int)_filter + 1)}");
                 break;

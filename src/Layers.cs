@@ -406,7 +406,7 @@ internal sealed partial class PlannerMode
             var entry = layer.Planned is null ? layer.Entry : FindNetworkItem(ReplacingId(item)) is { Locked: true } shut ? shut.EntryId : 0;
             var lockW = entry != 0 ? side : 0;
             var stateW = state.Length > 0 ? g.Text(state, x + w - 14 - lockW, at + rowH / 2 - 1, 15.5f, GameLook.Gold, align: 1) + 10 + lockW : side + 4;
-            var style = (item as PlannedChain)?.StyleName ?? ((PlannedPlot)item).StyleName;
+            var style = (item as PlannedChain)?.StyleName ?? ((PlannedPlot)item).Label;
             g.Text(style, x + 48 + used, at + rowH / 2 - 1, 16, GameLook.Muted, maxW: w - 48 - used - stateW - 10);
             if (hit.Clicked && !locked) chosen = layer;
             if (entry == 0) continue;

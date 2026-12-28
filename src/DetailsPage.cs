@@ -21,9 +21,10 @@ internal sealed partial class PlannerMode
     private void DrawDetailsPage(PlannerClientConfig s, bool creative)
     {
         KeepForUndo(s);
-        var d = DraftOf(s, _tool);
-        if (_partTool != _tool || !HasPart(d, _part)) ChoosePart(FirstPart(d), add: false);
-        _partTool = _tool;
+        var tool = EditTool(s);
+        var d = DraftOf(s, tool);
+        if (_partTool != tool || !HasPart(d, _part)) ChoosePart(FirstPart(d), add: false);
+        _partTool = tool;
         // Another style, or parts that were added or taken away: the numbers of the others stand for something else now.
         if (NamesOf(d) is var now && now != _partNames) _alsoParts.Clear();
         _partNames = now;
@@ -98,21 +99,42 @@ internal sealed partial class PlannerMode
     {
         var g = _g;
         const float inX = LeftX + 13, inW = LeftW - 26;
-        var d = DraftOf(s, _tool); // the style card may just have changed it
-        var active = ActiveName(s, _tool);
-        var from = StyleBehind(s, _tool, active);
+        var tool = EditTool(s);
+        var d = DraftOf(s, tool); // the style card may just have changed it
+        var from = StyleBehind(s, tool, ActiveName(s, tool));
         string? shape = from is null ? "New" : ShapeDifference(d, from), materials = from is null ? null : MaterialDifference(d, from);
+        var both = false; // the style isn't changed, but something else lies in it than it comes with
+        if (tool == PlannerTool.Plots && shape is null && materials is null && from!.Inside is { } lies)
+        {
+            var floor = DraftOf(s, PlannerTool.Interiors);
+            if (IsFloor(lies.Style) && MaterialDifference(floor, lies) is { } other) (tool, d, from, materials) = (PlannerTool.Interiors, floor, lies, other);
+            else both = !IsUsual(s, new(from.Style, from.Variant), new(lies.Style, lies.Variant));
+        }
+        var active = ActiveName(s, tool);
         var save = _savePressed;
         _savePressed = false;
 
         // A name the player wrote stays until another style or item is in hand.
-        var writtenFor = $"{_tool} {from?.FullName} {_edited?.GetHashCode()}";
+        var writtenFor = $"{tool} {from?.FullName} {from?.Inside?.FullName} {_edited?.GetHashCode()}";
         if (writtenFor != _nameFieldFor)
         {
             _nameTyped = false;
             _saveAsStyle = null;
         }
         _nameFieldFor = writtenFor;
+
+        if (both && _saveAsStyle != true)
+        {
+            const string with = "Save the plot with what lies in it as a style of your own, to choose both at once.";
+            var textH = g.WrappedHeight(with, inW, 16);
+            var top = bottom - textH - 100;
+            g.Box(LeftX, top, LeftW, bottom - top, GameLook.Dark, GameLook.Edge);
+            g.Heading("Save", inX, top + 19, inW, "No changes");
+            g.Wrapped(with, inX, top + 36, inW, 16, GameLook.Sub);
+            if (g.Button("L.saveboth", inX, bottom - 55, inW, 42, "Save Both as a Style", icon: Icon.Save, size: 17)) _saveAsStyle = true;
+            return top;
+        }
+        if (both) shape = $"with {from!.Inside!.Name}";
 
         if (shape is null && materials is null)
         {
@@ -134,7 +156,7 @@ internal sealed partial class PlannerMode
         var asStyle = shape is not null || _saveAsStyle == true;
         g.Text("As a", inX, y + 54, 18, GameLook.Ink);
         string[] kinds = ["Variant", "Style"];
-        var kind = g.Segment("L.saveas", inX + inW - g.SegmentWidth(kinds), y + 36, 36, kinds, asStyle ? 1 : 0, disabled: shape is not null ? 0 : -1);
+        var kind = g.Segment("L.saveas", inX + inW - g.SegmentWidth(kinds), y + 36, 36, kinds, asStyle ? 1 : 0, disabled: shape is not null ? 0 : d is { Tool: PlannerTool.Interiors, Plot.IsPond: false } ? 1 : -1);
         if (kind >= 0)
         {
             _saveAsStyle = asStyle = kind == 1;
@@ -143,19 +165,20 @@ internal sealed partial class PlannerMode
 
         var isOwn = asStyle ? from is { Saved: true } : from!.Variant.Own is not null && !(from.Saved && from.Variant == from.Style.Variants[0]);
         if (!_nameTyped)
-            _nameField = from is null ? (active.Length > 0 && !active.StartsWith("Custom ", StringComparison.Ordinal) ? active : FreeName(s, _tool, $"My {ToolNoun(_tool)}"))
-                : asStyle ? isOwn ? from.Name : NewName(s, _tool, from.Name, shape ?? materials!)
-                : isOwn ? from.Variant.Name : NewName(s, _tool, from.Name, materials!)[(from.Name.Length + 2)..];
+            _nameField = from is null ? (active.Length > 0 && !active.StartsWith("Custom ", StringComparison.Ordinal) ? active : FreeName(s, tool, $"My {NounFor(d)}"))
+                : asStyle ? isOwn ? from.Name : NewName(s, tool, from.Name, shape ?? materials!)
+                : isOwn ? from.Variant.Name : NewName(s, tool, from.Name, materials!)[(from.Name.Length + 2)..];
         var name = Names.Clean(_nameField);
-        var taken = WhoHas(s, _tool, asStyle ? name : $"{from!.Name}, {name}");
+        var taken = WhoHas(s, tool, asStyle ? name : $"{from!.Name}, {name}");
         var replaces = taken is { } t && (asStyle ? t is { Style: PlayerStyle, Variant: null }
             : ReferenceEquals(t.Style, from!.Style) && t.Variant is { Own: not null } v && !(from.Saved && v == from.Style.Variants[0]));
         var isFree = taken is null || replaces;
-        var noun = ToolNoun(_tool).ToLowerInvariant();
+        var noun = NounFor(d).ToLowerInvariant();
         var note = !isFree ? asStyle ? $"There is a {noun} style called {name} already." : $"{from!.Name} has a variant called {name} already."
             : replaces ? asStyle ? $"Replaces your style {name}." : $"Replaces your variant {name}."
             : !asStyle ? $"Only materials are changed, so it is a variant of {from!.Name}."
             : from is null ? "Saves as a style of your own."
+            : both ? "The same style, with what lies in it."
             : shape is not null ? RenamedPart(d, from) is null ? "Its shape is changed, so it is a new style." : "A part has a new name, so it is a new style."
             : "The same shape, as a style of its own.";
         g.Wrapped(note, inX, y + 80, inW, 16, isFree ? GameLook.Sub : GameLook.Bad);
@@ -168,9 +191,14 @@ internal sealed partial class PlannerMode
             if (asStyle) SaveStyle(s, d, name);
             else SaveVariant(s, d, from!.Style, name);
         }
+        if (both)
+        {
+            if (g.Button("L.unchange", inX + 186, y + 187, inW - 186, 44, "Don\u2019t Save", size: 16)) _saveAsStyle = null;
+            return y;
+        }
         if (g.Button("L.unchange", inX + 186, y + 187, inW - 186, 44, "Undo Changes", enabled: from is not null || _styleBefore.Count > 0, size: 16))
         {
-            if (from is not null) UseStyle(s, _tool, from);
+            if (from is not null) TakeAsItCame(s, tool, from);
             else UndoStyleChange(s, all: true);
         }
         g.Tooltip(from is not null ? $"Back to {from.FullName} as it was" : "Back to how it was");
@@ -186,7 +214,15 @@ internal sealed partial class PlannerMode
         g.Frame(x, y, w, h, IsLit(PadPanel.Middle, x, y, w, h));
         float ix = x + 24, iw = w - 48;
         var tw = g.Text("CROSS-SECTION", ix, y + 41, 27, GameLook.Ink, bold: true);
-        g.Text(_tool == PlannerTool.Plots ? d.Plot is { IsPond: true } ? "The edge of the pond" : "The edge of the plot" : $"Seen along the {ToolNoun(_tool).ToLowerInvariant()}", ix + tw + 16, y + 42, 17.5f, GameLook.Sub);
+        if (_tool == PlannerTool.Plots && PlotProfile.FromConfig(s).Pond is not null)
+        {
+            var show = g.Segment("D.show", ix + tw + 18, y + 24, 36, ["Plot", "Pond"], _showsPond ? 1 : 0);
+            if (show >= 0) _showsPond = show == 1;
+        }
+        else
+        {
+            g.Text(d.Plot is null ? $"Seen along the {ToolNoun(_tool).ToLowerInvariant()}" : d.Plot.IsPond ? "The edge of the pond" : "The edge of the plot", ix + tw + 16, y + 42, 17.5f, GameLook.Sub);
+        }
         if (g.IconButton("D.fit", ix + iw - 68, y + 24, 68, 36, Icon.Fit, "Fit", size: 17)) FitCrossSection();
         var zoom = g.Stepper("D.zoom", ix + iw - 220, y + 24, 140, 36, $"{_cutZoom * 100:0}%", _cutZoom > 0.51f, _cutZoom < 3.99f);
         if (zoom != 0) _cutZoom = Math.Clamp(_cutZoom * (zoom > 0 ? 1.25f : 0.8f), 0.5f, 4f);
@@ -196,7 +232,7 @@ internal sealed partial class PlannerMode
         DrawCrossSection(s, d, ix, picY, iw, picH);
 
         // ---- adding a part ----
-        var adds = d.Plot is { IsPond: true } ? PondParts : AddableParts(_tool);
+        var adds = AddableParts(d.Tool);
         var ay = picY + picH + 12;
         var from = ix + g.Text("ADD PART", ix, ay + 20, 16, GameLook.Caption, bold: true) + 14;
         var each = (ix + iw - from - (adds.Length - 1) * 8) / adds.Length;
@@ -232,6 +268,7 @@ internal sealed partial class PlannerMode
             ("Walkway", RoadBoxKind.Sidewalk), ("Canal Bed", RoadBoxKind.Foundation), ("Arcade", null)],
         PlannerTool.Bridges => [("Deck", RoadBoxKind.Roadway), ("Beam", RoadBoxKind.Foundation), ("Curb", RoadBoxKind.Curb), ("Walkway", RoadBoxKind.Sidewalk),
             ("Railing", RoadBoxKind.Wall), ("Median", RoadBoxKind.Median), ("Piers", null)],
+        PlannerTool.Interiors => PondParts,
         PlannerTool.Plots => [("Wall", RoadBoxKind.Wall), ("Wall Top", RoadBoxKind.Curb), ("Hedge", RoadBoxKind.Median), ("Path", RoadBoxKind.Sidewalk),
             ("Base", RoadBoxKind.Foundation), ("Moat", RoadBoxKind.Water), ("Stairs", null)],
         _ => [("Road", RoadBoxKind.Roadway), ("Curb", RoadBoxKind.Curb), ("Sidewalk", RoadBoxKind.Sidewalk), ("Median", RoadBoxKind.Median),
@@ -455,15 +492,22 @@ internal sealed partial class PlannerMode
         var points = drawn is { Count: >= 3 } ? drawn : PondGeometry.Example;
         var g = _g;
         const float dot = 2;
+        if (drawn is null && p.RoomCells >= 0)
+        {
+            // The example is the pond's own shape, not that of a plot around it.
+            p = p.Clone();
+            p.RoomCells = PlotProfile.NoRoom;
+        }
         int x0 = points.Min(c => c.CellX), x1 = points.Max(c => c.CellX), z0 = points.Min(c => c.CellZ), z1 = points.Max(c => c.CellZ);
         var scale = Math.Min((w - 26) / Math.Max(1, x1 - x0), (h - 66) / Math.Max(1, z1 - z0));
         int across = Math.Max(1, (int)((x1 - x0) * scale / dot)), rows = Math.Max(1, (int)((z1 - z0) * scale / dot));
-        var key = string.Join(',', points.Select(c => $"{c.CellX - x0} {c.CellZ - z0}")) + $"|{p.ShoreCells} {p.PondDepthCells} {p.WaterDownCells} {p.EdgeUneven} {p.Straight}|{across}";
+        var key = string.Join(',', points.Select(c => $"{c.CellX - x0} {c.CellZ - z0}")) + $"|{p.InsetCells} {p.ShoreCells} {p.PondDepthCells} {p.WaterDownCells} {p.EdgeUneven} {p.Straight}|{across}";
         if (key != _fromAbove.Key) _fromAbove = (key, PondGeometry.FromAbove(points, p, x0, z1, dot / scale, across, rows));
 
         float left = x + (w - across * dot) / 2, top = y + 31 + (h - 66 - rows * dot) / 2;
         foreach (var (row, from, to, water) in _fromAbove.Runs)
             g.Rect(left + from * dot, top + row * dot, (to - from) * dot, dot, water == 0 ? ZoneFoundFill : WaterByDepth[water - 1]);
+        if (p.RoomCells >= 0) DrawEdgeFromAbove(points, (cx, cz) => new(left + (cx - x0) * scale, top + (z1 - cz) * scale));
         g.Text($"{(x1 - x0) * 0.5f:0.#} \u00d7 {(z1 - z0) * 0.5f:0.#} m", x + w / 2, y + 16, 15.5f, GameLook.Ink, align: 0.5f);
         g.Text(drawn is null ? "An example" : "Reshape it on the map", x + w / 2, y + h - 17, 14.5f, GameLook.Info, align: 0.5f);
     }
@@ -485,16 +529,7 @@ internal sealed partial class PlannerMode
             var corner = At(x0, z1);
             g.Rect(corner.X, corner.Y, (x1 - x0) * scale, (z1 - z0) * scale, ZonePlotPadFill.WithAlpha(90));
         }
-        for (var i = 0; i < points.Count; i++)
-        {
-            Vector2 a = At(points[i].CellX, points[i].CellZ), b = At(points[(i + 1) % points.Count].CellX, points[(i + 1) % points.Count].CellZ);
-            var dots = Math.Max(1, (int)(Vector2.Distance(a, b) / 2.5f));
-            for (var k = 0; k <= dots; k++)
-            {
-                var p = Vector2.Lerp(a, b, k / (float)dots);
-                g.Rect(p.X - 2, p.Y - 2, 4, 4, ZoneWallFill);
-            }
-        }
+        DrawEdgeFromAbove(points, At);
         if (plot.Profile.GateWidthCells > 0)
             foreach (var gate in PlotGeometry.GateSpots(plot.Shape, plot.Profile))
             {
@@ -503,6 +538,21 @@ internal sealed partial class PlannerMode
             }
         g.Text($"{(x1 - x0) * 0.5f:0.#} \u00d7 {(z1 - z0) * 0.5f:0.#} m", x + w / 2, y + 16, 15.5f, GameLook.Ink, align: 0.5f);
         g.Text("Move gates on the map", x + w / 2, y + h - 17, 14.5f, GameLook.Info, align: 0.5f);
+    }
+
+    private void DrawEdgeFromAbove(IReadOnlyList<RoadPoint> points, Func<float, float, Vector2> at)
+    {
+        for (var i = 0; i < points.Count; i++)
+        {
+            RoadPoint from = points[i], to = points[(i + 1) % points.Count];
+            Vector2 a = at(from.CellX, from.CellZ), b = at(to.CellX, to.CellZ);
+            var dots = Math.Max(1, (int)(Vector2.Distance(a, b) / 2.5f));
+            for (var k = 0; k <= dots; k++)
+            {
+                var p = Vector2.Lerp(a, b, k / (float)dots);
+                _g.Rect(p.X - 2, p.Y - 2, 4, 4, ZoneWallFill);
+            }
+        }
     }
 
     // ---- middle: materials ----
@@ -714,7 +764,9 @@ internal sealed partial class PlannerMode
 
     private static bool HasPart(Draft d, int part) => part switch
     {
-        PartPad or PartFoundation => d.Plot is not null,
+        PartPad => d.Plot is not null,
+        // Under a floor that lies in a plot is that of the plot.
+        PartFoundation => d.Plot is { } plot && (d.Tool == PlannerTool.Plots || plot.IsPond || plot.FillPadToGround),
         PartSteps => d.Plot is { GateWidthCells: > 0, Steps: not GateSteps.None },
         PartPiers => d.Road?.Bridge is { PierSpacingCells: > 0 },
         _ => part >= 0 && part < d.Parts.Count,
@@ -738,7 +790,7 @@ internal sealed partial class PlannerMode
 
     private static string PartName(Draft d, int part) => part switch
     {
-        PartPad => d.Plot!.IsPond ? "Pond Bed" : "Pad",
+        PartPad => d.Plot!.IsPond ? "Pond Bed" : d.Tool == PlannerTool.Interiors ? "Floor" : "Pad",
         PartFoundation => d.Plot!.IsPond ? "Shore" : "Foundation",
         PartSteps => d.Plot!.Steps == GateSteps.Ramp ? "Ramp" : "Stairs",
         PartPiers => "Piers",
@@ -820,7 +872,7 @@ internal sealed partial class PlannerMode
         };
 
         at += 24;
-        at = DrawOptions(s, ix, iw, at, $"Whole {ToolNoun(_tool).ToLowerInvariant()}");
+        at = DrawOptions(s, ix, iw, at, $"Whole {NounFor(d).ToLowerInvariant()}");
         if (_edited is PlannedPlot plot)
         {
             at += 12;
@@ -1147,9 +1199,31 @@ internal sealed partial class PlannerMode
 
     private void ApplyPlotProfileChange(PlannerClientConfig s, PlotProfile profile, bool immediatePreview, string? presetName = "")
     {
-        if (presetName is not null) s.ActivePlotPreset = presetName.Length > 0 ? presetName : NameAfterChange(s, new(PlannerTool.Plots, null, profile));
+        if (presetName is not null)
+        {
+            var name = presetName.Length > 0 ? presetName : NameAfterChange(s, new(PlannerTool.Plots, null, profile));
+            // A floor with materials of its own goes by its own name.
+            if (presetName.Length == 0 && profile is { IsPond: false, Pond: null } && StyleBehind(s, PlannerTool.Interiors, profile.Interior) is { Variant.IsSame: false } lies && IsFloor(lies.Style))
+                profile.Interior = NameAfterChange(s, new(PlannerTool.Interiors, null, InsideOf(profile, IsPlain(EdgeInHand(s)))));
+            s.ActivePlotPreset = name;
+        }
         profile.SaveToConfig(s);
         StyleChanged(immediatePreview);
+    }
+
+    /// <summary>Takes back what was changed about a style. For a plot, what lies in it isn't part of that.</summary>
+    private void TakeAsItCame(PlannerClientConfig s, PlannerTool tool, StyleChoice from)
+    {
+        if (tool is not (PlannerTool.Plots or PlannerTool.Interiors))
+        {
+            UseStyle(s, tool, from);
+            return;
+        }
+        CancelCutawayDrag();
+        var plot = from.Plot!.Clone();
+        if (tool == PlannerTool.Plots && PlotProfile.FromConfig(s) is { Pond: { } pond } now) (plot.Pond, plot.Interior) = (pond, now.Interior);
+        ApplyDraft(s, new(tool, null, plot), name: from.FullName);
+        if (from.Variant.Own is not null) EnsureSelectedMaterialAllowed();
     }
 
     private void StyleChanged(bool immediatePreview)

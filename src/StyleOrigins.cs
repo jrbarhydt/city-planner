@@ -48,6 +48,7 @@ internal sealed partial class PlannerMode
     private StyleOrigin OriginAfter(PlannerClientConfig s, PlannerTool tool, StyleChoice? from, bool changed)
     {
         if (from is null) return StyleOrigin.None;
+        changed |= from.Variant.IsSame; // the materials of a plot's style aren't a variant of what lies in it
         var own = from.Style as PlayerStyle;
         var before = own?.Origin ?? new StyleOrigin(from.Name, "", []);
         var asSaved = own is not null && from.Variant == own.Variants[0];

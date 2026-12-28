@@ -326,10 +326,11 @@ internal sealed partial class PlannerMode
 
     private (float Scale, float X, float Y) ViewOf((float X, float Y) stand, PlotProfile? plot, float x, float y, float w, float h, (float W, float H) inset)
     {
-        float x0 = plot is null ? stand.X - 1 : -10, x1 = stand.X + 1, y0 = -2, y1 = stand.Y + 4.2f;
+        var end = LeftEnd(plot);
+        float x0 = plot is null ? stand.X - 1 : end, x1 = stand.X + 1, y0 = -2, y1 = stand.Y + 4.2f;
         foreach (var b in _editBoxes)
         {
-            x0 = Math.Min(x0, plot is null || b.Part == PartSteps ? b.X0 : Math.Max(b.X0, -10));
+            x0 = Math.Min(x0, plot is null || b.Part == PartSteps ? b.X0 : Math.Max(b.X0, end));
             x1 = Math.Max(x1, b.X1);
             y0 = Math.Min(y0, b.Y0);
             y1 = Math.Max(y1, b.Y1);

@@ -60,7 +60,7 @@ internal sealed partial class PlannerMode
     /// <summary>Adds the parts at their own height, or on top of what is there already, and selects them.</summary>
     private void AddCopies(PlannerClientConfig s, Draft d, List<CopiedPart> parts, PlannerTool from, float? atX)
     {
-        var noun = ToolNoun(d.Tool).ToLowerInvariant();
+        var noun = NounFor(d).ToLowerInvariant();
         if (from != d.Tool)
         {
             var kinds = AddableParts(d.Tool);
@@ -78,11 +78,12 @@ internal sealed partial class PlannerMode
         }
 
         // The ground is one cell higher at a plot, and its parts are on one side only.
-        var up = (d.Tool == PlannerTool.Plots ? 1 : 0) - (from == PlannerTool.Plots ? 1 : 0);
+        var fromPlot = from is PlannerTool.Plots or PlannerTool.Interiors;
+        var up = (d.Plot is null ? 0 : 1) - (fromPlot ? 1 : 0);
         var boxes = new List<CrossSectionBox>();
         foreach (var (part, _) in parts)
         {
-            var b = part with { MinY = part.MinY + up, MaxY = part.MaxY + up, Mirror = d.Plot is null && (part.Mirror || from == PlannerTool.Plots) };
+            var b = part with { MinY = part.MinY + up, MaxY = part.MaxY + up, Mirror = d.Plot is null && (part.Mirror || fromPlot) };
             if (d.Plot is not null) b = b with { Run = PartRun.Solid };
             boxes.Add(b.HasDistinctMirror && b.MinX + b.MaxX < 0 ? b with { MinX = -b.MaxX, MaxX = -b.MinX } : b);
         }
@@ -119,7 +120,7 @@ internal sealed partial class PlannerMode
         }
         SelectParts([.. Enumerable.Range(first, boxes.Count)]);
         ApplyDraft(s, d);
-        _partNames = NamesOf(DraftOf(s, _tool)); // so they stay selected
+        _partNames = NamesOf(DraftOf(s, d.Tool)); // so they stay selected
     }
 
     /// <summary>Whether two parts have a column in common, on either side.</summary>

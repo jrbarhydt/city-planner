@@ -13,7 +13,12 @@ public readonly record struct PlotColumnEntry(
     int PadY = 0,       // the pad's top cell, which the wall's parts are measured from
     int GroundY = 0,    // the ground's top cell, which a moat is measured from
     int NaturalY = 0,   // a pond: the top cell of the ground that was there
-    bool AsItWas = false); // a pond: as high as that ground, so that nothing sticks out at its edge
+    bool AsItWas = false, // a pond: as high as that ground, so that nothing sticks out at its edge
+    bool Inner = false) // of the pond that lies in the plot, or of what is around that pond
+{
+    /// <summary>What this column is built by: its plot, or the pond in it.</summary>
+    public PlotProfile ProfileIn(IReadOnlyList<PlannedPlot> planned) => planned[PlotIndex].Profile is var p && Inner ? p.Pond ?? p : p;
+}
 
 /// <summary>Pond: a column inside a pond's outline. <see cref="PlotColumnEntry.PadY"/> is its highest cell of ground,
 /// PartTop the lowest one that is made watertight, and the water ends below GroundY.</summary>
@@ -194,6 +199,9 @@ internal static class PlotGeometry
 
         var underPonds = new Dictionary<(int X, int Z), PlotColumnEntry>();
         for (var pi = 0; pi < planned.Count; pi++)
+            if (planned[pi] is { Profile.Pond: { } inside, Shape.Points.Count: >= 3 } around && PolygonAreaCells(around.Shape.Points) >= 1f)
+                PondGeometry.Rasterize(cols, underPonds, pi, around.Shape, inside, sampleSurfaceY, RoomTaken(cols, pi, around.Profile));
+        for (var pi = 0; pi < planned.Count; pi++)
         {
             if (planned[pi] is not { Profile.IsPond: true, Shape.Points.Count: >= 3 } pond || PolygonAreaCells(pond.Shape.Points) < 1f) continue;
             var (area, around) = PondGeometry.Rasterize(cols, underPonds, pi, pond.Shape, pond.Profile, sampleSurfaceY);
@@ -204,6 +212,20 @@ internal static class PlotGeometry
 
         return new PlotFootprint(cols, validPlots, totalArea, totalPerim) { UnderPonds = underPonds };
     }
+
+    /// <summary>How far the plot's own parts and its stairs come in from its edge, in cells: a pond in it starts after them.</summary>
+    private static int RoomTaken(Dictionary<(int X, int Z), PlotColumnEntry> cols, int plotIndex, PlotProfile profile)
+    {
+        var most = -profile.MinInnerCells;
+        if (profile.StepsGoInside && profile.Steps != GateSteps.None)
+            foreach (var col in cols.Values)
+                if (col.PlotIndex == plotIndex && col is { InsidePlot: true, Part: PlotPart.Step or PlotPart.StepWall }) most = MathF.Max(most, 1 - col.SignedEdgeDistCells);
+        return (int)MathF.Ceiling(MathF.Max(0f, most));
+    }
+
+    /// <summary>The columns of a plot that have water, or lie at it: the pond in it with what is around that, and its moat.</summary>
+    public static IEnumerable<(int X, int Z)> AtWater(IReadOnlyList<PlannedPlot> planned, PlotFootprint of) =>
+        of.Columns is null ? [] : of.Columns.Where(c => planned[c.Value.PlotIndex].Profile is var p && (c.Value.Inner || p.IsPond || p.HasMoat)).Select(c => c.Key);
 
     /// <summary>The line around everything that lies outside a plot or pond, to show while it's drawn.</summary>
     /// <param name="line">Its edge, either way around.</param>

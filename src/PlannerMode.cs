@@ -3,7 +3,8 @@ using Kiln;
 
 namespace CityPlanner;
 
-internal enum PlannerTool : byte { Roads = 0, Canals = 1, Bridges = 2, Plots = 3 }
+/// <summary>What there are styles of. Interiors, which lie in plots, have no tab of their own: they go with <see cref="Plots"/>.</summary>
+internal enum PlannerTool : byte { Roads = 0, Canals = 1, Bridges = 2, Plots = 3, Interiors = 4 }
 
 /// <summary>
 /// Client half of City Planner: tracks the held item, claims Tab / LT while the Planner Hammer is held, captures
@@ -264,7 +265,7 @@ internal sealed partial class PlannerMode(
     /// of built-in styles are the new ones.</summary>
     private static bool WidenKeptStyles(PlannerClientConfig s)
     {
-        const int current = 5;
+        const int current = 6;
         if (s.StyleSizes >= current) return false;
         var before = s.StyleSizes;
         s.StyleSizes = current;
@@ -282,8 +283,41 @@ internal sealed partial class PlannerMode(
             road.SaveToConfig(s);
         if (s.CurrentBridgeBoxes.Count > 0 && RoadProfile.BridgeFromConfig(s) is var bridge && RoadPreset.WidenKeptStyle(bridge, before))
             bridge.SaveToConfig(s);
+        MovePonds(s);
         UseNewStyleNames(s);
         return true;
+    }
+
+    /// <summary>Ponds were styles of plots before they were something that lies in a plot. Those that the player saved, their variants
+    /// and favorites, and the one in hand move along.</summary>
+    private static void MovePonds(PlannerClientConfig s)
+    {
+        const string plots = "Plots", interiors = "Interiors";
+        foreach (var raw in s.CustomPlotPresets.ToList())
+        {
+            if (!PlotPreset.TryParse(raw, 0, out var saved) || saved is not { Profile.IsPond: true }) continue;
+            s.CustomPlotPresets.Remove(raw);
+            s.CustomInteriors.Add(raw);
+        }
+        List<string> ponds = [.. s.CustomInteriors.Select(SavedName)];
+        bool IsPond(string name) => IsOwnName(s, PlannerTool.Interiors, name, 1)
+            || ponds.Exists(o => PlanStyle.Starts(name, o)) || (PlanStyle.Named(PlotPreset.BuiltInInteriors, name)?.Style is PlotStyle { IsPond: true } && !IsOwnName(s, PlannerTool.Plots, name, 1));
+
+        // From the newest: what a pond was called before is a name of it too.
+        for (var i = s.RenamedStyles.Count - 1; i >= 0; i--)
+        {
+            if (s.RenamedStyles[i].Split("::") is not [plots, var was, var name] || !IsPond(name)) continue;
+            ponds.Add(was);
+            s.RenamedStyles[i] = $"{interiors}::{was}::{name}";
+        }
+        foreach (var list in (List<string>[])[s.CustomVariants, s.StyleOrigins])
+            Replace(list, kept => kept.Split("::") is [plots, var style, ..] && IsPond(style), kept => interiors + kept[plots.Length..]);
+        foreach (var list in (List<string>[])[s.FavoriteStyles, s.FavoriteVariants, s.StyleVariants])
+            Replace(list, kept => kept.StartsWith($"{plots}: ", StringComparison.Ordinal) && IsPond(kept[(plots.Length + 2)..]), kept => interiors + kept[plots.Length..]);
+
+        if (!PlotProfile.TryParseData(s.CurrentPlotProfile, 0, out var now) || now is null) return;
+        s.ActivePlotPreset = now.TakeInteriorFrom(s.ActivePlotPreset);
+        now.SaveToConfig(s);
     }
 
     private void EnsureSelectedMaterialAllowed()
@@ -428,6 +462,18 @@ internal sealed partial class PlannerMode(
             {
                 plotProfile.StepMaterial = 0;
                 plotChanged = true;
+            }
+            if (plotProfile.Pond is { } pond)
+            {
+                byte Allowed(byte material) => material == 0 || IsMaterialAllowed(material) ? material : (byte)0;
+                var bed = Allowed(pond.PadMaterial);
+                var next = pond.With(pond.FallbackMaterial, bed == 0 ? (byte)Math.Clamp(s.SelectedMaterial, 0, 255) : bed, Allowed(pond.PadFoundationMaterial), 0,
+                    [.. pond.PerimeterBoxes.Select(b => b with { MaterialId = Allowed(b.MaterialId) })], null);
+                if (!next.ContentEquals(pond))
+                {
+                    plotProfile.Pond = next;
+                    plotChanged = true;
+                }
             }
             if (plotChanged)
             {
@@ -978,7 +1024,7 @@ internal sealed partial class PlannerMode(
         else if (_selPlanKind == SelectedPlanKind.Plot && _selPlanIdx >= 0 && _selPlanIdx < _plots.Count && _plots[_selPlanIdx].ReplacingEntryId != 0)
         {
             entryId = _plots[_selPlanIdx].ReplacingEntryId;
-            name = _plots[_selPlanIdx].StyleName;
+            name = _plots[_selPlanIdx].Label;
             _plots.RemoveAt(_selPlanIdx);
         }
 
@@ -1553,8 +1599,8 @@ internal sealed partial class PlannerMode(
             }
             if (item.Chain is { HeightCells: not 0 } chain && RoadGeometry.RasterizeMulti([chain], (_, _) => 0f).Columns is { } road)
                 foreach (var (key, col) in road) lift[key] = col.Primary.SurfaceY;
-            if (item.Plot is { Profile.ElevationOffsetCells: not 0 } plot && PlotGeometry.RasterizeMulti([plot], (_, _) => 0f).Columns is { } pad)
-                foreach (var (key, col) in pad) lift[key] = plot.Profile.IsPond ? col.SurfaceY : plot.Profile.ElevationOffsetCells;
+            if (item.Plot is { Profile: { ElevationOffsetCells: not 0 } or { Pond: not null } } plot && PlotGeometry.RasterizeMulti([plot], (_, _) => 0f).Columns is { } pad)
+                foreach (var (key, col) in pad) lift[key] = plot.Profile.IsPond || col.Inner ? col.SurfaceY : plot.Profile.ElevationOffsetCells;
         }
         return Lowered(map, lift);
     }

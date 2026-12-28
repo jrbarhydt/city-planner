@@ -400,7 +400,7 @@ internal sealed partial class GameLook : IDisposable
         return w;
     }
 
-    private float PartWidth(string label, bool icon) => MathF.Ceiling(Measure(label, 17, bold: true)) + 22 + (icon ? 26 : 0);
+    private float PartWidth(string label, bool icon) => MathF.Ceiling(Measure(label, 17, bold: true)) + 18 + (icon ? 26 : 0);
 
     /// <summary>One choice of a few, side by side. Returns the one clicked, or -1.</summary>
     public int Segment(string id, float x, float y, float h, string[] labels, int chosen, ArtPiece[]? icons = null, int disabled = -1)

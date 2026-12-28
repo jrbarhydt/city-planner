@@ -307,14 +307,15 @@ internal sealed partial class RoadPlanner(
             return new RoadBuildResult(req.Seq, false, refusal, 0, 0, 0, UndoCount(player.Entity));
         if (!registry.TryGetRecord(req.EntryId, out var rec) || rec is null)
             return new RoadBuildResult(req.Seq, false, "That built item is no longer in the registry.", 0, 0, 0, UndoCount(player.Entity));
+        var called = PlannerRegistry.LabelOf(rec);
         if (rec.Locked)
-            return new RoadBuildResult(req.Seq, false, $"{rec.StyleName} is locked. Unlock it to delete it.", 0, 0, 0, UndoCount(player.Entity));
+            return new RoadBuildResult(req.Seq, false, $"{called} is locked. Unlock it to delete it.", 0, 0, 0, UndoCount(player.Entity));
 
         if (!registry.KnowsCells(req.EntryId))
         {
             registry.RecordBlueprintBuild(0, [req.EntryId], []);
-            log.Info($"player {player.Entity.Value}: took network item #{req.EntryId} ({rec.StyleName}) off the map; its cells aren't known");
-            return new RoadBuildResult(req.Seq, true, $"Took {rec.StyleName} off the map. Its blocks stay: it was too large for an earlier version to remember what was there before.",
+            log.Info($"player {player.Entity.Value}: took network item #{req.EntryId} ({called}) off the map; its cells aren't known");
+            return new RoadBuildResult(req.Seq, true, $"Took {called} off the map. Its blocks stay: it was too large for an earlier version to remember what was there before.",
                 0, 0, 0, UndoCount(player.Entity));
         }
 
@@ -399,11 +400,11 @@ internal sealed partial class RoadPlanner(
             RememberBuild(player.Entity, new BuiltRoad(journalId, [], pos, []) { WaterBefore = waterBefore });
         registry.RecordBlueprintBuild(journalId, [req.EntryId], []);
         sw.Stop();
-        log.Info($"player {player.Entity.Value}: removed network item #{req.EntryId} ({rec.StyleName}), reverted {reverted} voxels (kept {kept} player edits), journal {journalId} in {sw.Elapsed.TotalMilliseconds:0.0} ms");
+        log.Info($"player {player.Entity.Value}: removed network item #{req.EntryId} ({called}), reverted {reverted} voxels (kept {kept} player edits), journal {journalId} in {sw.Elapsed.TotalMilliseconds:0.0} ms");
 
         var msg = kept > 0
-            ? $"Removed {rec.StyleName} ({reverted} voxels restored, {kept} newer edits kept)."
-            : $"Removed {rec.StyleName} ({reverted} voxels restored).";
+            ? $"Removed {called} ({reverted} voxels restored, {kept} newer edits kept)."
+            : $"Removed {called} ({reverted} voxels restored).";
         return new RoadBuildResult(req.Seq, true, msg, 0, reverted, 0, UndoCount(player.Entity));
     }
 
@@ -742,16 +743,23 @@ internal sealed partial class RoadPlanner(
                 return Error($"Material {foundMat} (Pad Foundation) cannot be placed in survival mode.", creative);
 
             if (prof.HasWater) anyWater = true;
-            if (prof.IsPond) NoteDrain(prof.EffectivePadMaterial);
-            foreach (var b in prof.PerimeterBoxes)
+            if (prof.Pond is { } inner && (inner.EffectivePadMaterial == 0 || inner.EffectiveFoundationMaterial == 0))
+                return Error("Pick a material for the pond in a planned plot first.", creative);
+            if (prof.Pond is { } inside && !creative && (catalog.ItemIdFor(inside.EffectivePadMaterial) == 0 || catalog.ItemIdFor(inside.EffectiveFoundationMaterial) == 0))
+                return Error("The pond in a planned plot has a material that cannot be placed in survival mode.", creative);
+            foreach (var part in prof.Pond is { } pond ? [prof, pond] : (PlotProfile[])[prof])
             {
-                if (b.Kind == RoadBoxKind.Carve || (prof.IsPond && b.IsFluidOrAir)) continue;
-                var m = b.IsFluidOrAir ? prof.LiningMaterial(b) : prof.EffectivePerimeterMaterial(b);
-                if (m == 0)
-                    return Error($"Pick a material for plot \"{b.Name}\" first.", creative);
-                if (!creative && catalog.ItemIdFor(m) == 0)
-                    return Error($"Material {m} ({b.Name}) cannot be placed in survival mode.", creative);
-                if (b.Kind == RoadBoxKind.Water) NoteDrain(m);
+                if (part.IsPond) NoteDrain(part.EffectivePadMaterial);
+                foreach (var b in part.PerimeterBoxes)
+                {
+                    if (b.Kind == RoadBoxKind.Carve || (part.IsPond && b.IsFluidOrAir)) continue;
+                    var m = b.IsFluidOrAir ? part.LiningMaterial(b) : part.EffectivePerimeterMaterial(b);
+                    if (m == 0)
+                        return Error($"Pick a material for plot \"{b.Name}\" first.", creative);
+                    if (!creative && catalog.ItemIdFor(m) == 0)
+                        return Error($"Material {m} ({b.Name}) cannot be placed in survival mode.", creative);
+                    if (b.Kind == RoadBoxKind.Water) NoteDrain(m);
+                }
             }
         }
 
@@ -1326,30 +1334,32 @@ internal sealed partial class RoadPlanner(
         bool PondMeetsWater()
         {
             var built = registry.GetItemsInBounds(minX, maxX, minZ, maxZ).Where(i => !replacedIds.Contains(i.EntryId)).ToList();
-            if (!plots.Exists(p => p.Profile.IsPond) && !built.Exists(i => i.Plot is { Profile.IsPond: true })) return false;
+            static bool HasPond(PlannedPlot? p) => p is { Profile: { IsPond: true } or { Pond: not null } };
+            if (!plots.Exists(HasPond) && !built.Exists(i => HasPond(i.Plot))) return false;
 
             var ponds = new HashSet<(int X, int Z)>();
             var others = new HashSet<(int X, int Z)>();
             bool Meets(PlannedChain? chain, PlannedPlot? plot, bool isPlanned)
             {
-                IEnumerable<(int X, int Z)> at = [];
+                List<(int X, int Z)> itsPond = [], itsOther = [];
                 if (chain is not null && (chain.Profile.HasWater || chain.Profile.LevelElevation))
-                    at = RoadGeometry.RasterizeMulti([chain], (_, _) => 0f).Columns?.Keys ?? at;
-                else if (plot is { Profile.HasWater: true })
-                    at = PlotGeometry.RasterizeMulti([plot], (_, _) => 0f).Columns?.Where(c => c.Value.Part == PlotPart.Pond || !(c.Value.InsidePlot || plot.Profile.IsPond)).Select(c => c.Key) ?? at;
-                var isPond = plot is { Profile.IsPond: true };
-                foreach (var key in at)
-                {
-                    // Two that are both built already are no matter of this plan.
-                    if (isPlanned && (ponds.Contains(key) || (isPond && others.Contains(key)))) return true;
-                    (isPond ? ponds : others).Add(key);
-                }
+                    itsOther = [.. RoadGeometry.RasterizeMulti([chain], (_, _) => 0f).Columns?.Keys ?? Enumerable.Empty<(int X, int Z)>()];
+                else if (plot is { Profile.HasWater: true } && PlotGeometry.RasterizeMulti([plot], (_, _) => 0f).Columns is { } columns)
+                    foreach (var (key, col) in columns)
+                    {
+                        if (col.Part == PlotPart.Pond) itsPond.Add(key);
+                        else if (!col.InsidePlot && !col.Inner && plot.Profile.HasMoat) itsOther.Add(key);
+                    }
+                // Two that are both built already are no matter of this plan, and one's own moat isn't in the way of its pond.
+                if (isPlanned && (itsPond.Exists(key => ponds.Contains(key) || others.Contains(key)) || itsOther.Exists(ponds.Contains))) return true;
+                ponds.UnionWith(itsPond);
+                others.UnionWith(itsOther);
                 return false;
             }
             foreach (var item in built) Meets(item.Chain, item.Plot, false);
             // What lies around a pool is cut into higher ground, and would open the water that is there.
             foreach (var (key, col) in plotFp.Columns ?? [])
-                if (col is { InsidePlot: false, Part: PlotPart.None } && plots[col.PlotIndex].Profile.IsLevelPool && col.NaturalY > col.PadY &&
+                if (col is { InsidePlot: false, Part: PlotPart.None } && col.ProfileIn(plots).IsLevelPool && col.NaturalY > col.PadY &&
                     (ponds.Contains(key) || others.Contains(key))) return true;
             foreach (var pond in plots.Skip(ownPlots)) Meets(null, pond, false);
             // One at a time: each one's own columns must not count against it.
@@ -1365,11 +1375,10 @@ internal sealed partial class RoadPlanner(
                 if (replacedIds.Contains(item.EntryId)) continue;
                 if (item.Chain is { Reach: PlannedChain.Whole, Profile.HasWater: true } canal && RoadGeometry.RasterizeMulti([canal], (_, _) => 0f).Columns is { } wet)
                     watery.UnionWith(wet.Keys);
-                if (item.Plot is { Profile.HasWater: true } moat && PlotGeometry.RasterizeMulti([moat], (_, _) => 0f).Columns is { } around)
-                    watery.UnionWith(around.Keys);
+                if (item.Plot is { Profile.HasWater: true } moat)
+                    watery.UnionWith(PlotGeometry.AtWater([moat], PlotGeometry.RasterizeMulti([moat], (_, _) => 0f)));
             }
-            if (plotFp.Columns is not null)
-                watery.UnionWith(plotFp.Columns.Where(c => plots[c.Value.PlotIndex].Profile.HasWater).Select(c => c.Key));
+            watery.UnionWith(PlotGeometry.AtWater(plots, plotFp));
         }
         // A canal that is there stays open when a plot goes around it.
         var canals = new HashSet<(int X, int Z)>();
@@ -1776,6 +1785,7 @@ internal sealed partial class RoadPlanner(
 
             // 1. Apply plot column first (if any), so intersecting roads/canals take clean precedence over outer plot aprons.
             var plotOwnerSlot = int.MinValue;
+            var inPond = false;
             var plotUnderSlot = int.MinValue;
             Dictionary<int, Voxel>? plotUnderByY = null;
             int plotUnderLo = int.MaxValue, plotUnderHi = int.MinValue;
@@ -1786,7 +1796,7 @@ internal sealed partial class RoadPlanner(
                 if (plotFp.UnderPonds?.TryGetValue((cx, cz), out var uCol) == true)
                 {
                     plotUnderSlot = -(uCol.PlotIndex + 1);
-                    plotColumn.Build(uCol, plots[uCol.PlotIndex].Profile, minY, maxY, IsFilled);
+                    plotColumn.Build(uCol, uCol.ProfileIn(plots), minY, maxY, IsFilled);
                     plotUnderByY = [];
                     foreach (var (y, (material, fill)) in plotColumn.Cells)
                     {
@@ -1798,8 +1808,9 @@ internal sealed partial class RoadPlanner(
                 }
                 var here = plotUnderByY;
                 plotOwnerSlot = -(pCol.PlotIndex + 1);
+                inPond = pCol.Inner || plots[pCol.PlotIndex].Profile.IsPond;
                 var overCanal = pCol is { InsidePlot: true, Part: PlotPart.None } && canals.Contains((cx, cz));
-                plotColumn.Build(pCol, plots[pCol.PlotIndex].Profile, minY, maxY, y =>
+                plotColumn.Build(pCol, pCol.ProfileIn(plots), minY, maxY, y =>
                     here is null ? IsFilled(y) && !(overCanal && shared[colOffset + (y - minY) * spanX])
                     : here.TryGetValue(y, out var made) ? IsSolid(made) : IsFilled(y) && !(y >= plotUnderLo && y <= plotUnderHi));
                 if (overCanal)
@@ -1961,7 +1972,7 @@ internal sealed partial class RoadPlanner(
                 }
 
                 var isBlock = target.Material >= 128;
-                if (!isBlock && patchOld.Material == target.Material && patchOld.Fill > target.Fill && ownerSlot == plotOwnerSlot && plots[-ownerSlot - 1].Profile.IsPond)
+                if (!isBlock && patchOld.Material == target.Material && patchOld.Fill > target.Fill && ownerSlot == plotOwnerSlot && inPond)
                 {
                     // The slope of a pond that is changed gets lower here: ground is taken away, so it costs nothing.
                     RecordOwnerVoxel(ownerSlot, cx, wy, cz, recordedOld, target.Material, placedWater: false);

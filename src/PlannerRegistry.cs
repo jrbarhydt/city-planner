@@ -282,13 +282,16 @@ internal sealed class PlannerRegistry(Logger log)
 
     /// <summary>The name of a locked item among these, or null.</summary>
     public string? LockedIn(IEnumerable<long> entryIds) =>
-        entryIds.Select(id => TryGetRecord(id, out var rec) && rec!.Locked ? rec.StyleName : null).FirstOrDefault(name => name is not null);
+        entryIds.Select(id => TryGetRecord(id, out var rec) && rec!.Locked ? LabelOf(rec) : null).FirstOrDefault(name => name is not null);
+
+    /// <summary>What a built item is called. The name of a pond is with what lies in the plot.</summary>
+    public static string LabelOf(NetworkRecord rec) => rec.IsPlot && TryDeserializeItem(rec, out var item) ? item!.StyleName : rec.StyleName;
 
     /// <summary>The name of a locked item that a build made, or null.</summary>
     public string? LockedOf(long journalId)
     {
         EnsureLoaded();
-        return BuiltBy(journalId).FirstOrDefault(r => r.Locked)?.StyleName;
+        return BuiltBy(journalId).FirstOrDefault(r => r.Locked) is { } locked ? LabelOf(locked) : null;
     }
 
     private IEnumerable<NetworkRecord> BuiltBy(long journalId) =>
@@ -322,7 +325,7 @@ internal sealed class PlannerRegistry(Logger log)
     /// <summary>Whether two are the same but for how far they are built.</summary>
     public static bool IsSame(PlannedChain a, PlannedChain b) => ShapeOf(a) == ShapeOf(b);
 
-    public static bool IsSame(PlannedPlot a, PlannedPlot b) => SerializePlot(a) == SerializePlot(b);
+    public static bool IsSame(PlannedPlot a, PlannedPlot b) => SerializePlot(a, named: false) == SerializePlot(b, named: false);
 
     /// <summary>Whether a built item brought its own water: a canal, or a plot with a moat.</summary>
     public static bool HasWater(NetworkRecord record) =>
@@ -729,9 +732,9 @@ internal sealed class PlannerRegistry(Logger log)
             pc.HeightCells.ToString(CultureInfo.InvariantCulture));
     }
 
-    private static string SerializePlot(PlannedPlot pp)
+    private static string SerializePlot(PlannedPlot pp, bool named = true)
     {
-        var profStr = pp.Profile.FormatData();
+        var profStr = pp.Profile.FormatData(named);
         var pts = string.Join(";", pp.Shape.Points.Select(pt => $"{pt.CellX},{pt.CellZ}"));
         return string.Join("\t",
             pp.Profile.FallbackMaterial.ToString(CultureInfo.InvariantCulture),

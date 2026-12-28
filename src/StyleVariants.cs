@@ -35,6 +35,23 @@ internal sealed class StyleVariant(string name, string was = "")
     public PartBlocks? Own { get; init; }
     public bool IsBiome => Own is null && Array.Exists(Biomes, b => b.Name == name);
 
+    /// <summary>What lies in a plot has the materials of the plot's style in it.</summary>
+    public const string SameName = "Same as Style";
+    public bool IsSame { get; private init; }
+
+    /// <summary>The materials of a style, for what lies in the plot. What the style itself has no use for comes from the biome that is
+    /// most like it.</summary>
+    public static StyleVariant SameAs(StyleVariant style)
+    {
+        static bool Share(string? a, string? b) => a is not null && b is not null && a.Split('|').Intersect(b.Split('|')).Any();
+        int Alike(StyleVariant biome) => style._blocks.Sum(o =>
+            Share(o.Value, biome.Named(o.Key)) ? 2 : biome._blocks.Values.Any(block => Share(o.Value, block)) ? 1 : 0);
+        var made = new StyleVariant(SameName) { IsSame = true };
+        foreach (var from in (StyleVariant[])[Biomes.MaxBy(Alike)!, style])
+            foreach (var (use, block) in from._blocks) made[use] = block;
+        return made;
+    }
+
     /// <summary>The English name of the block. Of several, divided by |, it is the first one the player may use.</summary>
     public string this[Use use] { set => _blocks[use] = value; }
 
@@ -204,21 +221,36 @@ internal sealed class RoadStyle(string name, LayoutPart[] parts, StyleVariant[] 
 /// <param name="lift">How far the plot is above or below the ground, in cells. A pond's water is that deep.</param>
 /// <param name="shore">From 0 it's a pond: how wide its sloping shore is, in cells. Its foundation is the shore.</param>
 /// <param name="uneven">How uneven a pond's edge is, from 0 to 10.</param>
+/// <param name="interior">What lies inside as it comes, in the materials of the style.</param>
 internal sealed class PlotStyle(string name, Use pad, Use foundation, int gate, LayoutPart[] parts, StyleVariant[] own, StyleVariant[]? fit = null,
-    int lift = 0, int padThickness = 1, bool posts = false, string was = "", int shore = PlotProfile.NoPond, int uneven = 0) : PlanStyle(name, own, fit, was)
+    int lift = 0, int padThickness = 1, bool posts = false, string was = "", int shore = PlotProfile.NoPond, int uneven = 0,
+    string interior = PlotProfile.Plain) : PlanStyle(name, own, fit, was)
 {
     public LayoutPart[] Parts => parts;
+
+    /// <summary>With those of what lies inside as it comes.</summary>
+    public LayoutPart[] AllParts => [.. PlotPreset.FloorParts(interior), .. parts];
+
+    /// <summary>The name of what lies inside as it comes.</summary>
+    public string Interior => $"{interior}, {StyleVariant.SameName}";
+
+    public bool IsPond => shore >= 0;
+
+    /// <summary>It has nothing of its own to make of something else.</summary>
+    public bool HasVariants => OwnCount > 0;
+
+    public override string NameWith(StyleVariant variant) => HasVariants ? base.NameWith(variant) : Name;
 
     public Use Pad => pad;
 
     public Use Foundation => foundation;
 
-    // The ground is at 1 in a plot.
-    public override (float, float) Size => shore >= 0 ? (100, shore) : (lift < 0 ? lift : lift + parts.Max(p => p.MaxY) - 1, 0);
+    // The ground is at 1 in a plot. The plain one comes first, and ponds after what has none.
+    public override (float, float) Size => shore >= 0 ? (100, shore) : parts.Length == 0 ? (-100, 0) : (lift < 0 ? lift : lift + parts.Max(p => p.MaxY) - 1, 0);
 
     public PlotProfile Build(Func<Use, byte> block)
     {
-        List<CrossSectionBox> boxes = [.. parts.Select(p => p.Box(block))];
+        List<CrossSectionBox> boxes = [.. AllParts.Select(p => p.Box(block))];
         return new PlotProfile(
             boxes.Find(b => b.Kind == RoadBoxKind.Wall)?.MaterialId ?? block(pad), block(pad), block(foundation),
             padThicknessCells: padThickness,
@@ -229,6 +261,7 @@ internal sealed class PlotStyle(string name, Use pad, Use foundation, int gate, 
             perimeterBoxes: boxes,
             posts: posts,
             shoreCells: shore,
-            uneven: uneven);
+            uneven: uneven,
+            interior: IsPond ? "" : Interior);
     }
 }

@@ -106,7 +106,11 @@ internal sealed partial class PlannerMode
         if (unchanged) _styleMark = MarkOf(s, _tool);
         foreach (var c in _chains.Concat(_cleared?.Chains ?? [])) c.StyleName = Now(ToolOf(c.Profile), c.StyleName);
         if (_activeChain is { } line) line.StyleName = Now(ToolOf(line.Profile), line.StyleName);
-        foreach (var p in _plots.Concat(_cleared?.Plots ?? [])) p.StyleName = Now(PlannerTool.Plots, p.StyleName);
+        foreach (var p in _plots.Concat(_cleared?.Plots ?? []))
+        {
+            p.StyleName = Now(PlannerTool.Plots, p.StyleName);
+            p.Profile.Interior = Now(PlannerTool.Interiors, p.Profile.Interior);
+        }
         FollowRenames(s, _networkItems);
         _nameTyped = false;
         SaveConfigLater();
@@ -120,7 +124,9 @@ internal sealed partial class PlannerMode
         foreach (var item in built)
         {
             if (item.Chain is { } c) c.StyleName = NameSince(s, ToolOf(c.Profile), c.StyleName);
-            if (item.Plot is { } p) p.StyleName = NameSince(s, PlannerTool.Plots, p.StyleName);
+            if (item.Plot is not { } p) continue;
+            p.StyleName = NameSince(s, PlannerTool.Plots, p.StyleName);
+            p.Profile.Interior = NameSince(s, PlannerTool.Interiors, p.Profile.Interior);
         }
     }
 

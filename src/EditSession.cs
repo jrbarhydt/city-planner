@@ -13,7 +13,7 @@ internal sealed partial class PlannerMode
     {
         private readonly List<string> _boxes = [.. s.CurrentBoxes], _canalBoxes = [.. s.CurrentCanalBoxes], _bridgeBoxes = [.. s.CurrentBridgeBoxes];
         private string _road = s.ActivePreset, _canal = s.ActiveCanalPreset, _bridge = s.ActiveBridgePreset, _plot = s.ActivePlotPreset;
-        private readonly string _plotProfile = s.CurrentPlotProfile;
+        private string _plotProfile = s.CurrentPlotProfile;
         private readonly bool _hug = s.HugTerrain, _seal = s.SealCanalEnds, _levelEnds = s.RoadLevelEnds;
         private readonly int _roadHeight = s.RoadHeightCells, _canalHeight = s.CanalHeightCells;
         private readonly int _material = s.SelectedMaterial, _width = s.RoadWidthMetres;
@@ -45,6 +45,9 @@ internal sealed partial class PlannerMode
             _canal = now(PlannerTool.Canals, _canal);
             _bridge = now(PlannerTool.Bridges, _bridge);
             _plot = now(PlannerTool.Plots, _plot);
+            if (!PlotProfile.TryParseData(_plotProfile, 0, out var plot) || plot is null || now(PlannerTool.Interiors, plot.Interior) is not { } inside || inside == plot.Interior) return;
+            plot.Interior = inside;
+            _plotProfile = plot.FormatData();
         }
 
         private static void Fill(List<string> list, List<string> from)
@@ -324,6 +327,7 @@ internal sealed partial class PlannerMode
         PlannerTool.Canals => "Canal",
         PlannerTool.Bridges => "Bridge",
         PlannerTool.Plots => "Plot",
+        PlannerTool.Interiors => "Interior",
         _ => "Road",
     };
 
@@ -334,6 +338,7 @@ internal sealed partial class PlannerMode
             PlannerTool.Canals => s.ActiveCanalPreset,
             PlannerTool.Bridges => s.ActiveBridgePreset,
             PlannerTool.Plots => s.ActivePlotPreset,
+            PlannerTool.Interiors => ActiveName(s, tool),
             _ => s.ActivePreset,
         };
         return string.IsNullOrWhiteSpace(name) ? $"Custom {ToolNoun(tool)}" : name;

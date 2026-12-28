@@ -522,7 +522,9 @@ internal static class PlotWire
 
     public static void WriteProfile(NetWriter w, PlotProfile p)
     {
-        byte flags = (byte)((p.FillPadToGround ? 1 : 0) | (p.CarvePadAbove ? 2 : 0) | (p.Posts ? 4 : 0) | (p.StepsInside ? 8 : 0) | (p.Straight ? 16 : 0));
+        const int hasPond = 32;
+        byte flags = (byte)((p.FillPadToGround ? 1 : 0) | (p.CarvePadAbove ? 2 : 0) | (p.Posts ? 4 : 0) | (p.StepsInside ? 8 : 0) | (p.Straight ? 16 : 0) |
+            (p.Pond is null ? 0 : hasPond));
         w.Byte(p.FallbackMaterial)
          .Byte(p.PadMaterial)
          .Byte(p.PadFoundationMaterial)
@@ -534,7 +536,9 @@ internal static class PlotWire
          .Byte(p.StepMaterial)
          .Byte((byte)(p.ShoreCells - PlotProfile.NoPond))
          .Byte((byte)(p.WaterDownCells - PlotProfile.MinWaterCells))
-         .Byte((byte)Math.Clamp(p.Uneven, 0, PlotProfile.MostUneven));
+         .Byte((byte)Math.Clamp(p.Uneven, 0, PlotProfile.MostUneven))
+         .Byte((byte)(p.RoomCells - PlotProfile.NoRoom))
+         .Text(p.Interior, Names.MaxStyleSent);
 
         var count = Math.Min(p.PerimeterBoxes.Count, PlotProfile.MaxPerimeterBoxes);
         w.Byte((byte)count);
@@ -551,9 +555,11 @@ internal static class PlotWire
              .Byte(b.MaterialId)
              .Byte(bf);
         }
+        if (p.Pond is { } pond) WriteProfile(w, pond);
     }
 
-    public static PlotProfile ReadProfile(ref NetReader r)
+    /// <param name="isInside">It is the pond of another plot, and can't have one in it.</param>
+    public static PlotProfile ReadProfile(ref NetReader r, bool isInside = false)
     {
         var fallback = r.Byte();
         var padMat = r.Byte();
@@ -567,6 +573,8 @@ internal static class PlotWire
         var shore = r.Byte() + PlotProfile.NoPond;
         var down = r.Byte() + PlotProfile.MinWaterCells;
         var uneven = (int)r.Byte();
+        var room = r.Byte() + PlotProfile.NoRoom;
+        var interior = r.String(Names.MaxStyleSent);
         var count = Math.Min((int)r.Byte(), PlotProfile.MaxPerimeterBoxes);
         var boxes = new List<CrossSectionBox>(count);
         for (var i = 0; i < count; i++)
@@ -585,7 +593,9 @@ internal static class PlotWire
                 FillToGround: (bf & 2) != 0,
                 CarveAbove: (bf & 4) != 0).Clamped());
         }
-        return new PlotProfile(fallback, padMat, foundMat, padThick, (flags & 1) != 0, (flags & 2) != 0, elevOff, gateW, boxes, steps, stepMat, (flags & 4) != 0, (flags & 8) != 0, shore, down, uneven, (flags & 16) != 0);
+        var pond = (flags & 32) != 0 && !isInside ? ReadProfile(ref r, isInside: true) : null;
+        return new PlotProfile(fallback, padMat, foundMat, padThick, (flags & 1) != 0, (flags & 2) != 0, elevOff, gateW, boxes, steps, stepMat, (flags & 4) != 0, (flags & 8) != 0, shore, down, uneven, (flags & 16) != 0,
+            interior, pond, room);
     }
 }
 
@@ -785,7 +795,7 @@ public sealed record BuiltNetworkItem(
     bool Locked = false)
 {
     public bool IsPlot => Plot is not null;
-    public string StyleName => Plot?.StyleName ?? Chain?.StyleName ?? "Built";
+    public string StyleName => Plot?.Label ?? Chain?.StyleName ?? "Built";
 }
 
 /// <summary>Server to player: the items built in the base the player is in, the lowest first, some in each message.</summary>

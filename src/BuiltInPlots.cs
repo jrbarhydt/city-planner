@@ -2,7 +2,7 @@ using static CityPlanner.Use;
 
 namespace CityPlanner;
 
-/// <summary>The plots that come with the mod. When a name changes, the old one goes in "was".</summary>
+/// <summary>The plots that come with the mod: what is around them. What lies inside is in BuiltInInteriors. When a name changes, the old one goes in "was".</summary>
 internal sealed partial record PlotPreset
 {
     // Walls of a yard can be timbered. Those of a moat or a terrace are stone.
@@ -15,6 +15,8 @@ internal sealed partial record PlotPreset
 
     public static readonly PlotStyle[] BuiltInSpecs =
     [
+        // Nothing around it: a pond, or only a floor. Its materials are those of what lies inside, so it has no variants of its own.
+        new(PlotProfile.Plain, Soil, Base, gate: 0, [], []),
         new("House Plot", Soil, Base, gate: 0,
         [
             new("Border Curb", RoadBoxKind.Curb, 0, 1, 0, 1, Trim, Mirror: false, FillToGround: true, CarveAbove: true),
@@ -51,7 +53,6 @@ internal sealed partial record PlotPreset
         ]),
         new("Tiled Garden", Grass, Base, gate: 4,
         [
-            new("Flower Bed", RoadBoxKind.Custom, -3, 0, 0, 1, Flowers, Mirror: false, FillToGround: false, CarveAbove: true),
             new("Wall Base", RoadBoxKind.Foundation, 0, 1, -2, 2, Base, Mirror: false, FillToGround: true, CarveAbove: false),
             new("Tile Wall", RoadBoxKind.Wall, 0, 1, 2, 5, Roof, Mirror: false, FillToGround: false, CarveAbove: true),
         ],
@@ -63,7 +64,7 @@ internal sealed partial record PlotPreset
             },
             new("Red Tile") { [Grass] = "Fertile Revelwood Dirt", [Flowers] = "Flower Soil", [Base] = "Limestone Block", [Roof] = "Roof Tiles Block" },
             new("Golden Tile") { [Grass] = "Fertile Springlands Dirt", [Flowers] = "Flower Soil", [Base] = "Weathered Stone Block", [Roof] = "Drak Temple Roof Block" },
-        ], was: "Blue Tile Garden"),
+        ], was: "Blue Tile Garden", interior: PlotProfile.FlowerBorder),
         new("Shingled Manor", Road, Base, gate: 6,
         [
             new("Wall Base", RoadBoxKind.Foundation, 0, 1, -2, 1, Base, Mirror: false, FillToGround: true, CarveAbove: false),
@@ -108,14 +109,13 @@ internal sealed partial record PlotPreset
         ], fit: [new("Springlands") { [Beam] = "Rough Stone Block", [Wood] = "Rough Wood Block" }]),
         new("Sunken Garden", Grass, Wall, gate: 6,
         [
-            new("Flower Bed", RoadBoxKind.Custom, -3, 0, 0, 1, Flowers, Mirror: false, FillToGround: false, CarveAbove: true),
             new("Retaining Wall", RoadBoxKind.Wall, 0, 1, -1, 5, Wall, Mirror: false, FillToGround: true, CarveAbove: true),
         ],
         [
             new("Stone") { [Grass] = "Fertile Springlands Dirt", [Flowers] = "Flower Soil", [Wall] = "Weathered Stone Block" },
             new("White Stone") { [Grass] = "Fertile Springlands Dirt", [Flowers] = "Flower Soil", [Wall] = "Highly Polished Stone Block|Fancy Stone Block" },
             new("Mossy") { [Grass] = "Moss", [Flowers] = "Fertile Revelwood Dirt", [Wall] = "Drak Temple Block|Mycelium Overgrown Block" },
-        ], lift: -3),
+        ], lift: -3, interior: PlotProfile.FlowerBorder),
         new("Farmstead", Field, Soil, gate: 6,
         [
             new("Field Wall", RoadBoxKind.Wall, 0, 1, -1, 3, Base, Mirror: false, FillToGround: true, CarveAbove: true),
@@ -220,31 +220,5 @@ internal sealed partial record PlotPreset
             new("Obsidian") { [Road] = "Ancient Road Block|Granite Rubble Road Block", [Quay] = "Obsidian Block|Polished Granite Block", [Trim] = "Metal Block" },
         ], fit: [new("Veilwater Basin") { [Quay] = "Castle Block|Shell Limestone Block" }], posts: true),
 
-        // Ponds.
-        new("Natural Pond", Bed, Grass, gate: 0, [],
-        [
-            new("Meadow") { [Bed] = "Field Stones", [Grass] = "Flower Soil" },
-            new("Mossy") { [Bed] = "Stone", [Grass] = "Moss" },
-            new("Sandy") { [Bed] = "Veilwater Basin Sand|Rubble", [Grass] = "Fine Sand|Sand" },
-        ], lift: -4, shore: 8, uneven: 4),
-        new("Garden Pond", Bed, Grass, gate: 0,
-        [
-            new("Stone Edge", RoadBoxKind.Curb, 0, 1, 0, 1, Trim, Mirror: false, FillToGround: true, CarveAbove: true),
-            new("Flower Bed", RoadBoxKind.Custom, 1, 3, 0, 1, Flowers, Mirror: false, FillToGround: true, CarveAbove: true),
-        ],
-        [
-            new("Stone") { [Bed] = "Field Stones", [Grass] = "Moss", [Trim] = "Weathered Stone Block", [Flowers] = "Flower Soil" },
-            new("White Stone") { [Bed] = "Limestone", [Grass] = "Fertile Springlands Dirt", [Trim] = "Fancy Stone Block|Refined Stone Block", [Flowers] = "Flower Soil" },
-            new("Timber") { [Bed] = "Rubble", [Grass] = "Fertile Springlands Dirt", [Trim] = "Rough Wood Block", [Flowers] = "Flower Soil" },
-        ], lift: -3, shore: 4, uneven: 3),
-        new("Bathing Pool", Deck, Deck, gate: 0,
-        [
-            new("Pool Edge", RoadBoxKind.Curb, 0, 1, 0, 1, Trim, Mirror: false, FillToGround: true, CarveAbove: true),
-            new("Path", RoadBoxKind.Sidewalk, 1, 4, 0, 1, Walk, Mirror: false, FillToGround: true, CarveAbove: true),
-        ],
-        [
-            new("White Stone") { [Deck] = "Highly Polished Stone Block|Fancy Stone Block", [Trim] = "Red Marble Block|Fired Bricks Block", [Walk] = "Fancy Stone Block|Refined Stone Block" },
-            new("Limestone") { [Deck] = "Limestone Block", [Trim] = "Fancy Stone Block", [Walk] = "Shell Limestone Block|Weathered Stone Block" },
-        ], lift: -4, shore: 0),
     ];
 }

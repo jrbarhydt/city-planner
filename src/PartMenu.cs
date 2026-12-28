@@ -38,7 +38,7 @@ internal sealed partial class PlannerMode
         _partMenu = new PartMenu(part != PartNone, spot, cellX, opener);
         _partMenuBox = default;
         // At the materials, not at the name above them.
-        if (part != PartNone && MaterialsInStyle(DraftOf(config.Value, _tool)) is [var first, ..]) _g.WantFocus($"P.use.{first}", "P.copy", "P.clip");
+        if (part != PartNone && MaterialsInStyle(DraftOf(config.Value, EditTool(config.Value))) is [var first, ..]) _g.WantFocus($"P.use.{first}", "P.copy", "P.clip");
         else _g.WantFocus();
     }
 
@@ -68,7 +68,7 @@ internal sealed partial class PlannerMode
             return;
         }
         if (x >= _partMenuBox.X && x <= _partMenuBox.Z && y >= _partMenuBox.Y && y <= _partMenuBox.W) return;
-        TakeName(config.Value, DraftOf(config.Value, _tool));
+        TakeName(config.Value, DraftOf(config.Value, EditTool(config.Value)));
         _partMenu = null;
     }
 
@@ -101,7 +101,7 @@ internal sealed partial class PlannerMode
         if (_partMenu is not { } menu) return;
         var g = _g;
         var ui = g.Ui;
-        var d = DraftOf(s, _tool);
+        var d = DraftOf(s, EditTool(s));
         const float w = 372, pad = 16, iw = w - pad * 2, tile = 42, rowH = 37;
         const int across = 7;
 
@@ -151,7 +151,7 @@ internal sealed partial class PlannerMode
         {
             AddPasteRow(s, d, rows, menu.CellX);
             var i = 0;
-            foreach (var (label, kind) in AddableParts(_tool))
+            foreach (var (label, kind) in AddableParts(d.Tool))
             {
                 if (CanAdd(d, kind))
                     rows.Add(new($"add{i}", label, null, AddColor(d, kind), "", () => AddPart(s, d, kind, menu.CellX)));
