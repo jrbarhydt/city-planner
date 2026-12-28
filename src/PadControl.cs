@@ -276,7 +276,7 @@ internal sealed partial class PlannerMode
         ];
     }
 
-    /// <summary>A tap of View goes to the other page, and holding it opens the wheel. True while View has the controller.</summary>
+    /// <summary>A tap of View goes to the next page, and holding it opens the wheel. True while View has the controller.</summary>
     private bool HandleView(PlannerClientConfig s, bool back)
     {
         var now = Environment.TickCount64;
@@ -306,7 +306,7 @@ internal sealed partial class PlannerMode
         if (off) return true;
         if (!open)
         {
-            OpenTab(_tab == PlannerTab.Map ? DetailsTabOf(_tool) : PlannerTab.Map);
+            OpenTab(NextTab);
         }
         else if (chosen >= 0)
         {
@@ -538,7 +538,7 @@ internal sealed partial class PlannerMode
             list.Add(Pad(UiPadButton.FaceRight, IsListOver ? "Close the list" : "Back to the map", 0));
         }
         list.Add(Pad(UiPadButton.ShoulderLeft, "Other panels", 0, UiPadButton.ShoulderRight));
-        list.Add(Pad(UiPadButton.View, onMap ? "Details, hold for tools" : "Map, hold for tools", 1));
+        list.Add(Pad(UiPadButton.View, NextTab switch { PlannerTab.Map => "Map, hold for tools", PlannerTab.Interior => "Interior, hold for tools", _ => "Details, hold for tools" }, 1));
         list.Add(Pad(UiPadButton.Menu, onMap ? "Build" : "Save", 0));
         return list;
     }

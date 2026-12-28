@@ -365,8 +365,7 @@ internal sealed partial class PlannerMode
         if (ui.KeyPressed(UiKey.H, claim: true) && onMap) _panelsHidden = !_panelsHidden;
         if (ui.KeyPressed(UiKey.M, claim: true) && onMap) Set3DView(s, !s.View3D);
         if (ui.KeyPressed(UiKey.Q, claim: true) && Is3DViewActive(s)) _cam3D.ToggleTopDownTilt();
-        if (ui.KeyPressed(UiKey.E, claim: true)) OpenTab(_tab == DetailsTabOf(_tool) ? PlannerTab.Map : DetailsTabOf(_tool));
-        if (ui.KeyPressed(UiKey.I, claim: true) && _tool == PlannerTool.Plots && !(onMap && _selectMode && !IsEditing)) OpenTab(_tab == PlannerTab.Interior ? PlannerTab.Map : PlannerTab.Interior);
+        if (ui.KeyPressed(UiKey.E, claim: true)) OpenTab(NextTab);
         return true;
     }
 
@@ -447,6 +446,9 @@ internal sealed partial class PlannerMode
 
     /// <summary>A menu of a part, or the list of what is at a spot.</summary>
     private bool IsMenuOver => _partMenu is not null || _layerMenu is not null;
+
+    /// <summary>Where E and a tap of View go: from the map to the details, with a plot on to its interior, and back to the map.</summary>
+    private PlannerTab NextTab => _tab == PlannerTab.Map ? DetailsTabOf(_tool) : _tab != PlannerTab.Interior && _tool == PlannerTool.Plots ? PlannerTab.Interior : PlannerTab.Map;
 
     private void OpenTab(PlannerTab tab)
     {
@@ -529,14 +531,16 @@ internal sealed partial class PlannerMode
 
         var onMap = _tab == PlannerTab.Map;
         var x = 428f;
-        x += HeaderTab("H.map", x, "MAP", Icon.Map2d, onMap, onMap ? "" : _tab == PlannerTab.Interior ? "I" : "E", out var openMap);
+        // The key is on the one that it opens next.
+        string KeyOf(bool isNext) => isNext ? "E" : "";
+        x += HeaderTab("H.map", x, "MAP", Icon.Map2d, onMap, KeyOf(NextTab == PlannerTab.Map), out var openMap);
         if (openMap) OpenTab(PlannerTab.Map);
-        x += HeaderTab("H.details", x, "DETAILS", Icon.Details, !onMap && _tab != PlannerTab.Interior, onMap || _tab == PlannerTab.Interior ? "E" : "", out var openDetails, byPad: onMap);
+        x += HeaderTab("H.details", x, $"{ToolNoun(_tool).ToUpperInvariant()} DETAILS", Icon.Details, !onMap && _tab != PlannerTab.Interior, KeyOf(NextTab == DetailsTabOf(_tool)), out var openDetails);
         if (openDetails) OpenTab(DetailsTabOf(_tool));
         // Only plots have something inside.
         if (_tool == PlannerTool.Plots)
         {
-            x += HeaderTab("H.interior", x, "INTERIOR", Icon.House, _tab == PlannerTab.Interior, _tab == PlannerTab.Interior ? "" : "I", out var openInterior, byPad: false);
+            x += HeaderTab("H.interior", x, "PLOT INTERIOR", Icon.House, _tab == PlannerTab.Interior, KeyOf(NextTab == PlannerTab.Interior), out var openInterior);
             if (openInterior) OpenTab(PlannerTab.Interior);
         }
 
@@ -567,12 +571,11 @@ internal sealed partial class PlannerMode
         g.Icon(Icon.Flame, right - nw - 20, 31, 25, GameLook.Trim);
     }
 
-    /// <param name="byPad">A tap of View goes there.</param>
-    private float HeaderTab(string id, float x, string label, ArtPiece icon, bool on, string key, out bool clicked, bool byPad = true)
+    private float HeaderTab(string id, float x, string label, ArtPiece icon, bool on, string key, out bool clicked)
     {
         var g = _g;
         var tw = g.Measure(label, 19, bold: true);
-        UiPadButton? pad = byPad && key.Length > 0 ? UiPadButton.View : null;
+        UiPadButton? pad = key.Length > 0 ? UiPadButton.View : null;
         var kw = g.KeyCap(key, pad, 0, 0, draw: false);
         var w = 62 + tw + 30 + (kw > 0 ? kw + 10 : 0);
         var hit = g.Hit(id, x, 0, w, 62);
@@ -652,7 +655,7 @@ internal sealed partial class PlannerMode
             const float each = (LeftW - 8) / 2;
             if (g.Button("L.details", LeftX, last, isPlot ? each : LeftW, 44, isPlot ? "Details" : $"{ToolNoun(_tool)} Details", icon: Icon.Details, key: "E"))
                 OpenTab(DetailsTabOf(_tool));
-            if (isPlot && g.Button("L.inside", LeftX + each + 8, last, each, 44, "Interior", icon: Icon.House, key: "I")) OpenTab(PlannerTab.Interior);
+            if (isPlot && g.Button("L.inside", LeftX + each + 8, last, each, 44, "Interior", icon: Icon.House)) OpenTab(PlannerTab.Interior);
         }
         else
         {
@@ -660,7 +663,7 @@ internal sealed partial class PlannerMode
             const float half = (LeftW - 8) / 2;
             if (_tool == PlannerTool.Plots)
             {
-                if (g.Button("L.inside", LeftX, y, LeftW, 44, "Interior", icon: Icon.House, key: "I")) OpenTab(PlannerTab.Interior);
+                if (g.Button("L.inside", LeftX, y, LeftW, 44, "Interior", icon: Icon.House)) OpenTab(PlannerTab.Interior);
                 y += 50;
             }
             if (g.Button("L.details", LeftX, y, half, 44, "Details", icon: Icon.Details, key: "E"))
@@ -1980,14 +1983,14 @@ internal sealed partial class PlannerMode
             return
             [
                 Mouse(_icons.MouseLeft, "Select, drag to move or resize", 0), Key("F", "Favorite", 5), Key("Del", "Delete piece", 2), Key("Z", "Undo", 1),
-                Key("E", "Details", 3), Key("I", "Back to the map", 0), CloseHint(),
+                Key("E", "Back to the map", 0), CloseHint(),
             ];
         if (_tab != PlannerTab.Map)
             return
             [
                 Mouse(_icons.MouseLeft, "Drag a part or its edge", 0), Mouse(_icons.MouseRight, "Material and more, drag to move", 1), Mouse(_icons.MouseWheel, "Zoom", 4), Key("Shift", "Select more", 2), new Hint(null, ["Ctrl", "C"], null, "Copy", 3),
                 .. _copied.Count > 0 ? [new Hint(null, ["Ctrl", "V"], null, "Paste", 1)] : (Hint[])[], Key("F", "Favorite", 5),
-                Key("Del", "Delete part", 2), Key("Z", "Undo", 1), Key("E", "Back to the map", 0), CloseHint(),
+                Key("Del", "Delete part", 2), Key("Z", "Undo", 1), Key("E", NextTab == PlannerTab.Map ? "Back to the map" : "Interior", 0), CloseHint(),
             ];
         var in3D = Is3DViewActive(s);
         var drawing = _activeChain is not null || _activePlotPoints.Count > 0;

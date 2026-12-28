@@ -643,7 +643,7 @@ internal sealed class InteriorGeometry
 
     private void Graves(int k, InteriorPiece p)
     {
-        const int wide = 2, deep = 4;
+        const int wide = 2, deep = 5; // room for a person, and the stone
         var steps = Steps(i => !IsOpen(i));
         var fits = new bool[_w * _h];
         for (var z = 0; z + deep <= _h; z++)
