@@ -85,7 +85,7 @@ internal static class PlotGeometry
         {
             var pp = planned[i];
             if (pp.Shape.Points.Count < 3) continue;
-            var margin = (int)MathF.Ceiling(pp.Profile.MaxOuterCells * (pp.Profile.SquareOutside ? FurthestCorner : 1f)) + 3 + StepReach(pp.Profile);
+            var margin = (int)MathF.Ceiling(pp.Profile.MaxOuterCells * (pp.Profile.SquareOutside ? FurthestCorner : 1f)) + 3 + StepReach(pp.Profile, pp.Level is not null);
             for (var j = 0; j < pp.Shape.Points.Count; j++)
             {
                 var p = pp.Shape.Points[j];
@@ -99,9 +99,12 @@ internal static class PlotGeometry
         return any;
     }
 
+    /// <param name="levels">The surface is that of the world, so what has an elevation of its own is built there. Else all of it is on
+    /// the surface that is given.</param>
     public static PlotFootprint RasterizeMulti(
         IReadOnlyList<PlannedPlot> planned,
-        Func<int, int, float?> sampleSurfaceY)
+        Func<int, int, float?> sampleSurfaceY,
+        bool levels = false)
     {
         var cols = new Dictionary<(int X, int Z), PlotColumnEntry>(512);
         var validPlots = 0;
@@ -161,8 +164,13 @@ internal static class PlotGeometry
                 if (sampleSurfaceY((a.CellX + b.CellX) / 2, (a.CellZ + b.CellZ) / 2) is { } mh) samples.Add(mh);
             }
 
+            var level = levels ? planned[pi].Level : null;
             float baseGroundY;
-            if (samples.Count > 0)
+            if (level is { } own)
+            {
+                baseGroundY = own - 1;
+            }
+            else if (samples.Count > 0)
             {
                 samples.Sort();
                 baseGroundY = MathF.Floor(samples[samples.Count / 2]);
@@ -223,7 +231,7 @@ internal static class PlotGeometry
                     }
                 }
             }
-            AddSteps(cols, pi, plot, profile, gates, padY, groundY, sampleSurfaceY);
+            AddSteps(cols, pi, plot, profile, gates, padY, groundY, sampleSurfaceY, StepReach(profile, level is not null));
             if (profile.Posts) AddPosts(cols, pi, plot, profile, gates, padY, groundY);
             WalkGeometry.Lay(cols, pi, plot, profile, gates, padY);
         }
@@ -240,7 +248,7 @@ internal static class PlotGeometry
         for (var pi = 0; pi < planned.Count; pi++)
         {
             if (planned[pi] is not { Profile.IsPond: true, Shape.Points.Count: >= 3 } pond || PolygonAreaCells(pond.Shape.Points) < 1f) continue;
-            var (area, around) = PondGeometry.Rasterize(cols, underPonds, pi, pond.Shape, pond.Profile, sampleSurfaceY);
+            var (area, around) = PondGeometry.Rasterize(cols, underPonds, pi, pond.Shape, pond.Profile, sampleSurfaceY, own: levels ? pond.Level : null);
             validPlots++;
             totalArea += area * 0.25f;
             totalPerim += around * 0.5f;
@@ -332,17 +340,18 @@ internal static class PlotGeometry
     }
 
     /// <summary>The furthest that stairs or a ramp can reach from the plot.</summary>
-    private static int StepReach(PlotProfile profile) => profile.Steps == GateSteps.None || profile.GateWidthCells <= 0
+    /// <param name="own">The plot has an elevation of its own, and the ground can be anywhere.</param>
+    private static int StepReach(PlotProfile profile, bool own) => profile.Steps == GateSteps.None || profile.GateWidthCells <= 0
         ? 0
+        : own ? 48
         : Math.Min(48, (Math.Abs(profile.ElevationOffsetCells) + 8) * profile.StepRun);
 
     /// <summary>Stairs or a ramp at each gate, between the pad and the ground outside. Outside the plot they start at the pad;
     /// inside it the gate is level with the ground and they start behind it.</summary>
     private static void AddSteps(
         Dictionary<(int X, int Z), PlotColumnEntry> cols, int plotIndex, PlotShape plot, PlotProfile profile,
-        List<GateSpot> gates, int pad, int groundY, Func<int, int, float?> sampleSurfaceY)
+        List<GateSpot> gates, int pad, int groundY, Func<int, int, float?> sampleSurfaceY, int reach)
     {
-        var reach = StepReach(profile);
         if (reach == 0) return;
         var run = profile.StepRun;
         var ramp = profile.Steps == GateSteps.Ramp;

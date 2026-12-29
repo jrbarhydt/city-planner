@@ -472,17 +472,17 @@ internal sealed partial class PlannerMode
             return;
         }
         if (d.Plot is not { } plot) return;
-        var (inside, height, thick, shore) = (plot.StepsInside, plot.ElevationOffsetCells, plot.PadThicknessCells, plot.ShoreCells);
+        var was = (plot.StepsInside, plot.ElevationOffsetCells, plot.FoundationCells, plot.ShoreCells);
         if (_part == PartSteps && dx != 0 && plot.StepsGoInside != dx < 0) plot.StepsInside = dx < 0;
         else if (IsWalkPart(_part) && plot.Walk is { } walk)
         {
             if (ResizeWalk(walk, walk.Clone(), _part, dx, dy)) ApplyDraft(s, d);
             return;
         }
-        else if (_part == PartPad) plot.ElevationOffsetCells = plot.ClampOffset(height + dy);
-        else if (_part == PartFoundation && plot.IsPond) plot.ShoreCells = Math.Clamp(shore - dx, PlotProfile.MinShoreCells, PlotProfile.MaxShoreCells);
-        else if (_part == PartFoundation) plot.PadThicknessCells = Math.Clamp(thick - dy, 1, 4);
-        if ((plot.StepsInside, plot.ElevationOffsetCells, plot.PadThicknessCells, plot.ShoreCells) != (inside, height, thick, shore)) ApplyDraft(s, d, name: null);
+        else if (_part == PartPad) plot.ElevationOffsetCells = plot.ClampOffset(plot.ElevationOffsetCells + dy);
+        else if (_part == PartFoundation && plot.IsPond) plot.ShoreCells = Math.Clamp(plot.ShoreCells - dx, PlotProfile.MinShoreCells, PlotProfile.MaxShoreCells);
+        else if (_part == PartFoundation && dy != 0) plot.FoundationCells = Math.Clamp(FoundationShown(plot) - dy, 1, PlotProfile.MaxFoundationCells);
+        if ((plot.StepsInside, plot.ElevationOffsetCells, plot.FoundationCells, plot.ShoreCells) != was) ApplyDraft(s, d, name: null);
     }
 
     // ---- hints ----
@@ -502,6 +502,7 @@ internal sealed partial class PlannerMode
         if (onMap && middle)
         {
             if (_padDragging) return [Pad(UiPadButton.LeftStick, "Move it", 0), Pad(UiPadButton.FaceBottom, "Let go to put it down", 0)];
+            if (_pickingLevel) return [Pad(UiPadButton.LeftStick, "Move", 1), Pad(UiPadButton.FaceBottom, "Take this elevation", 0), Pad(UiPadButton.FaceRight, "Stop", 0)];
             var drawing = _activeChain is not null || _activePlotPoints.Count > 0;
             var over = _hoverKind != DragKind.None || _hoverPlanEdgeKind != SelectedPlanKind.None || _hoverNetworkEntryId != 0;
             list.Add(Pad(UiPadButton.LeftStick, "Move", 5));

@@ -62,6 +62,9 @@ public sealed class PlannerClientConfig
     [Comment("Raised and sunken roads stay at their height up to the ends, instead of leading to the ground there.")]
     public bool RoadLevelEnds { get; set; }
 
+    [Comment("The build level of each base that has one: the middle of the base and the elevation, in cells of 0.5 m.")]
+    public List<string> BuildLevels { get; set; } = [];
+
     [Comment("How far the water of new canals is above or below the ground, in cells of 0.5 m (-12 to 16).")]
     public int CanalHeightCells { get; set; }
 

@@ -31,7 +31,7 @@ public sealed class RoadChain
 
 /// <summary>One planned road, canal, or bridge chain paired with its own profile snapshot so mixed styles intersect cleanly.</summary>
 public sealed class PlannedChain(RoadProfile profile, bool hugTerrain, RoadChain chain, string styleName = "", long replacingEntryId = 0,
-    int heightCells = 0, bool levelEnds = false)
+    int heightCells = 0, bool levelEnds = false, int? level = null)
 {
     public const int MinHeightCells = -12;
     public const int MaxHeightCells = 16;
@@ -52,12 +52,19 @@ public sealed class PlannedChain(RoadProfile profile, bool hugTerrain, RoadChain
     /// <summary>A raised or sunken road stays at its height up to the ends, instead of leading to the ground there.</summary>
     public bool LevelEnds { get; set; } = levelEnds;
 
+    /// <summary>The elevation it is built at, as if the ground were flat there: the cell over that ground. Its height counts from
+    /// there. Null: it follows the ground.</summary>
+    public int? Level { get; set; } = level;
+
+    /// <summary>It isn't simply on the ground: raised, sunken or at an elevation of its own.</summary>
+    public bool IsRaised => HeightCells != 0 || Level is not null;
+
     /// <summary>How far from its first point it is built, in cells along it: <see cref="Whole"/> unless it is built in parts.</summary>
     public int Reach { get; set; }
 
-    public bool FollowsGround => HugTerrain && HeightCells == 0 && !Profile.HasDetails;
+    public bool FollowsGround => HugTerrain && !IsRaised && !Profile.HasDetails;
 
-    public PlannedChain Clone() => new(Profile.Clone(), HugTerrain, Chain.Clone(), StyleName, ReplacingEntryId, HeightCells, LevelEnds) { Reach = Reach };
+    public PlannedChain Clone() => new(Profile.Clone(), HugTerrain, Chain.Clone(), StyleName, ReplacingEntryId, HeightCells, LevelEnds, Level) { Reach = Reach };
 }
 
 /// <summary>One rasterized horizontal column belonging to a planned road, canal, or bridge cross-section.</summary>
@@ -92,6 +99,7 @@ public readonly record struct MultiRoadCell(
 /// </summary>
 internal static class RoadGeometry
 {
+    public const int DeepestFillCells = 64; // the same for what is built at an elevation of its own
     public const int MaxEmbankmentCells = 16; // up to 8.0 m fill beneath a raised road/foundation
     public const int HeadroomCells = 6;       // 3.0 m clear walking/riding height above road surface
     public const int CanalHeadroomCells = 24; // 12.0 m clear sky opening above canal trenches so hillsides never leave floating grass shelves
@@ -296,16 +304,21 @@ internal static class RoadGeometry
     /// floating bridges pass cleanly overhead above canals.
     /// </summary>
     /// <param name="meet">Roads that are already built. Planned ones take their height where they cross.</param>
+    /// <param name="levels">The surface is that of the world, so what has an elevation of its own is built there. Else all of it is on
+    /// the surface that is given.</param>
+    /// <param name="plots">Plots of the same plan: a road at their height stays level up to them.</param>
     public static MultiFootprint RasterizeMulti(
         IReadOnlyList<PlannedChain> planned,
         Func<int, int, float?> sampleSurfaceCellY,
         float? lockedCanalSurfaceY = null,
         Func<RoadPoint, bool>? isOpenCanalEnd = null,
         Func<int, int, float?>? sampleGroundCellY = null,
-        IReadOnlyList<PlannedChain>? meet = null)
+        IReadOnlyList<PlannedChain>? meet = null,
+        bool levels = false,
+        IReadOnlyList<PlannedPlot>? plots = null)
     {
         var working = new Dictionary<(int X, int Z), MultiRasterEntry>();
-        var lines = LineUpRoads(planned, meet, sampleSurfaceCellY);
+        var lines = LineUpRoads(planned, meet, sampleSurfaceCellY, levels, plots);
 
         // Share one flat horizontal waterline across all level-elevation (canal) chains in the blueprint.
         // If connecting into an existing flooded canal/water body, lock directly onto its exact waterline!
@@ -313,7 +326,11 @@ internal static class RoadGeometry
         if (!flatCanalY.HasValue)
         {
             var minCanalY = float.MaxValue;
-            for (var i = 0; i < planned.Count; i++)
+            // One with an elevation of its own sets it for all of them.
+            foreach (var pc in planned)
+                if (levels && pc is { Level: { } itsLevel, Profile.LevelElevation: true, Chain.Points.Count: >= 2 }) minCanalY = MathF.Min(minCanalY, itsLevel + pc.HeightCells);
+            var isSet = minCanalY < float.MaxValue;
+            for (var i = 0; i < planned.Count && !isSet; i++)
             {
                 var pc = planned[i];
                 if (!pc.Profile.LevelElevation || pc.Chain.Points.Count < 2) continue;
@@ -324,7 +341,7 @@ internal static class RoadGeometry
             if (minCanalY < float.MaxValue)
                 flatCanalY = minCanalY;
         }
-        if (flatCanalY is { } water && planned.Any(p => p.Profile.LevelElevation && p.HeightCells > 0)) ClimbToBridges(planned, lines, water);
+        if (flatCanalY is { } water && planned.Any(p => p.Profile.LevelElevation && (p.HeightCells > 0 || (levels && p.Level is not null)))) ClimbToBridges(planned, lines, water);
 
         var roadSegs = 0;
         var canalSegs = 0;
@@ -357,6 +374,12 @@ internal static class RoadGeometry
                 {
                     wpY[i] = flatCanalY;
                 }
+                else if (levels && pc.Level is { } itsOwn)
+                {
+                    float y = itsOwn;
+                    if (profile.IsBridge && (i == 0 || i == pts.Count - 1)) y = RaisedEndAt(lines, pts[i], levels) ?? y;
+                    wpY[i] = profile.IsBridge && flatCanalY is { } canalY ? MathF.Max(y, canalY) : y;
+                }
                 else
                 {
                     var y = sampleSurfaceCellY(pts[i].CellX, pts[i].CellZ);
@@ -383,7 +406,7 @@ internal static class RoadGeometry
                         // never yank a ground endpoint up onto an adjacent 1-sided house wall!
                         if (bankY.HasValue && y.HasValue && (highSides >= 2 || (flatCanalY.HasValue && y.Value < flatCanalY.Value)))
                             y = bankY;
-                        if (i == 0 || i == pts.Count - 1) y = RaisedEndAt(lines, pts[i]) ?? y;
+                        if (i == 0 || i == pts.Count - 1) y = RaisedEndAt(lines, pts[i], levels) ?? y;
                         if (flatCanalY.HasValue && (!y.HasValue || y.Value < flatCanalY.Value))
                             y = flatCanalY.Value;
                     }
@@ -504,7 +527,7 @@ internal static class RoadGeometry
                         {
                             sy0 = line.HeightAt(line.PointArcs[i] + cumLen[s]);
                             sy1 = line.HeightAt(line.PointArcs[i] + cumLen[s + 1]);
-                            if (pc.HeightCells != 0)
+                            if (Raised(pc, levels))
                                 maxSlope = MathF.Max(maxSlope, MathF.Abs(sy1 - sy0) / MathF.Max(1f, cumLen[s + 1] - cumLen[s]) * 100f);
                         }
                         var spanT0 = totalChainArc > 0.01f ? (chainArcBase + cumLen[s]) / totalChainArc : 0f;
@@ -842,40 +865,43 @@ internal static class RoadGeometry
     /// ends at another's centre line also reaches across its median. Bridges and canals have no entry.
     /// </summary>
     private static RoadLine?[] LineUpRoads(
-        IReadOnlyList<PlannedChain> planned, IReadOnlyList<PlannedChain>? meet, Func<int, int, float?> sampleSurfaceCellY)
+        IReadOnlyList<PlannedChain> planned, IReadOnlyList<PlannedChain>? meet, Func<int, int, float?> sampleSurfaceCellY, bool levels, IReadOnlyList<PlannedPlot>? plots)
     {
         var lines = new RoadLine?[planned.Count];
-        for (var i = 0; i < planned.Count; i++) lines[i] = LineOf(planned[i], sampleSurfaceCellY);
+        for (var i = 0; i < planned.Count; i++) lines[i] = LineOf(planned[i], sampleSurfaceCellY, levels);
         for (var i = 0; i < planned.Count; i++)
         {
             if (lines[i] is not { } line) continue;
             for (var j = 0; j < i; j++)
-                if (lines[j] is { } earlier) MeetRoad(line, earlier, false, sampleSurfaceCellY);
+                if (lines[j] is { } earlier) MeetRoad(line, earlier, false, sampleSurfaceCellY, levels);
             for (var j = 0; meet is not null && j < meet.Count; j++)
-                if (LineOf(meet[j], sampleSurfaceCellY) is { } there)
+                if (LineOf(meet[j], sampleSurfaceCellY, levels: false) is { } there)
                 {
                     if (meet[j].Reach > 0) there.CutAt(meet[j].Reach);
-                    MeetRoad(line, there, true, sampleSurfaceCellY);
+                    MeetRoad(line, there, true, sampleSurfaceCellY, levels);
                 }
-            if (planned[i].HeightCells != 0) Raise(planned, lines, i, sampleSurfaceCellY);
+            if (Raised(planned[i], levels)) Raise(planned, lines, i, sampleSurfaceCellY, levels, plots);
         }
         return lines;
     }
+
+    private static bool Raised(PlannedChain road, bool levels) => road.HeightCells != 0 || (levels && road.Level is not null);
 
     /// <summary>
     /// Brings a road to its height above or below the ground. It keeps the height of the roads it meets, and leads to the
     /// ground at its ends, unless they are to stay level or something raised goes on there.
     /// </summary>
-    private static void Raise(IReadOnlyList<PlannedChain> planned, RoadLine?[] lines, int index, Func<int, int, float?> sampleSurfaceCellY)
+    private static void Raise(IReadOnlyList<PlannedChain> planned, RoadLine?[] lines, int index, Func<int, int, float?> sampleSurfaceCellY, bool levels, IReadOnlyList<PlannedPlot>? plots)
     {
         const float nearCells = 12f;   // past what an end may stand on, like the edge of a plot
         const float slopeCells = 2f;   // more than that between the end and there isn't the slope of the ground
         var line = lines[index]!;
         if (line.Heights.Count == 0 || line.Pieces.Count == 0) return;
         float lift = line.Road.HeightCells, length = line.Length, near = MathF.Min(nearCells, length / 2f);
-        // Gentle, but a short road gets steeper ramps rather than never reaching its height.
-        var slope = Math.Clamp(MathF.Abs(lift) / MathF.Max(1f, length * 0.4f), 0.25f, 0.5f);
-        float? Surface(float arc) => line.CellAt(arc) is var (x, z) ? sampleSurfaceCellY(x, z) : null;
+        var level = levels ? line.Road.Level : null;
+        float? Natural(float arc) => line.CellAt(arc) is var (x, z) ? sampleSurfaceCellY(x, z) : null;
+        // At an elevation of its own the ground doesn't matter between the ends.
+        float? Surface(float arc) => level ?? Natural(arc);
 
         // ---- where the height is given ----
         var meets = new List<(float From, float To, float Y)>();
@@ -891,10 +917,16 @@ internal static class RoadGeometry
             var at = line.Road.Chain.Points[end == 0 ? 0 : ^1];
             float? y = null;
             for (var j = 0; j < index && y is null; j++)
-                if (planned[j].HeightCells != 0 && lines[j] is { } earlier) y = EndHeightAt(earlier, at);
-            if (y is null && !line.Road.LevelEnds && !GoesOn(planned, lines, index, at)) y = Surface(arc);
+                if (Raised(planned[j], levels) && lines[j] is { } earlier) y = EndHeightAt(earlier, at);
+            if (y is null && !line.Road.LevelEnds && !GoesOn(planned, lines, index, at, levels) && !(level is { } own && IsLevelAt(at, line.CellAt(end == 0 ? MathF.Min(6f, length) : MathF.Max(0f, length - 6f)), own + lift, sampleSurfaceCellY, plots))) y = Natural(arc);
             if (y is { } height) meets.Insert(end == 0 ? 0 : meets.Count, (arc, arc, height));
         }
+
+        // Gentle, but a short road gets steeper ramps rather than never reaching its height.
+        var most = MathF.Abs(lift);
+        if (level is { } flat)
+            foreach (var m in meets) most = MathF.Max(most, MathF.Abs(m.Y - flat - lift));
+        var slope = Math.Clamp(most / MathF.Max(1f, length * 0.4f), 0.25f, 0.5f);
 
         // ---- the ground between the points, without what the road stands on where it meets something ----
         var ground = new List<(float Arc, float Y)>();
@@ -1014,17 +1046,20 @@ internal static class RoadGeometry
     }
 
     /// <summary>The height of a raised or sunken road that ends where a bridge does.</summary>
-    private static float? RaisedEndAt(RoadLine?[] lines, RoadPoint at)
+    private static float? RaisedEndAt(RoadLine?[] lines, RoadPoint at, bool levels)
     {
         foreach (var line in lines)
-            if (line is not null && line.Road.HeightCells != 0 && EndHeightAt(line, at) is { } y) return y;
+            if (line is not null && Raised(line.Road, levels) && EndHeightAt(line, at) is { } y) return y;
         return null;
     }
 
     /// <summary>Whether a raised or sunken road that ends at a place leads on from there: over a bridge, or into another road
     /// like it.</summary>
-    private static bool GoesOn(IReadOnlyList<PlannedChain> planned, RoadLine?[] lines, int index, RoadPoint at)
+    private static bool GoesOn(IReadOnlyList<PlannedChain> planned, RoadLine?[] lines, int index, RoadPoint at, bool levels)
     {
+        // With an elevation of its own a road can be above the ground and below it, so any other that isn't on the ground will do.
+        bool IsAlike(PlannedChain a, PlannedChain b) =>
+            levels && (a.Level ?? b.Level) is not null ? Raised(a, levels) && Raised(b, levels) : Math.Sign(a.HeightCells) == Math.Sign(b.HeightCells);
         var own = planned[index].Chain.Points;
         if (own.Count > 3 && AreNear(own[0], own[^1])) return true; // a ring
         for (var j = 0; j < planned.Count; j++)
@@ -1034,7 +1069,7 @@ internal static class RoadGeometry
             {
                 if (AreNear(planned[j].Chain.Points[0], at) || AreNear(planned[j].Chain.Points[^1], at)) return true;
             }
-            else if (Math.Sign(planned[j].HeightCells) == Math.Sign(planned[index].HeightCells) && lines[j] is { } other && other.Touches(at))
+            else if (IsAlike(planned[j], planned[index]) && lines[j] is { } other && other.Touches(at))
             {
                 return true;
             }
@@ -1042,18 +1077,37 @@ internal static class RoadGeometry
         return false;
     }
 
-    private static RoadLine? LineOf(PlannedChain road, Func<int, int, float?> sampleSurfaceCellY)
+    /// <summary>Whether something that a road ends at is as high as the road already: the floor of a plot, or what lies ahead of it.</summary>
+    /// <param name="before">A place on the road a little before the end.</param>
+    private static bool IsLevelAt(RoadPoint at, (int X, int Z)? before, float y, Func<int, int, float?> sampleSurfaceCellY, IReadOnlyList<PlannedPlot>? plots)
+    {
+        const int nearCells = 3;
+        const float sameCells = 0.8f; // the highest cell of the ground is only partly full
+        foreach (var plot in plots ?? [])
+        {
+            if (plot is not { Level: { } level, Profile.IsPond: false } || plot.Shape.Points.Count < 3 || MathF.Abs(level + plot.Profile.ElevationOffsetCells - y) > sameCells) continue;
+            if (PlotGeometry.PointInPolygon(at.CellX, at.CellZ, plot.Shape.Points) ||
+                PlotGeometry.NearestEdge(at.CellX, at.CellZ, plot.Shape.Points).Dist <= plot.Profile.MaxOuterCells + nearCells) return true;
+        }
+        if (before is not var (x, z) || (x == at.CellX && z == at.CellZ)) return false;
+        float dx = at.CellX - x, dz = at.CellZ - z, far = MathF.Sqrt(dx * dx + dz * dz);
+        for (var step = 1; step <= nearCells; step++)
+            if (sampleSurfaceCellY(at.CellX + (int)MathF.Round(dx / far * step), at.CellZ + (int)MathF.Round(dz / far * step)) is { } there && MathF.Abs(there - y) <= sameCells) return true;
+        return false;
+    }
+
+    private static RoadLine? LineOf(PlannedChain road, Func<int, int, float?> sampleSurfaceCellY, bool levels)
     {
         var pts = road.Chain.Points;
         if (pts.Count < 2 || road.Profile.Boxes.Count == 0 || !IsPlainRoad(road.Profile)) return null;
         var line = new RoadLine(road);
         line.Pieces = PiecesOf(road.Chain, line.PointArcs);
         for (var i = 0; i < pts.Count; i++)
-            if (sampleSurfaceCellY(pts[i].CellX, pts[i].CellZ) is { } y) line.Heights.Add((line.PointArcs[i], y));
+            if (((levels ? road.Level : null) ?? sampleSurfaceCellY(pts[i].CellX, pts[i].CellZ)) is { } y) line.Heights.Add((line.PointArcs[i], y));
         return line;
     }
 
-    private static void MeetRoad(RoadLine road, RoadLine other, bool otherIsBuilt, Func<int, int, float?> sampleSurfaceCellY)
+    private static void MeetRoad(RoadLine road, RoadLine other, bool otherIsBuilt, Func<int, int, float?> sampleSurfaceCellY, bool levels)
     {
         const float touchCells = TouchCells;
         // 4 m: anything more is a road passing over the other, not joining it. A raised one is that much higher.
@@ -1105,7 +1159,7 @@ internal static class RoadGeometry
                 var step = height - road.HeightAt(arc);
                 if (MathF.Abs(step) > maxStepCells && MathF.Abs(step - road.Road.HeightCells) > maxStepCells) continue;
                 last = arc;
-                if (road.Road.HeightCells == 0 && other.Road.HeightCells == 0)
+                if (!Raised(road.Road, levels) && !Raised(other.Road, levels))
                 {
                     road.SetHeight(arc, height);
                     continue;
@@ -1113,7 +1167,7 @@ internal static class RoadGeometry
                 // Level as far as the other one is wide, so that neither stands out of the other.
                 var half = other.Road.Profile.MaxOuterCells / MathF.Abs(sine) + 1f;
                 float from = MathF.Max(0f, arc - half), to = MathF.Min(road.Length, arc + half);
-                if (road.Road.HeightCells != 0) road.Meets.Add((from, to, height));
+                if (Raised(road.Road, levels)) road.Meets.Add((from, to, height));
                 else road.SetLevel(from, to, height);
             }
         }

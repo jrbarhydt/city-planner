@@ -155,6 +155,7 @@ internal sealed partial class PlannerMode
             if (now.Steps != before.Steps) return now.Steps switch { GateSteps.None => "no Stairs", GateSteps.Ramp => "with Ramp", _ => "with Stairs" };
             if (now.StepsInside != before.StepsInside) return now.StepsInside ? "Stairs Inside" : "Stairs Outside";
             if (now.PadThicknessCells != before.PadThicknessCells) return $"{Size(now.PadThicknessCells)} Pad";
+            if (now.FoundationCells != before.FoundationCells) return now.FoundationCells == 0 ? "no Foundation" : $"{Size(now.FoundationCells)} Foundation";
             if (now.FillPadToGround != before.FillPadToGround || now.CarvePadAbove != before.CarvePadAbove) return "Changed";
             if (now.Pond is { } pond && before.Pond is { } its && pond.RoomCells != its.RoomCells) return $"{Size(pond.RoomCells)} around the {(pond.IsLevelPool ? "Pool" : "Pond")}";
         }

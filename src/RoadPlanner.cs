@@ -439,7 +439,11 @@ internal sealed partial class RoadPlanner(
         var hasVoxelChanges = eval.Patches is not null && eval.Patches.Cells > 0;
         var hasWaterFill = eval.WaterRuns.Count > 0 && Water.Available;
         if (!hasVoxelChanges && !hasWaterFill)
-            return new RoadBuildResult(seq, false, "Nothing to change along that plan.", 0, 0, 0, UndoCount(player.Entity));
+        {
+            // Such as one that lies at the build level already, and now belongs there.
+            var noted = eval.NetworkCaptures.Count > 0 && registry.NoteAnew(eval.NetworkCaptures);
+            return new RoadBuildResult(seq, noted, noted ? "No blocks had to change." : "Nothing to change along that plan.", 0, 0, 0, UndoCount(player.Entity));
+        }
 
         var ledger = new ItemLedger(log);
         var paidItems = new List<PaidMaterial>(eval.Demands.Count);
@@ -739,7 +743,7 @@ internal sealed partial class RoadPlanner(
                 return Error("Pick a surface material for a planned plot's Interior Pad first.", creative);
             if (!creative && catalog.ItemIdFor(padMat) == 0)
                 return Error($"Material {padMat} (Interior Pad) cannot be placed in survival mode.", creative);
-            if (prof.FillPadToGround && foundMat != 0 && !creative && catalog.ItemIdFor(foundMat) == 0)
+            if ((prof.FillPadToGround || prof.FoundationCells > 0) && foundMat != 0 && !creative && catalog.ItemIdFor(foundMat) == 0)
                 return Error($"Material {foundMat} (Pad Foundation) cannot be placed in survival mode.", creative);
 
             if (prof.HasWater) anyWater = true;
@@ -852,6 +856,15 @@ internal sealed partial class RoadPlanner(
             minY = Math.Max(0, Math.Max(baseMin.Y, maxY - MaxHeightCells + 1));
         }
         var sizeY = Math.Max(1, maxY - minY + 1);
+        const int levelRoom = 8; // above and below a floor
+        foreach (var (floor, name) in chains.Where(c => c.Level is not null).Select(c => (c.Level!.Value + c.HeightCells, c.StyleName))
+                     .Concat(plots.Where(p => p.Level is not null).Select(p => (p.Level!.Value + p.Profile.ElevationOffsetCells, p.Label))))
+        {
+            if (floor - levelRoom < baseMin.Y || floor + levelRoom > baseMax.Y)
+                return Error($"{name}: its build level lies outside the base.", creative);
+            if (floor - levelRoom < minY || floor + levelRoom > maxY)
+                return Error($"{name}: its build level is too far above or below you. Go nearer to that height.", creative);
+        }
 
         var voxels = new Voxel[spanX * sizeY * spanZ];
         var surfaceY = new float[spanX * spanZ];
@@ -1289,9 +1302,9 @@ internal sealed partial class RoadPlanner(
                 }
 
         RoadGeometry.MultiFootprint RoadsOf(List<PlannedChain> roads) =>
-            RoadGeometry.RasterizeMulti(roads, SampleSurface, lockedCanalSurfaceY, openCanalEnds.Count > 0 ? openCanalEnds.Contains : null, SampleGround, beside);
+            RoadGeometry.RasterizeMulti(roads, SampleSurface, lockedCanalSurfaceY, openCanalEnds.Count > 0 ? openCanalEnds.Contains : null, SampleGround, beside, levels: true, plots);
         var roadFp = hasChainBounds ? RoadsOf(chains) : default;
-        var plotFp = hasPlotBounds ? PlotGeometry.RasterizeMulti(plots, SampleSurface) : default;
+        var plotFp = hasPlotBounds ? PlotGeometry.RasterizeMulti(plots, SampleSurface, levels: true) : default;
 
         var given = new List<(long EntryId, PlannerRegistry.StoredVoxelDiff Cell)>();
         if (beside.Count > 0)
@@ -1461,7 +1474,7 @@ internal sealed partial class RoadPlanner(
             foreach (var item in built) Meets(item.Chain, item.Plot, false);
             // What lies around a pool is cut into higher ground, and would open the water that is there.
             foreach (var (key, col) in plotFp.Columns ?? [])
-                if (col is { InsidePlot: false, Part: PlotPart.None } && col.ProfileIn(plots).IsLevelPool && col.NaturalY > col.PadY &&
+                if (col is { InsidePlot: false, Part: PlotPart.None } && (col.ProfileIn(plots).IsLevelPool || plots[col.PlotIndex].Level is not null) && col.NaturalY > col.PadY &&
                     (ponds.Contains(key) || others.Contains(key))) return true;
             foreach (var pond in plots.Skip(ownPlots)) Meets(null, pond, false);
             // One at a time: each one's own columns must not count against it.
@@ -1782,7 +1795,7 @@ internal sealed partial class RoadPlanner(
 
                         if (box.FillToGround && boxMinY == box.MinY)
                         {
-                            var embBottom = Math.Max(minY, yLo - RoadGeometry.MaxEmbankmentCells - raised);
+                            var embBottom = Math.Max(minY, yLo - (chains[ownerSlot].Level is null ? RoadGeometry.MaxEmbankmentCells : RoadGeometry.DeepestFillCells) - raised);
                             for (var wy = yLo - 1; wy >= embBottom; wy--)
                             {
                                 if (wy < roofY) break;
@@ -1894,11 +1907,12 @@ internal sealed partial class RoadPlanner(
             if (plotFp.Columns is not null && plotFp.Columns.TryGetValue((cx, cz), out var pCol))
             {
                 bool IsFilled(int y) => voxels[colOffset + (y - minY) * spanX] is var old && (IsSolid(old) || old.IsBuilding);
+                int DeepestFill(PlotColumnEntry of) => plots[of.PlotIndex].Level is null ? RoadGeometry.MaxEmbankmentCells : RoadGeometry.DeepestFillCells;
                 // The plot that a pond lies in comes first, as if it had been there before.
                 if (plotFp.UnderPonds?.TryGetValue((cx, cz), out var uCol) == true)
                 {
                     plotUnderSlot = -(uCol.PlotIndex + 1);
-                    plotColumn.Build(uCol, uCol.ProfileIn(plots), minY, maxY, IsFilled);
+                    plotColumn.Build(uCol, uCol.ProfileIn(plots), minY, maxY, IsFilled, DeepestFill(uCol));
                     plotUnderByY = [];
                     foreach (var (y, (material, fill)) in plotColumn.Cells)
                     {
@@ -1914,7 +1928,7 @@ internal sealed partial class RoadPlanner(
                 var overCanal = pCol is { InsidePlot: true, Part: PlotPart.None or PlotPart.Laid or PlotPart.Walk } && canals.Contains((cx, cz));
                 plotColumn.Build(pCol, pCol.ProfileIn(plots), minY, maxY, y =>
                     here is null ? IsFilled(y) && !(overCanal && shared[colOffset + (y - minY) * spanX])
-                    : here.TryGetValue(y, out var made) ? IsSolid(made) : IsFilled(y) && !(y >= plotUnderLo && y <= plotUnderHi));
+                    : here.TryGetValue(y, out var made) ? IsSolid(made) : IsFilled(y) && !(y >= plotUnderLo && y <= plotUnderHi), DeepestFill(pCol));
                 if (overCanal)
                 {
                     // Only what the plot has below the canal's bed.
@@ -1975,6 +1989,22 @@ internal sealed partial class RoadPlanner(
                 // Noted as for a bridge over a canal: without the pond the plot is whole again.
                 (underOwnerSlot, underpassByY) = (plotUnderSlot, plotUnderByY);
                 (underCarveLo, underCarveHi) = (plotUnderLo, plotUnderHi);
+            }
+
+            if (anyWork && (primaryOwnerSlot >= 0 ? chains[primaryOwnerSlot].Level is not null
+                    : primaryOwnerSlot != int.MinValue && plots[-primaryOwnerSlot - 1] is { Level: not null, Profile.CarvePadAbove: true }))
+            {
+                // What is built at an elevation of its own can lie deep in a hill: the ground over it goes, up to the sky or to a building.
+                var top = carveHi;
+                foreach (var (y, entry) in colWrites)
+                    if (entry.Voxel.Material != 0) top = Math.Max(top, y);
+                var clear = Math.Max(minY, top + 1);
+                while (clear <= maxY && voxels[colOffset + (clear - minY) * spanX] is var over && IsSolid(over) && !over.IsBuilding && !IsOurs(cx, clear, cz)) clear++;
+                if (top != int.MinValue && clear > top + 1)
+                {
+                    (carveLo, carveHi) = (Math.Min(carveLo, top + 1), clear - 1);
+                    anyCarve = true;
+                }
             }
 
             if (opened.TryGetValue((cx, cz), out var open))

@@ -18,16 +18,17 @@ internal sealed class PlotColumn
     /// <summary>Where a building of the player's would be in the way.</summary>
     public int CheckLo, CheckHi;
 
-    private int _minY, _maxY;
+    private int _minY, _maxY, _deepest;
     private Func<int, bool> _solid = null!;
 
     /// <param name="solid">Whether a cell between <paramref name="minY"/> and <paramref name="maxY"/> has ground or a building in it now.</param>
-    public void Build(PlotColumnEntry col, PlotProfile p, int minY, int maxY, Func<int, bool> solid)
+    /// <param name="deepest">How far down the space under it gets filled.</param>
+    public void Build(PlotColumnEntry col, PlotProfile p, int minY, int maxY, Func<int, bool> solid, int deepest = RoadGeometry.MaxEmbankmentCells)
     {
         Cells.Clear();
         CarveLo = WaterLo = CheckLo = int.MaxValue;
         CarveHi = WaterHi = CheckHi = int.MinValue;
-        (_minY, _maxY, _solid) = (minY, maxY, solid);
+        (_minY, _maxY, _solid, _deepest) = (minY, maxY, solid, deepest);
 
         if (col.Part == PlotPart.Pond)
         {
@@ -171,7 +172,9 @@ internal sealed class PlotColumn
     {
         var bottom = top - Math.Clamp(p.PadThicknessCells, 1, 4) + 1;
         for (var y = bottom; y <= top; y++) Put(y, p.EffectivePadMaterial);
-        if (p.FillPadToGround) FillDown(bottom - 1, p.EffectiveFoundationMaterial);
+        var under = bottom - p.FoundationCells;
+        for (var y = under; y < bottom; y++) Put(y, p.EffectiveFoundationMaterial);
+        if (p.FillPadToGround) FillDown(under - 1, p.EffectiveFoundationMaterial);
         if (p.CarvePadAbove) Clear(top + 1, top + PlotGeometry.HeadroomCells(p));
     }
 
@@ -258,7 +261,7 @@ internal sealed class PlotColumn
     /// <summary>From here down to the ground.</summary>
     private void FillDown(int y, byte material)
     {
-        for (var end = Math.Max(_minY, y - RoadGeometry.MaxEmbankmentCells + 1); y >= end; y--)
+        for (var end = Math.Max(_minY, y - _deepest + 1); y >= end; y--)
         {
             if (y > _maxY || Cells.ContainsKey(y)) continue;
             if (_solid(y)) break;

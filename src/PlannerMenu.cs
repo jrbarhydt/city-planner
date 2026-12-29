@@ -146,6 +146,7 @@ internal sealed partial class PlannerMode
             _orbiting3D = false;
             Interlocked.Exchange(ref _panKeys, 0);
             _panning = false;
+            _pickingLevel = false;
             CancelNodeDrag();
             CancelCutawayDrag();
             // The server keeps the plan as it last saw it.
@@ -257,7 +258,7 @@ internal sealed partial class PlannerMode
                 DrawGridOverlay(ui, map, s.GridSizeMetres, f.X, f.Y, f.W, f.H, f.U0, f.V0, f.U1, f.V1);
         }
 
-        if (_layersWanted && _padAt is { } listSpot && _under.Count > 0) OpenLayerMenu(listSpot);
+        if (_layersWanted && _padAt is { } listSpot && PadCell(map, f) is var (listX, listZ)) OpenLayerMenu(listSpot, listX, listZ);
         _layersWanted = false;
         if (PadPress(s, map, f, padPlace) is var byPad and not MapClickAction.None) clickAction = byPad;
 
@@ -360,7 +361,8 @@ internal sealed partial class PlannerMode
         }
 
         // Where clicks select there is no point to show, but for a controller this is its pointer.
-        var showsPoint = !IsChoosing || PadOnMap || IsDraggingHandle;
+        var showsPoint = !(IsChoosing || _pickingLevel) || PadOnMap || IsDraggingHandle;
+        _levelAt = rawPickX is { } levelX && rawPickZ is { } levelZ ? (levelX, levelZ) : null;
         _cursor3D = view3D && showsPoint && cursorCell is { } gcur ? new CellCoord(gcur.WorldX, gcur.WorldZ) : null;
         _cursor3DCardinal = cardinalAxis is not null;
 
@@ -430,6 +432,14 @@ internal sealed partial class PlannerMode
                 else if (onlyClicked && _releaseDraws && cursorCell is { } spot) PlacePoint(s, new RoadPoint(spot.WorldX, spot.WorldZ));
             }
         }
+        else if (clickAction == MapClickAction.PickLevel)
+        {
+            if (_levelAt is var (levelAtX, levelAtZ) && LevelAt(_under, levelAtX, levelAtZ) is { } picked) SetBuildLevel(picked.Level);
+        }
+        else if (clickAction == MapClickAction.FinishChain && _pickingLevel)
+        {
+            _pickingLevel = false;
+        }
         else if (clickAction == MapClickAction.Place && cursorCell is { } cc)
         {
             PlacePoint(s, new RoadPoint(cc.WorldX, cc.WorldZ));
@@ -442,9 +452,9 @@ internal sealed partial class PlannerMode
         {
             RemoveGate(ofPlot, gate);
         }
-        else if (clickAction == MapClickAction.FinishChain && IsChoosing && _under.Count > 0 && PointerOf(ui) is { } listAt)
+        else if (clickAction == MapClickAction.FinishChain && IsChoosing && (_under.Count > 0 || !IsEditing) && _levelAt is var (underX, underZ) && PointerOf(ui) is { } listAt)
         {
-            OpenLayerMenu(listAt);
+            OpenLayerMenu(listAt, underX, underZ);
         }
         else if (clickAction == MapClickAction.FinishChain)
         {
@@ -1126,7 +1136,7 @@ internal sealed partial class PlannerMode
         if (_tool == PlannerTool.Roads && !activeProf.IsBridge && s.AutoBridgeEnabled)
         {
             var pieces = BridgeAutoSplit.Analyze(
-                tail, control, target, map, RoadSurface(map), _footprint,
+                tail, control, target, map, _activeChain is { } drawn ? RoadLine(map, drawn) : RoadSurface(map), _footprint,
                 s.AutoBridgeEnabled, s.AutoBridgeRavines, s.AutoBridgeRavineDepthMetres,
                 roadHalfWidthCells: (int)MathF.Ceiling(activeProf.MaxOuterCells));
             if (pieces.Count > 1 || (pieces.Count == 1 && pieces[0].IsBridge))
@@ -1149,7 +1159,8 @@ internal sealed partial class PlannerMode
         DrawLiveSegmentOrCurve(ui, activeProf, map, tail, control, target, drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, showTag: true, HeightNote(_activeChain));
     }
 
-    private static string? HeightNote(PlannedChain? chain) => chain is { HeightCells: not 0 } ? $" · {HeightText(chain.HeightCells)}" : null;
+    private string? HeightNote(PlannedChain? chain) =>
+        chain?.Level is { } level ? $" · at {LevelText(level + chain.HeightCells)}" : chain is { HeightCells: not 0 } ? $" · {HeightText(chain.HeightCells)}" : null;
 
     private void DrawBuiltNetworkOverlay(
         UiDraw ui, DecodedMap map,
@@ -1451,6 +1462,15 @@ internal sealed partial class PlannerMode
         if (pointer is not { } ptr) return;
         if (ptr.X < drawX || ptr.X > drawX + drawW || ptr.Y < drawY || ptr.Y > drawY + drawH) return;
 
+        if (_pickingLevel)
+        {
+            // Also what is locked, and always what is on top.
+            LookUnder(ptr, map, drawX, drawY, drawW, drawH, u0, v0, u1, v1);
+            (_hoverKind, _hoverPlanEdgeKind, _hoverPlanEdgeIdx, _hoverNetworkEntryId) = (DragKind.None, SelectedPlanKind.None, -1, 0);
+            if (_under.Count > 0) Highlight(_under[0]);
+            return;
+        }
+
         // The controller's cursor stops on the grid only, so it reaches half a step further.
         var further = PadOnMap ? _padReach : 0;
         var bestDistSq = MathF.Pow(Math.Max(14f, further * 1.3f), 2);
@@ -1599,11 +1619,12 @@ internal sealed partial class PlannerMode
                     TryNode(wp);
     }
 
-    private enum MapClickAction { None, Place, FinishChain, EndDrag, LetGo }
+    private enum MapClickAction { None, Place, FinishChain, EndDrag, LetGo, PickLevel }
 
     /// <summary>The left button went down on the map: takes hold of what is under the pointer, or places a point.</summary>
     private MapClickAction PressMap(Vector2 pointer)
     {
+        if (_pickingLevel) return MapClickAction.PickLevel;
         if (IsChoosing && _hoverKind is DragKind.None or DragKind.PlotMove) return PressToSelect(pointer);
         if (_hoverKind == DragKind.PlotMove)
         {

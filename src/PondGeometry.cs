@@ -160,9 +160,10 @@ internal static class PondGeometry
     /// <param name="cols">What else is planned. A pond goes into a plot, whatever the order they were planned in.</param>
     /// <param name="under">Gets what was planned in the pond's columns before.</param>
     /// <param name="taken">A pond in a plot: how far that one's own parts come in from its edge.</param>
+    /// <param name="own">The elevation that it is built at, unless it lies in a plot. Its shore is level then.</param>
     public static (float Area, float Around) Rasterize(
         Dictionary<(int X, int Z), PlotColumnEntry> cols, Dictionary<(int X, int Z), PlotColumnEntry> under, int plotIndex, PlotShape shape, PlotProfile profile,
-        Func<int, int, float?> sampleSurfaceY, int taken = 0)
+        Func<int, int, float?> sampleSurfaceY, int taken = 0, int? own = null)
     {
         var line = Outline(shape.Points, profile);
         if (line.Count < 3) return default;
@@ -198,8 +199,9 @@ internal static class PondGeometry
                 if (MathF.Abs(inside) <= 1.5f) shore.Add(ground);
             }
         }
-        var level = WaterLevel(shore, profile);
-        float? rim = profile.IsLevelPool ? level + profile.WaterDownCells + 1 : null;
+        if (own is not null && near.Keys.Any(at => cols.TryGetValue(at, out var there) && there.InsidePlot)) own = null;
+        var level = own - 1 - profile.WaterDownCells ?? WaterLevel(shore, profile);
+        float? rim = profile.IsLevelPool || own is not null ? level + profile.WaterDownCells + 1 : null;
 
         var heights = new Dictionary<(int X, int Z), float>(near.Count);
         foreach (var ((x, z), (inside, natural)) in near)

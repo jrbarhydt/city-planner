@@ -857,7 +857,7 @@ internal sealed partial class PlannerMode
         {
             case PartFoundation when d.Plot!.IsPond: return $"{d.Plot.ShoreCells * 0.5f:0.#} m";
             case PartPad: return d.Plot!.ElevationOffsetCells == 0 ? "Level" : PadHeightText(d.Plot);
-            case PartFoundation: return d.Plot!.FillPadToGround ? "To the ground" : "Off";
+            case PartFoundation: return d.Plot!.FoundationCells > 0 ? $"{d.Plot.FoundationCells * 0.5f:0.#} m thick" : d.Plot.FillPadToGround ? "To the ground" : "Off";
             case PartSteps: return StepCount(d.Plot!) == 0 ? "Nothing to build" : d.Plot!.StepsGoInside ? "Inside" : "Outside";
             case PartPiers: return $"Every {d.Road!.Bridge!.PierSpacingMetres:0.#} m";
             case <= PartFills: return "";
@@ -987,6 +987,16 @@ internal sealed partial class PlannerMode
             if (thick != 0)
             {
                 p.PadThicknessCells += thick;
+                ApplyDraft(s, d);
+            }
+        }
+        if (_part == PartFoundation)
+        {
+            var under = StepRow("D.under", x, ref y, w, Icon.Layers, "Thickness", p.FoundationCells > 0 ? $"{p.FoundationCells * 0.5f:0.#} m" : p.FillPadToGround ? "Auto" : "None",
+                p.FoundationCells > 0, p.FoundationCells < PlotProfile.MaxFoundationCells);
+            if (under != 0)
+            {
+                p.FoundationCells += under;
                 ApplyDraft(s, d);
             }
         }

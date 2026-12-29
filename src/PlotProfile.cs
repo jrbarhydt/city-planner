@@ -62,7 +62,7 @@ public sealed class PlotShape
 }
 
 /// <summary>One planned building plot paired with its own profile snapshot so mixed plot styles can coexist in one blueprint.</summary>
-public sealed class PlannedPlot(PlotProfile profile, PlotShape shape, string styleName = "", long replacingEntryId = 0)
+public sealed class PlannedPlot(PlotProfile profile, PlotShape shape, string styleName = "", long replacingEntryId = 0, int? level = null)
 {
     public PlotProfile Profile { get; set; } = profile;
     public PlotShape Shape { get; } = shape;
@@ -75,7 +75,11 @@ public sealed class PlannedPlot(PlotProfile profile, PlotShape shape, string sty
     /// <summary>When non-zero, building this plot updates/replaces an existing built Network entry cleanly.</summary>
     public long ReplacingEntryId { get; set; } = replacingEntryId;
 
-    public PlannedPlot Clone() => new(Profile.Clone(), Shape.Clone(), StyleName, ReplacingEntryId);
+    /// <summary>The elevation it is built at, as if the ground were flat there: the cell over that ground. Its height counts from
+    /// there. Null: it follows the ground.</summary>
+    public int? Level { get; set; } = level;
+
+    public PlannedPlot Clone() => new(Profile.Clone(), Shape.Clone(), StyleName, ReplacingEntryId, Level);
 }
 
 /// <summary>
@@ -88,6 +92,7 @@ public sealed class PlotProfile
     public const int MinOffsetCells = -12;
     public const int MaxOffsetCells = 16;
     public const int MaxGateCells = 12;
+    public const int MaxFoundationCells = 12;
     public const int NoPond = -1; // instead of the width of a shore
     public const int MinShoreCells = 0; // straight down at the edge
     public const int MaxShoreCells = 16;
@@ -121,6 +126,8 @@ public sealed class PlotProfile
     public byte PadFoundationMaterial { get; set; }
     public int PadThicknessCells { get; set; }
     public bool FillPadToGround { get; set; }
+    /// <summary>How thick the foundation under the pad is, also in the ground. 0: there is only what <see cref="FillPadToGround"/> needs.</summary>
+    public int FoundationCells { get; set; }
     public bool CarvePadAbove { get; set; }
     public int ElevationOffsetCells { get; set; }
     public int GateWidthCells { get; set; }
@@ -175,13 +182,15 @@ public sealed class PlotProfile
         PlotProfile? pond = null,
         int roomCells = NoRoom,
         InteriorLayout? layout = null,
-        CoveredWalk? walk = null)
+        CoveredWalk? walk = null,
+        int foundationCells = 0)
     {
         FallbackMaterial = fallbackMaterial;
         _padMaterial = padMaterial;
         PadFoundationMaterial = padFoundationMaterial;
         PadThicknessCells = Math.Clamp(padThicknessCells, 1, 4);
         FillPadToGround = fillPadToGround;
+        FoundationCells = shoreCells < 0 ? Math.Clamp(foundationCells, 0, MaxFoundationCells) : 0;
         CarvePadAbove = carvePadAbove;
         ElevationOffsetCells = Math.Clamp(elevationOffsetCells, MinOffsetCells, MaxOffsetCells);
         GateWidthCells = Math.Clamp(gateWidthCells, 0, MaxGateCells);
@@ -441,7 +450,7 @@ public sealed class PlotProfile
     /// <summary>The same plot with other parts and materials.</summary>
     public PlotProfile With(byte fallback, byte pad, byte foundation, byte steps, List<CrossSectionBox> parts, PlotProfile? pond, InteriorLayout? layout) => new(
         fallback, pad, foundation, PadThicknessCells, FillPadToGround, CarvePadAbove, ElevationOffsetCells, GateWidthCells, parts,
-        Steps, steps, Posts, StepsInside, ShoreCells, WaterDownCells, Uneven, Straight, Interior, pond, RoomCells, layout, Walk?.Clone());
+        Steps, steps, Posts, StepsInside, ShoreCells, WaterDownCells, Uneven, Straight, Interior, pond, RoomCells, layout, Walk?.Clone(), FoundationCells);
 
     public PlotProfile Clone() =>
         With(FallbackMaterial, PadMaterial, PadFoundationMaterial, StepMaterial, PerimeterBoxes.Select(b => b with { }).ToList(), Pond?.Clone(), Layout?.Clone());
@@ -470,7 +479,8 @@ public sealed class PlotProfile
             Pond is null ? "" : Uri.EscapeDataString($"{Pond.FallbackMaterial.ToString(CultureInfo.InvariantCulture)}/{Pond.FormatData(named)}"),
             RoomCells.ToString(CultureInfo.InvariantCulture),
             Layout is null ? "" : Uri.EscapeDataString(Layout.Format())) +
-            (Walk is null ? "" : $",{Uri.EscapeDataString(Walk.Format())}");
+            (Walk is null && FoundationCells == 0 ? "" : $",{Uri.EscapeDataString(Walk?.Format() ?? "")}") +
+            (FoundationCells == 0 ? "" : $",{FoundationCells.ToString(CultureInfo.InvariantCulture)}");
         var boxes = string.Join(";", PerimeterBoxes.Take(MaxPerimeterBoxes).Select(b => b.Clamped().Format()));
         return $"{header}##{boxes}";
     }
@@ -525,7 +535,8 @@ public sealed class PlotProfile
             pond,
             h.Length >= 18 && int.TryParse(h[17], CultureInfo.InvariantCulture, out var room) ? room : NoRoom,
             h.Length >= 19 && h[18].Length > 0 ? InteriorLayout.Parse(Uri.UnescapeDataString(h[18])) : null,
-            h.Length >= 20 && h[19].Length > 0 ? CoveredWalk.Parse(Uri.UnescapeDataString(h[19])) : null);
+            h.Length >= 20 && h[19].Length > 0 ? CoveredWalk.Parse(Uri.UnescapeDataString(h[19])) : null,
+            h.Length >= 21 && int.TryParse(h[20], CultureInfo.InvariantCulture, out var under) ? under : 0);
         return true;
     }
 

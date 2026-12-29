@@ -118,6 +118,7 @@ internal sealed partial class PlannerMode
         if (plot.Pond is { } pond) return pond;
         var floor = plot.With(plot.FallbackMaterial, plot.PadMaterial, plot.PadFoundationMaterial, 0, PartsWhere(plot, inside: true), null, plot.Layout?.Clone());
         floor.FillPadToGround = plain; // under the floor is the plot's, if that has more than a floor
+        if (!plain) floor.FoundationCells = 0;
         floor.Walk = null;
         return floor;
     }

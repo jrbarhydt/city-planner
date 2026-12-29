@@ -306,8 +306,11 @@ internal sealed partial class PlannerMode
         var lift = p.ElevationOffsetCells;
         float top = lift + 1, under = top - Math.Max(1, p.PadThicknessCells);
         padReach = Math.Max(padReach, 8 - LeftEnd(p));
-        if (p.FillPadToGround)
-            into.Add(new(PartFoundation, -padReach, 0, Math.Min(-2, lift - 3), under, ZonePlotFoundFill, p.EffectiveFoundationMaterial, Name: "Foundation"));
+        if (FoundationShown(p) is > 0 and var thick)
+        {
+            if (p.FillPadToGround && under - thick > ground) into.Add(new(PartFoundation, -padReach, 0, ground, under - thick, default, Look: CutLook.Support));
+            into.Add(new(PartFoundation, -padReach, 0, under - thick, under, ZonePlotFoundFill, p.EffectiveFoundationMaterial, Name: "Foundation"));
+        }
         into.Add(new(PartPad, -padReach, 0, under, top, ZonePlotPadFill, p.EffectivePadMaterial, Name: "Pad"));
         if (top < ground && p.CarvePadAbove) into.Add(new(PartNone, -padReach, 0, top, ground, default, Look: CutLook.Opening));
 
@@ -389,6 +392,10 @@ internal sealed partial class PlannerMode
         if (inside && p.Pond is null && p.Walk is null) stand = -(inner + steps * p.StepRun + 2.5f);
         return (stand, top);
     }
+
+    /// <summary>How thick a plot's foundation is in the picture. One that only fills the space down to the ground goes a little into it.</summary>
+    private static int FoundationShown(PlotProfile p) => p.FoundationCells > 0 ? p.FoundationCells
+        : p.FillPadToGround ? p.ElevationOffsetCells + 1 - Math.Max(1, p.PadThicknessCells) - Math.Min(-2, p.ElevationOffsetCells - 3) : 0;
 
     /// <summary>How far a plot's parts and its stairs come in from its edge in the picture.</summary>
     private static float InsideTaken(PlotProfile p) => p.Walk is not null ? MathF.Max(-p.MinInnerCells, WalkReach(p)) : MathF.Max(-p.MinInnerCells, 0) + (p.StepsGoInside ? StepCount(p) * p.StepRun : 0);

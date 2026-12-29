@@ -538,6 +538,7 @@ internal static class PlotWire
          .Byte((byte)(p.WaterDownCells - PlotProfile.MinWaterCells))
          .Byte((byte)Math.Clamp(p.Uneven, 0, PlotProfile.MostUneven))
          .Byte((byte)(p.RoomCells - PlotProfile.NoRoom))
+         .Byte((byte)Math.Clamp(p.FoundationCells, 0, PlotProfile.MaxFoundationCells))
          .Text(p.Interior, Names.MaxStyleSent);
 
         var count = Math.Min(p.PerimeterBoxes.Count, PlotProfile.MaxPerimeterBoxes);
@@ -576,6 +577,7 @@ internal static class PlotWire
         var down = r.Byte() + PlotProfile.MinWaterCells;
         var uneven = (int)r.Byte();
         var room = r.Byte() + PlotProfile.NoRoom;
+        var under = (int)r.Byte();
         var interior = r.String(Names.MaxStyleSent);
         var count = Math.Min((int)r.Byte(), PlotProfile.MaxPerimeterBoxes);
         var boxes = new List<CrossSectionBox>(count);
@@ -598,12 +600,16 @@ internal static class PlotWire
         var pond = (flags & 32) != 0 && !isInside ? ReadProfile(ref r, isInside: true) : null;
         return new PlotProfile(fallback, padMat, foundMat, padThick, (flags & 1) != 0, (flags & 2) != 0, elevOff, gateW, boxes, steps, stepMat, (flags & 4) != 0, (flags & 8) != 0, shore, down, uneven, (flags & 16) != 0,
             interior, pond, room, (flags & 64) != 0 ? InteriorLayout.Parse(r.String(InteriorLayout.MaxLength)) : null,
-            (flags & 128) != 0 ? CoveredWalk.Parse(r.String(CoveredWalk.MaxLength)) : null);
+            (flags & 128) != 0 ? CoveredWalk.Parse(r.String(CoveredWalk.MaxLength)) : null, under);
     }
 }
 
 internal static class BlueprintWire
 {
+    private const int NoLevel = -1;
+
+    private static int? ReadLevel(ref NetReader r) => r.Int32() is >= 0 and var level ? Math.Min(level, 8191) : null;
+
     public static void WritePlannedChains(NetWriter w, List<PlannedChain> list)
     {
         var count = Math.Min(list.Count, RoadWire.MaxChains);
@@ -612,7 +618,7 @@ internal static class BlueprintWire
         {
             var pc = list[i];
             RoadWire.WriteProfile(w, pc.Profile);
-            w.Bool(pc.HugTerrain).Text(pc.StyleName, Names.MaxStyleSent).Int64(pc.ReplacingEntryId).Int32(pc.HeightCells).Bool(pc.LevelEnds).Int32(pc.Reach);
+            w.Bool(pc.HugTerrain).Text(pc.StyleName, Names.MaxStyleSent).Int64(pc.ReplacingEntryId).Int32(pc.HeightCells).Bool(pc.LevelEnds).Int32(pc.Reach).Int32(pc.Level ?? NoLevel);
             var ptCount = Math.Min(pc.Chain.Points.Count, RoadWire.MaxPointsPerChain);
             w.UInt16((ushort)ptCount);
             for (var j = 0; j < ptCount; j++)
@@ -641,6 +647,7 @@ internal static class BlueprintWire
             var height = r.Int32();
             var levelEnds = r.Bool();
             var reach = Math.Max(PlannedChain.NotYet, r.Int32());
+            var level = ReadLevel(ref r);
             var ptCount = Math.Min((int)r.UInt16(), RoadWire.MaxPointsPerChain);
             var pts = new List<RoadPoint>(ptCount);
             for (var j = 0; j < ptCount; j++)
@@ -649,7 +656,7 @@ internal static class BlueprintWire
             var ctrls = new List<RoadPoint?>(segCount);
             for (var j = 0; j < segCount; j++)
                 ctrls.Add(r.Bool() ? new RoadPoint(r.Int32(), r.Int32()) : null);
-            list.Add(new PlannedChain(prof, hug, new RoadChain(pts, ctrls), style, replacingId, prof.IsBridge ? 0 : height, levelEnds) { Reach = reach });
+            list.Add(new PlannedChain(prof, hug, new RoadChain(pts, ctrls), style, replacingId, prof.IsBridge ? 0 : height, levelEnds, level) { Reach = reach });
         }
         return list;
     }
@@ -662,7 +669,7 @@ internal static class BlueprintWire
         {
             var pp = list[i];
             PlotWire.WriteProfile(w, pp.Profile);
-            w.Text(pp.StyleName, Names.MaxStyleSent).Int64(pp.ReplacingEntryId).Bool(pp.Shape.IsRectangle).String(pp.Shape.FormatGates());
+            w.Text(pp.StyleName, Names.MaxStyleSent).Int64(pp.ReplacingEntryId).Bool(pp.Shape.IsRectangle).String(pp.Shape.FormatGates()).Int32(pp.Level ?? NoLevel);
             var ptCount = Math.Min(pp.Shape.Points.Count, PlotWire.MaxPointsPerPlot);
             w.UInt16((ushort)ptCount);
             for (var j = 0; j < ptCount; j++)
@@ -681,11 +688,12 @@ internal static class BlueprintWire
             var replacingId = r.Int64();
             var isRect = r.Bool();
             var gates = PlotShape.ParseGates(r.String(200));
+            var level = ReadLevel(ref r);
             var ptCount = Math.Min((int)r.UInt16(), PlotWire.MaxPointsPerPlot);
             var pts = new List<RoadPoint>(ptCount);
             for (var j = 0; j < ptCount; j++)
                 pts.Add(new RoadPoint(r.Int32(), r.Int32()));
-            list.Add(new PlannedPlot(prof, new PlotShape(isRect, pts, gates), style, replacingId));
+            list.Add(new PlannedPlot(prof, new PlotShape(isRect, pts, gates), style, replacingId, level));
         }
         return list;
     }

@@ -291,6 +291,11 @@ internal sealed partial class PlannerMode
             _dpad = default;
             return true;
         }
+        if (_pickingLevel && (esc || padB))
+        {
+            _pickingLevel = false;
+            return true;
+        }
         if (padB && _padPanel != PadPanel.Middle && _tab == PlannerTab.Map)
         {
             UsePanel(s, PadPanel.Middle);
@@ -326,6 +331,7 @@ internal sealed partial class PlannerMode
         if (padY && onMap && IsChoosing && _padPanel == PadPanel.Middle) _layersWanted = true;
         else if (padY && onMap && !PadMarksFavorite()) Flip(s.GridEnabled, v => s.GridEnabled = v);
         if (ui.KeyPressed(UiKey.G, claim: true)) Flip(s.GridEnabled, v => s.GridEnabled = v);
+        if (ui.KeyPressed(UiKey.L, claim: true) && onMap && !_building && !IsDraggingHandle) ToggleBuildLevel(s);
         if (ui.KeyPressed(UiKey.T, claim: true) && onMap && !IsDraggingHandle) SetSelectMode(s, !_selectMode);
         if (padX && !onMap)
         {
@@ -456,6 +462,7 @@ internal sealed partial class PlannerMode
     private void OpenTab(PlannerTab tab)
     {
         _tab = tab;
+        _pickingLevel = false;
         _pieceDrag = null;
         _piece = FloorPiece;
         _tryShape = TryShape.ThisPlot;
@@ -958,7 +965,7 @@ internal sealed partial class PlannerMode
             var height = HeightFor(s, _tool);
             var raise = Step("L.height", Icon.Offset, "Height", $"{height * 0.5f:+0.#;-0.#;0} m", height > PlannedChain.MinHeightCells, height < PlannedChain.MaxHeightCells);
             var stay = -1;
-            if (kind == DetailsKind.Road && height != 0)
+            if (kind == DetailsKind.Road && (height != 0 || HasLevel))
             {
                 stay = Choice("L.levelends", Icon.Slope, "Ends", ["Ramp", "Level"], s.RoadLevelEnds ? 1 : 0);
                 g.Tooltip("Ramp leads to the ground. Level stays at the height, to go on from there.");
@@ -1009,7 +1016,7 @@ internal sealed partial class PlannerMode
             return y;
         }
 
-        var graded = road.HasDetails || s.RoadHeightCells != 0;
+        var graded = road.HasDetails || s.RoadHeightCells != 0 || HasLevel;
         var hug = s.HugTerrain && !graded;
         var ground = Choice("L.ground", hug ? Icon.Hug : Icon.Graded, "Ground", ["Graded", "Hug Terrain"], hug ? 1 : 0, graded ? 1 : -1);
         g.Tooltip(graded
@@ -1738,6 +1745,11 @@ internal sealed partial class PlannerMode
     private void DrawHoverCard(float x, float y, float w, float h)
     {
         if (IsDraggingHandle || _layerMenu is not null || (PadOnMap ? _padAt : PointerOf(_g.Ui)) is not { } p) return;
+        if (_pickingLevel)
+        {
+            if (_levelAt is var (levelX, levelZ)) DrawTag(p, PickLevelTag(levelX, levelZ), x, y, w, h);
+            return;
+        }
         if (IsChoosing && _hoverKind != DragKind.PlotGateAdd && _under.Exists(IsSelected))
         {
             DrawNextTag(p, x, y, w, h);
@@ -1850,7 +1862,7 @@ internal sealed partial class PlannerMode
         g.Rect(x, y, w, 46, GameLook.Bar);
         g.Line(x, y, w, GameLook.Edge);
 
-        string position = "-", height = "-", surface = "Point at the map", near = "-";
+        string position = "-", height = "-", surface = "-", near = "-";
         Color surfaceColor = GameLook.Sub, nearColor = GameLook.Sub;
         if (map is not null && cell is { } c && map.TrySample(c.X, c.Z, out var elevation, out var material, out var flags))
         {
@@ -1866,6 +1878,8 @@ internal sealed partial class PlannerMode
             }
         }
 
+        DrawBuildLevel(s, x + w - LevelW, y, map is not null && !_building);
+        w -= LevelW;
         // Fixed places, so nothing jumps while the pointer moves.
         void Cell(float from, float to, string label, string value, Color color)
         {
@@ -1873,10 +1887,12 @@ internal sealed partial class PlannerMode
             var lw = g.Text(label, at, y + 22, 16, GameLook.Muted) + 8;
             g.Text(value, at + lw, y + 22, 17.5f, color, maxW: (w - 36) * (to - from) - lw - 12);
         }
-        Cell(0, 0.26f, "Position", position, position == "-" ? GameLook.Sub : GameLook.Ink);
-        Cell(0.26f, 0.43f, "Elevation", height, height == "-" ? GameLook.Sub : GameLook.Ink);
-        Cell(0.43f, 0.73f, "Surface", surface, surfaceColor);
-        Cell(0.73f, 1f, "Nearby", near, nearColor);
+        var narrow = w < 640; // no room for all of it
+        var (a, b, c1) = narrow ? (0.38f, 0.66f, 1f) : (0.28f, 0.49f, 0.76f);
+        Cell(0, a, "Position", position, position == "-" ? GameLook.Sub : GameLook.Ink);
+        Cell(a, b, "Elevation", height, height == "-" ? GameLook.Sub : GameLook.Ink);
+        Cell(b, c1, "Surface", surface, surfaceColor);
+        if (!narrow) Cell(c1, 1f, "Nearby", near, nearColor);
     }
 
     /// <summary>The marker within about a metre; landmarks win over trees.</summary>
@@ -1906,6 +1922,7 @@ internal sealed partial class PlannerMode
         if (_tab != PlannerTab.Map && Environment.TickCount64 - _partNoteAt < 4000) return _partNote;
         if (_tab != PlannerTab.Map)
             return _edited is { } changing ? $"Changes here go to {ItemName(changing)}" : _tab == PlannerTab.Interior ? "What lies inside new plots" : $"The style for new {ToolNames[(int)_tool].ToLowerInvariant()}";
+        if (_pickingLevel) return "Click the ground, or a road, canal, bridge or plot, to build at its elevation";
         if (_edited is { } item) return IsDraggingHandle ? $"Moving a point of {ItemName(item)}" : $"Editing {ItemName(item)}";
         if (IsChoosing) return "Click a road, canal, bridge or plot to select it";
         if (_tool == PlannerTool.Plots)
@@ -1998,6 +2015,7 @@ internal sealed partial class PlannerMode
             ];
         var in3D = Is3DViewActive(s);
         var drawing = _activeChain is not null || _activePlotPoints.Count > 0;
+        if (_pickingLevel) return [Mouse(_icons.MouseLeft, "Take this elevation", 0), Mouse(_icons.MouseRight, "Stop, drag to pan", 1), Mouse(_icons.MouseWheel, "Zoom", 2), Key("L", "Stop", 0), CloseHint() with { Keys = ["Esc"], Label = "Stop" }];
         if (_layerMenu is not null) return [Mouse(_icons.MouseLeft, "Select", 0), Key("Esc", "Close the list", 0)];
         if (IsChoosing)
         {
@@ -2025,6 +2043,7 @@ internal sealed partial class PlannerMode
         if (!IsEditing || IsJustDrawn) list.Add(Key("V", _tool == PlannerTool.Plots ? "Shape" : "Straight or curved", 5));
         if (!drawing) list.Add(Key("Alt", "Select", 2));
         list.Add(Key("G", "Grid", 9));
+        list.Add(Key("L", _buildLevel is null ? "Build level" : "Build level off", 7));
         if (in3D) list.Add(Key("Q", "Tilt", 6));
         list.Add(Key("M", in3D ? "2D" : "3D", 4));
         list.Add(Key("H", _panelsHidden ? "Show panels" : "Big map", 3));

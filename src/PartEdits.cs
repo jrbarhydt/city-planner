@@ -233,6 +233,7 @@ internal sealed partial class PlannerMode
                 if (part == PartFoundation)
                 {
                     plot.PadFoundationMaterial = old.PadFoundationMaterial;
+                    plot.FoundationCells = old.FoundationCells;
                     plot.ShoreCells = old.ShoreCells;
                     plot.Uneven = old.Uneven;
                     if (plot.IsPond) plot.Straight = old.Straight;
@@ -255,7 +256,7 @@ internal sealed partial class PlannerMode
         return part switch
         {
             PartPad => (material, d.Plot!.PadThicknessCells, d.Plot.CarvePadAbove, d.Plot.FillPadToGround, d.Plot.ElevationOffsetCells, d.Plot.WaterDownCells),
-            PartFoundation => (material, d.Plot!.FillPadToGround, d.Plot.ShoreCells, d.Plot.Uneven, d.Plot.IsPond && d.Plot.Straight),
+            PartFoundation => (material, d.Plot!.FillPadToGround, d.Plot.FoundationCells, d.Plot.ShoreCells, d.Plot.Uneven, d.Plot.IsPond && d.Plot.Straight),
             PartSteps => (material, d.Plot!.Steps, d.Plot.StepsInside),
             PartPiers => (material, d.Road!.Bridge!.PierSpacingCells, d.Road.Bridge.PierWidthCells),
             < PartWalk => d.Plot!.Walk!.Format(),
