@@ -30,6 +30,7 @@ public sealed class KeptItem
 {
     public bool Plot { get; set; }
     public string Style { get; set; } = "";
+    public string Name { get; set; } = "";
     /// <summary>The built item that it changes.</summary>
     public long Replaces { get; set; }
     public string Geometry { get; set; } = "";
@@ -124,8 +125,8 @@ internal sealed class PlanKeeper(RoadPlanner planner, RoadRecipes recipes, Plann
 
     private static List<KeptItem> ToKeep(IEnumerable<PlannedChain> chains, IEnumerable<PlannedPlot> plots) =>
     [
-        .. chains.Where(c => c.Chain.Points.Count >= 2).Select(c => new KeptItem { Style = c.StyleName, Replaces = c.ReplacingEntryId, Geometry = PlannerRegistry.Write(c) }),
-        .. plots.Where(p => p.Shape.Points.Count >= 3).Select(p => new KeptItem { Plot = true, Style = p.StyleName, Replaces = p.ReplacingEntryId, Geometry = PlannerRegistry.Write(p) }),
+        .. chains.Where(c => c.Chain.Points.Count >= 2).Select(c => new KeptItem { Style = c.StyleName, Name = c.Name, Replaces = c.ReplacingEntryId, Geometry = PlannerRegistry.Write(c) }),
+        .. plots.Where(p => p.Shape.Points.Count >= 3).Select(p => new KeptItem { Plot = true, Style = p.StyleName, Name = p.Name, Replaces = p.ReplacingEntryId, Geometry = PlannerRegistry.Write(p) }),
     ];
 
     private static bool IsAnyIn(BlueprintPreviewRequest plan, PlayerBase zone)
@@ -180,7 +181,7 @@ internal sealed class PlanKeeper(RoadPlanner planner, RoadRecipes recipes, Plann
         var plots = new List<PlannedPlot>();
         foreach (var kept in plan.Items)
         {
-            var item = PlannerRegistry.Read(kept.Plot, kept.Style, kept.Geometry);
+            var item = PlannerRegistry.Read(kept.Plot, kept.Style, kept.Name, kept.Geometry);
             // What it was to change may be gone by now. Then it's something new in that place.
             var replaces = kept.Replaces != 0 && registry.TryGetRecord(kept.Replaces, out _) ? kept.Replaces : 0;
             if (item?.Chain is { } chain)

@@ -43,6 +43,8 @@ public sealed class PlannedChain(RoadProfile profile, bool hugTerrain, RoadChain
     public bool HugTerrain { get; set; } = hugTerrain;
     public RoadChain Chain { get; } = chain;
     public string StyleName { get; set; } = styleName;
+    /// <summary>The name that a player gave it, or nothing.</summary>
+    public string Name { get; set; } = "";
     /// <summary>When non-zero, building this chain updates/replaces an existing built Network entry cleanly.</summary>
     public long ReplacingEntryId { get; set; } = replacingEntryId;
 
@@ -56,6 +58,9 @@ public sealed class PlannedChain(RoadProfile profile, bool hugTerrain, RoadChain
     /// there. Null: it follows the ground.</summary>
     public int? Level { get; set; } = level;
 
+    /// <summary>It stays at its elevation over its whole length, up to both ends.</summary>
+    public bool IsFlat => LevelEnds && Level is not null;
+
     /// <summary>It isn't simply on the ground: raised, sunken or at an elevation of its own.</summary>
     public bool IsRaised => HeightCells != 0 || Level is not null;
 
@@ -64,7 +69,7 @@ public sealed class PlannedChain(RoadProfile profile, bool hugTerrain, RoadChain
 
     public bool FollowsGround => HugTerrain && !IsRaised && !Profile.HasDetails;
 
-    public PlannedChain Clone() => new(Profile.Clone(), HugTerrain, Chain.Clone(), StyleName, ReplacingEntryId, HeightCells, LevelEnds, Level) { Reach = Reach };
+    public PlannedChain Clone() => new(Profile.Clone(), HugTerrain, Chain.Clone(), StyleName, ReplacingEntryId, HeightCells, LevelEnds, Level) { Reach = Reach, Name = Name };
 }
 
 /// <summary>One rasterized horizontal column belonging to a planned road, canal, or bridge cross-section.</summary>
@@ -861,7 +866,7 @@ internal static class RoadGeometry
     }
 
     /// <summary>
-    /// Gives roads that meet the same height there: a road takes the height of the ones built or drawn before it. A road that
+    /// Gives roads that meet the same height there: a road takes the height of the ones built or drawn before it, and of flat ones. A road that
     /// ends at another's centre line also reaches across its median. Bridges and canals have no entry.
     /// </summary>
     private static RoadLine?[] LineUpRoads(
@@ -869,18 +874,21 @@ internal static class RoadGeometry
     {
         var lines = new RoadLine?[planned.Count];
         for (var i = 0; i < planned.Count; i++) lines[i] = LineOf(planned[i], sampleSurfaceCellY, levels);
-        for (var i = 0; i < planned.Count; i++)
+        // Flat ones keep their height, and the others come to them.
+        var order = Enumerable.Range(0, planned.Count).OrderBy(i => levels && planned[i].IsFlat ? 0 : 1).ToArray();
+        for (var at = 0; at < order.Length; at++)
         {
+            var i = order[at];
             if (lines[i] is not { } line) continue;
-            for (var j = 0; j < i; j++)
-                if (lines[j] is { } earlier) MeetRoad(line, earlier, false, sampleSurfaceCellY, levels);
+            for (var j = 0; j < at; j++)
+                if (lines[order[j]] is { } earlier) MeetRoad(line, earlier, false, sampleSurfaceCellY, levels);
             for (var j = 0; meet is not null && j < meet.Count; j++)
                 if (LineOf(meet[j], sampleSurfaceCellY, levels: false) is { } there)
                 {
                     if (meet[j].Reach > 0) there.CutAt(meet[j].Reach);
                     MeetRoad(line, there, true, sampleSurfaceCellY, levels);
                 }
-            if (Raised(planned[i], levels)) Raise(planned, lines, i, sampleSurfaceCellY, levels, plots);
+            if (Raised(planned[i], levels)) Raise(planned, lines, order, at, sampleSurfaceCellY, levels, plots);
         }
         return lines;
     }
@@ -891,8 +899,9 @@ internal static class RoadGeometry
     /// Brings a road to its height above or below the ground. It keeps the height of the roads it meets, and leads to the
     /// ground at its ends, unless they are to stay level or something raised goes on there.
     /// </summary>
-    private static void Raise(IReadOnlyList<PlannedChain> planned, RoadLine?[] lines, int index, Func<int, int, float?> sampleSurfaceCellY, bool levels, IReadOnlyList<PlannedPlot>? plots)
+    private static void Raise(IReadOnlyList<PlannedChain> planned, RoadLine?[] lines, int[] order, int place, Func<int, int, float?> sampleSurfaceCellY, bool levels, IReadOnlyList<PlannedPlot>? plots)
     {
+        var index = order[place];
         const float nearCells = 12f;   // past what an end may stand on, like the edge of a plot
         const float slopeCells = 2f;   // more than that between the end and there isn't the slope of the ground
         var line = lines[index]!;
@@ -916,8 +925,8 @@ internal static class RoadGeometry
             if (meets.Exists(m => arc >= m.From - TouchCells && arc <= m.To + TouchCells)) continue;
             var at = line.Road.Chain.Points[end == 0 ? 0 : ^1];
             float? y = null;
-            for (var j = 0; j < index && y is null; j++)
-                if (Raised(planned[j], levels) && lines[j] is { } earlier) y = EndHeightAt(earlier, at);
+            for (var j = 0; j < place && y is null; j++)
+                if (Raised(planned[order[j]], levels) && lines[order[j]] is { } earlier) y = EndHeightAt(earlier, at);
             if (y is null && !line.Road.LevelEnds && !GoesOn(planned, lines, index, at, levels) && !(level is { } own && IsLevelAt(at, line.CellAt(end == 0 ? MathF.Min(6f, length) : MathF.Max(0f, length - 6f)), own + lift, sampleSurfaceCellY, plots))) y = Natural(arc);
             if (y is { } height) meets.Insert(end == 0 ? 0 : meets.Count, (arc, arc, height));
         }
@@ -1034,6 +1043,30 @@ internal static class RoadGeometry
             return a1 - a0 < 1e-3f ? y1 : y0 + (y1 - y0) * (arc - a0) / (a1 - a0);
         }
         return knots[^1].Y;
+    }
+
+    /// <summary>Whether two lines cross, or one ends on the other.</summary>
+    public static bool Touch(RoadChain a, RoadChain b)
+    {
+        var others = PiecesOf(b);
+        foreach (var p in PiecesOf(a))
+            foreach (var q in others)
+            {
+                if (MathF.Max(p.X0, p.X1) + TouchCells < MathF.Min(q.X0, q.X1) || MathF.Max(q.X0, q.X1) + TouchCells < MathF.Min(p.X0, p.X1) ||
+                    MathF.Max(p.Z0, p.Z1) + TouchCells < MathF.Min(q.Z0, q.Z1) || MathF.Max(q.Z0, q.Z1) + TouchCells < MathF.Min(p.Z0, p.Z1)) continue;
+                static float Side(float x0, float z0, float x1, float z1, float x, float z) => (x1 - x0) * (z - z0) - (z1 - z0) * (x - x0);
+                if (Side(p.X0, p.Z0, p.X1, p.Z1, q.X0, q.Z0) * Side(p.X0, p.Z0, p.X1, p.Z1, q.X1, q.Z1) <= 0 &&
+                    Side(q.X0, q.Z0, q.X1, q.Z1, p.X0, p.Z0) * Side(q.X0, q.Z0, q.X1, q.Z1, p.X1, p.Z1) <= 0) return true;
+                static float From(float x, float z, float x0, float z0, float x1, float z1)
+                {
+                    float dx = x1 - x0, dz = z1 - z0, all = dx * dx + dz * dz;
+                    var t = all > 0 ? Math.Clamp(((x - x0) * dx + (z - z0) * dz) / all, 0f, 1f) : 0f;
+                    return Hypot(x0 + dx * t - x, z0 + dz * t - z);
+                }
+                if (MathF.Min(MathF.Min(From(p.X0, p.Z0, q.X0, q.Z0, q.X1, q.Z1), From(p.X1, p.Z1, q.X0, q.Z0, q.X1, q.Z1)),
+                    MathF.Min(From(q.X0, q.Z0, p.X0, p.Z0, p.X1, p.Z1), From(q.X1, q.Z1, p.X0, p.Z0, p.X1, p.Z1))) <= TouchCells) return true;
+            }
+        return false;
     }
 
     private static bool AreNear(RoadPoint a, RoadPoint b) => Hypot(a.CellX - b.CellX, a.CellZ - b.CellZ) <= TouchCells;

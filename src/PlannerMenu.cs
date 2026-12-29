@@ -471,6 +471,7 @@ internal sealed partial class PlannerMode
         DrawPlannedPlotsOverlay(ui, s, map, drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, _tool == PlannerTool.Plots ? cursorCell : null);
         DrawPlannedRoadsOverlay(ui, s, map, drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, _tool != PlannerTool.Plots ? cursorCell : null);
 
+        DrawNames(map, f);
         DrawPadlocks(map, f);
 
         if (WorldCellToScreen(map, map.Snapshot.PlayerCellX, map.Snapshot.PlayerCellZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1, out var px, out var py))

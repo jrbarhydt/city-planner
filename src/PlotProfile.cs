@@ -69,6 +69,9 @@ public sealed class PlannedPlot(PlotProfile profile, PlotShape shape, string sty
     /// <summary>The style of its edge. What lies inside is in the profile.</summary>
     public string StyleName { get; set; } = profile.TakeInteriorFrom(styleName);
 
+    /// <summary>The name that a player gave it, or nothing.</summary>
+    public string Name { get; set; } = "";
+
     /// <summary>What it is called in lists: a pond by itself, a plot by its style and by what is special inside it.</summary>
     public string Label => Profile.IsPond ? Profile.Interior : Profile.Pond is null && Profile.Layout is null ? StyleName : $"{StyleName}, with {Profile.Interior.Replace($", {StyleVariant.SameName}", "")}";
 
@@ -79,7 +82,7 @@ public sealed class PlannedPlot(PlotProfile profile, PlotShape shape, string sty
     /// there. Null: it follows the ground.</summary>
     public int? Level { get; set; } = level;
 
-    public PlannedPlot Clone() => new(Profile.Clone(), Shape.Clone(), StyleName, ReplacingEntryId, Level);
+    public PlannedPlot Clone() => new(Profile.Clone(), Shape.Clone(), StyleName, ReplacingEntryId, Level) { Name = Name };
 }
 
 /// <summary>

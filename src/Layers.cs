@@ -346,6 +346,7 @@ internal sealed partial class PlannerMode
 
     private void OpenLayerMenu(Vector2 at, int x, int z)
     {
+        TakePieceName();
         _clicked = OpenUnder();
         var height = LevelAt(_under, x, z);
         if (_under.Count == 0 && height is null) return;
@@ -359,7 +360,10 @@ internal sealed partial class PlannerMode
     {
         _layerMenu = null;
         _layerInMenu = null;
+        _pieceNaming = null;
     }
+
+    private const float LayerMenuW = 392;
 
     private void DrawLayerMenu(PlannerClientConfig s)
     {
@@ -372,7 +376,7 @@ internal sealed partial class PlannerMode
         }
         var g = _g;
         var ui = g.Ui;
-        const float w = 392, rowH = 46;
+        const float w = LayerMenuW, rowH = 46;
         const float doH = 38;
         var things = LevelThings(menu);
         var top = menu.Layers.Count > 0 ? 46 + menu.Layers.Count * rowH : 0;
@@ -396,6 +400,7 @@ internal sealed partial class PlannerMode
 
         MapItem? inMenu = null, chosen = null;
         (long Entry, bool Locked)? turned = null;
+        var named = false;
         var at = y + 43;
         for (var i = 0; i < menu.Layers.Count; i++, at += rowH)
         {
@@ -403,10 +408,27 @@ internal sealed partial class PlannerMode
             var item = ItemOf(layer)!;
             var tool = ToolOf(item);
             var locked = IsLocked(layer);
-            const float side = 40;
-            var hit = g.Hit($"A.row.{i}", x + 6, at, w - 12 - side, rowH - 2);
+            const float side = 40, pen = 32;
+            var state = layer.Planned is null ? "" : ReplacingId(item) != 0 ? "Changed" : "Planned";
+            // What is planned has no padlock, unless the built one that it changes was locked in the meantime.
+            var entry = layer.Planned is null ? layer.Entry : FindNetworkItem(ReplacingId(item)) is { Locked: true } shut ? shut.EntryId : 0;
+            var lockW = entry != 0 ? side : 0;
+            if (_pieceNaming is { } naming && naming.Of == layer)
+            {
+                g.Icon(ToolIcons[(int)tool], x + 28, at + rowH / 2 - 1, 23, ToolColors[(int)tool]);
+                named = DrawPieceNaming(naming, x + 46, at + 5, w - 46 - 10);
+                if (named && g.ShowFocus) g.WantFocus($"A.name.{i}");
+                continue;
+            }
+            // The pencil first: it lies in the row.
+            var stateW = state.Length > 0 ? g.Measure(state, 15.5f) + 24 + lockW : side + 4;
+            var nameW = MathF.Min(g.Measure(ItemName(item), 18, bold: true), w - 48 - stateW - pen - 8);
+            var pencil = _building ? default : g.Hit($"A.name.{i}", x + 50 + nameW, at + 3, pen, rowH - 8);
+            if (!_building) g.Tooltip("Rename");
+            // With a controller there are no two buttons in one place.
+            var hit = g.Hit($"A.row.{i}", x + 6, at, g.Pad || g.ShowFocus ? 42 + nameW : w - 12 - side, rowH - 2);
             if (locked) g.Tooltip("Unlock it to select it");
-            if (hit.Hovered || hit.Focused)
+            if (hit.Hovered || hit.Focused || pencil.Hovered || pencil.Focused)
             {
                 inMenu = layer;
                 g.Rect(x + 6, at, w - 12 - side, rowH - 2, GameLook.Hover);
@@ -414,15 +436,15 @@ internal sealed partial class PlannerMode
             if (hit.Focused) g.Outline(x + 6, at, w - 12 - side, rowH - 2, GameLook.Gold, 2);
             if (IsSelected(layer)) g.Rect(x + 6, at, 4, rowH - 2, GameLook.Gold);
             g.Icon(ToolIcons[(int)tool], x + 28, at + rowH / 2 - 1, 23, locked ? ToolColors[(int)tool].WithAlpha(110) : ToolColors[(int)tool]);
-            var used = g.Text(ItemName(item), x + 48, at + rowH / 2 - 1, 18, locked ? GameLook.Muted : GameLook.Ink, bold: true) + 10;
-            var state = layer.Planned is null ? "" : ReplacingId(item) != 0 ? "Changed" : "Planned";
-            // What is planned has no padlock, unless the built one that it changes was locked in the meantime.
-            var entry = layer.Planned is null ? layer.Entry : FindNetworkItem(ReplacingId(item)) is { Locked: true } shut ? shut.EntryId : 0;
-            var lockW = entry != 0 ? side : 0;
-            var stateW = state.Length > 0 ? g.Text(state, x + w - 14 - lockW, at + rowH / 2 - 1, 15.5f, GameLook.Gold, align: 1) + 10 + lockW : side + 4;
+            g.Text(ItemName(item), x + 48, at + rowH / 2 - 1, 18, locked ? GameLook.Muted : GameLook.Ink, bold: true, maxW: nameW + 1);
+            if (!_building) g.Icon(Icon.Edit, x + 50 + nameW + pen / 2, at + rowH / 2 - 1, 17, pencil.Hovered || pencil.Focused ? GameLook.Ink : GameLook.Caption);
+            if (pencil.Focused) g.Outline(x + 50 + nameW, at + 3, pen, rowH - 8, GameLook.Gold, 2);
+            if (pencil.Clicked) StartNaming(layer);
+            g.Text(state, x + w - 14 - lockW, at + rowH / 2 - 1, 15.5f, GameLook.Gold, align: 1);
             var style = (item as PlannedChain)?.StyleName ?? ((PlannedPlot)item).Label;
             if (LevelOf(item) is { } own) style = $"{LevelText(own)}, {style}";
-            g.Text(style, x + 48 + used, at + rowH / 2 - 1, 16, GameLook.Muted, maxW: w - 48 - used - stateW - 10);
+            var room = w - 50 - nameW - pen - 4 - stateW;
+            if (room > 40) g.Text(style, x + 54 + nameW + pen, at + rowH / 2 - 1, 16, GameLook.Muted, maxW: room);
             if (hit.Clicked && !locked) chosen = layer;
             if (entry == 0) continue;
 
@@ -461,11 +483,21 @@ internal sealed partial class PlannerMode
         ui.EndChild();
         _layerInMenu = inMenu;
 
+        if (_typing is not null) return; // the letters lie over it
+        var outside = _pressed && !PointerIn(x, y, w, h);
+        if (named || outside || chosen is not null || wanted is not null || turned is not null) TakePieceName();
         if (turned is var (turnedEntry, on)) SetLocked(turnedEntry, on);
-        else if (chosen is not null || wanted is not null) (_layerMenu, _layerInMenu) = (null, null);
-        else if (_pressed && !PointerIn(x, y, w, h)) CloseLayerMenu();
+        else if (chosen is not null || wanted is not null || outside) CloseLayerMenu();
         if (chosen is { } select) Select(select);
         else wanted?.Invoke();
+    }
+
+    /// <summary>A line of the menu. A long name is cut, not what comes after it.</summary>
+    private string LineWith(string before, string name, string after)
+    {
+        var shown = name;
+        for (var most = name.Length - 1; most > 4 && _g.Measure(before + shown + after, 17.5f) > LayerMenuW - 38; most--) shown = Names.Cut(name, most) + "\u2026";
+        return before + shown + after;
     }
 
     /// <summary>What the menu can do with elevations.</summary>
@@ -473,15 +505,15 @@ internal sealed partial class PlannerMode
     {
         var things = new List<(string Label, Action Do)>();
         if (_building) return things;
-        if (menu.At is { } at && at.Level != _buildLevel) things.Add(("Use as build level", () => SetBuildLevel(at.Level)));
+        if (menu.At is { } at && at.Level != _buildLevel) things.Add(("Set build level here", () => SetBuildLevel(at.Level)));
         // Of what is selected, else of what is on top.
         var open = menu.Layers.FindAll(l => !IsLocked(l) && ItemOf(l) is not null);
         if (open.Count > 0)
         {
             var layer = open.Exists(IsSelected) ? open.Find(IsSelected) : open[0];
             var item = ItemOf(layer)!;
-            if (_buildLevel is { } level && LevelOf(item) != level) things.Add(($"Set {ItemName(item)} to the build level", () => MoveToLevel(layer, level)));
-            if (LevelOf(item) is not null) things.Add(($"Set {ItemName(item)} back to the ground", () => MoveToLevel(layer, null)));
+            if (_buildLevel is { } level && LevelOf(item) != level) things.Add((LineWith("Set ", ItemName(item), " to build level"), () => MoveToLevel(layer, level)));
+            if (LevelOf(item) is not null) things.Add((LineWith("Set ", ItemName(item), " back to the ground"), () => MoveToLevel(layer, null)));
         }
         if (menu.At is { } here && UnbuiltPlans() is { Count: > 0 } plans && plans.Exists(p => LevelOf(p) != here.Level)) things.Add(("Set all plans to this elevation", () => MovePlansTo(here.Level)));
         return things;
@@ -508,7 +540,7 @@ internal sealed partial class PlannerMode
             y += Math.Max(34, high) + 16;
         }
         Line(_icons.MouseLeft, "Click", UiPadButton.FaceBottom, g.Pad ? "Select what is on top. Press again for what is below it." : "Select what is on top. Click again for what is below it.");
-        Line(_icons.MouseRight, "Right", UiPadButton.FaceTop, "List all that is there. You can lock it there, and set its elevation.");
+        Line(_icons.MouseRight, "Right", UiPadButton.FaceTop, "List all that is there. You can name it, lock it and set its elevation there.");
         if (!g.Pad) Line(null, "Alt", UiPadButton.View, "Hold it to select while you draw.");
 
         if (g.Button("L.draw", LeftX, last, LeftW, 44, $"Draw {ToolNames[(int)_tool]}", icon: ToolIcons[(int)_tool], key: "T")) SetSelectMode(s, false);

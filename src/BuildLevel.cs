@@ -94,6 +94,19 @@ internal sealed partial class PlannerMode
         return map.SampleWorldSurfaceCellY(x, z) is { } ground ? new(LevelOver(ground), "the ground") : null;
     }
 
+    /// <summary>How high it is where a road starts, for one that stays that high. Its own height isn't in it.</summary>
+    private int? FloorAtStart(PlannedChain road)
+    {
+        if (_map is not { } map || road.Chain.Points.Count == 0) return null;
+        var (x, z) = (road.Chain.Points[0].CellX, road.Chain.Points[0].CellZ);
+        if (FindNetworkItem(road.ReplacingEntryId) is { Chain: { } built } item && FloorOf(new(null, item.EntryId), map, x, z) is { } floor)
+            return built.Level is not null || built.LevelEnds ? floor - built.HeightCells : floor;
+        var there = new List<MapItem>();
+        FindLayers(x, z, 0.5f, there);
+        there.RemoveAll(l => l.Planned is PlannedChain c && (ReferenceEquals(c, road) || _line.Contains(c)));
+        return LevelAt(there, x, z)?.Level;
+    }
+
     private int? FloorOf(MapItem layer, DecodedMap map, int x, int z)
     {
         switch (ItemOf(layer))
@@ -176,10 +189,14 @@ internal sealed partial class PlannerMode
 
     private static int? LevelOf(object? item) => item is PlannedChain chain ? chain.Level : (item as PlannedPlot)?.Level;
 
-    private static void GiveLevel(object item, int? level)
+    private void GiveLevel(object item, int? level)
     {
-        if (item is PlannedChain chain) chain.Level = level;
-        else if (item is PlannedPlot plot) plot.Level = level;
+        if (item is PlannedPlot plot) plot.Level = level;
+        if (item is not PlannedChain chain) return;
+        if (level is null ? chain.IsFlat : chain.Level is null && chain.HeightCells == 0) chain.LevelEnds = false;
+        if (level is not null) chain.HugTerrain = false;
+        chain.Level = level;
+        if (ReferenceEquals(item, _edited) && ToolOf(item) == PlannerTool.Roads) LoadGround(config.Value, chain);
     }
 
     /// <summary>Whether the build level, or the own one of what is selected, decides instead of the ground.</summary>

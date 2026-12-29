@@ -441,7 +441,7 @@ internal sealed partial class PlannerMode
         PlannerTool.Plots => s.CurrentPlotProfile,
         PlannerTool.Canals => string.Join(";", s.CurrentCanalBoxes) + s.SealCanalEnds + s.CanalHeightCells,
         PlannerTool.Bridges => string.Join(";", s.CurrentBridgeBoxes) + BridgeSpec.FromConfig(s).Format(),
-        _ => string.Join(";", s.CurrentBoxes) + s.HugTerrain + s.RoadHeightCells + s.RoadLevelEnds,
+        _ => string.Join(";", s.CurrentBoxes) + s.HugTerrain + s.RoadHeightCells + s.RoadLevelEnds + s.RoadFlat,
     } + ActiveName(s, tool);
 
     /// <summary>Every frame of the Details page: notices a finished change and keeps what was there before it.</summary>

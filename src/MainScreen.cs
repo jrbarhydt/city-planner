@@ -240,6 +240,11 @@ internal sealed partial class PlannerMode
             _rowNaming = null; // and so does the style
             return true;
         }
+        if (esc && _pieceNaming is { Typing: true })
+        {
+            _pieceNaming = null;
+            return true;
+        }
         if (!canClose || typing) return true;
         if (close)
         {
@@ -741,7 +746,7 @@ internal sealed partial class PlannerMode
         {
             g.Rect(LeftX, y, LeftW, 39, GameLook.Gold);
             g.Icon(Icon.Edit, LeftX + 24, y + 19, 21, GameLook.FocusInk);
-            g.Text($"Editing {ItemName(item)}", LeftX + 43, y + 19, 19, GameLook.FocusInk, bold: true);
+            g.Text($"Editing {ItemName(item)}", LeftX + 43, y + 19, 19, GameLook.FocusInk, bold: true, maxW: LeftW - 43 - 128);
             var right = LeftX + LeftW - 13;
             if (_tab == PlannerTab.Map && IsOnlyUntouched(item) && !_building)
             {
@@ -965,7 +970,7 @@ internal sealed partial class PlannerMode
             var height = HeightFor(s, _tool);
             var raise = Step("L.height", Icon.Offset, "Height", $"{height * 0.5f:+0.#;-0.#;0} m", height > PlannedChain.MinHeightCells, height < PlannedChain.MaxHeightCells);
             var stay = -1;
-            if (kind == DetailsKind.Road && (height != 0 || HasLevel))
+            if (kind == DetailsKind.Road && height != 0 && !s.RoadFlat && !HasLevel)
             {
                 stay = Choice("L.levelends", Icon.Slope, "Ends", ["Ramp", "Level"], s.RoadLevelEnds ? 1 : 0);
                 g.Tooltip("Ramp leads to the ground. Level stays at the height, to go on from there.");
@@ -1016,15 +1021,15 @@ internal sealed partial class PlannerMode
             return y;
         }
 
-        var graded = road.HasDetails || s.RoadHeightCells != 0 || HasLevel;
-        var hug = s.HugTerrain && !graded;
-        var ground = Choice("L.ground", hug ? Icon.Hug : Icon.Graded, "Ground", ["Graded", "Hug Terrain"], hug ? 1 : 0, graded ? 1 : -1);
-        g.Tooltip(graded
-            ? "Only a plain road at the height of the ground can hug the terrain. Others are always graded."
-            : "Graded makes an even slope between the points. Hug Terrain follows the ground.");
+        var notAlong = road.HasDetails || s.RoadHeightCells != 0;
+        var lies = s.RoadFlat ? 2 : s.HugTerrain && !notAlong ? 1 : 0;
+        var ground = Choice("L.ground", lies switch { 1 => Icon.Hug, 2 => Icon.Elevation, _ => Icon.Graded }, "Ground", ["Slope", "Contour", "Flat"], lies, notAlong ? 1 : -1);
+        g.Tooltip(notAlong
+            ? "Slope: even between the points. Flat: one elevation. Contour is only for plain roads at height 0."
+            : "Slope: even between the points. Contour: along the ground. Flat: one elevation.");
         if (ground >= 0)
         {
-            s.HugTerrain = ground == 1;
+            (s.HugTerrain, s.RoadFlat) = (ground == 1, ground == 2);
             _styleEditedSinceSelect = true;
             SaveConfigLater();
         }
@@ -1569,7 +1574,7 @@ internal sealed partial class PlannerMode
 
     // ---- what the map shows ----
 
-    private const int LayerCount = 6;
+    private const int LayerCount = 7;
     private DecodedMap? _countedMap;
     private int _trees, _landmarks, _crops, _rocks;
 
@@ -1591,10 +1596,11 @@ internal sealed partial class PlannerMode
     private (ArtPiece Icon, string Name, string Tip, int Count, bool On) Layer(PlannerClientConfig s, int i) => i switch
     {
         0 => (Icon.Network, "Network", "What you have built with City Planner. The Select tool changes it.", _networkItems.Count, s.ShowNetwork),
-        1 => (Icon.Trees, "Trees", "Trees and saplings", _trees, s.ShowTrees),
-        2 => (Icon.Landmarks, "Landmarks", "Flame Altar, workstations, chests, beds and feeders", _landmarks, s.ShowLandmarks),
-        3 => (Icon.Crops, "Crops", "What you have planted", _crops, s.ShowCrops),
-        4 => (Icon.Rocks, "Rocks and Ruins", "Boulders, giant mushrooms, ruined trees and crystals", _rocks, s.ShowObstacles),
+        1 => (Icon.Names, "Names", "The names you gave in the Select tool's right-click list", Named().Count(), s.ShowNames),
+        2 => (Icon.Trees, "Trees", "Trees and saplings", _trees, s.ShowTrees),
+        3 => (Icon.Landmarks, "Landmarks", "Flame Altar, workstations, chests, beds and feeders", _landmarks, s.ShowLandmarks),
+        4 => (Icon.Crops, "Crops", "What you have planted", _crops, s.ShowCrops),
+        5 => (Icon.Rocks, "Rocks and Ruins", "Boulders, giant mushrooms, ruined trees and crystals", _rocks, s.ShowObstacles),
         _ => (Icon.Hazards, "Hazards", "Lava and Shroud lava", -1, s.ShowHazards),
     };
 
@@ -1603,10 +1609,11 @@ internal sealed partial class PlannerMode
         switch (i)
         {
             case 0: s.ShowNetwork = !s.ShowNetwork; break;
-            case 1: s.ShowTrees = !s.ShowTrees; break;
-            case 2: s.ShowLandmarks = !s.ShowLandmarks; break;
-            case 3: s.ShowCrops = !s.ShowCrops; break;
-            case 4: s.ShowObstacles = !s.ShowObstacles; break;
+            case 1: s.ShowNames = !s.ShowNames; break;
+            case 2: s.ShowTrees = !s.ShowTrees; break;
+            case 3: s.ShowLandmarks = !s.ShowLandmarks; break;
+            case 4: s.ShowCrops = !s.ShowCrops; break;
+            case 5: s.ShowObstacles = !s.ShowObstacles; break;
             default:
                 s.ShowHazards = !s.ShowHazards;
                 RequestBaseMapRerender();
@@ -1651,7 +1658,9 @@ internal sealed partial class PlannerMode
         // The same layers as in Map Options, one click away.
         const float stripW = 64;
         float sx = right - 16 - stripW, sy = y + 82;
-        var stripH = 36 + LayerCount * 56f;
+        // Closer together where the map is low.
+        var each = Math.Clamp(MathF.Floor((y + h - 9 - sy - 36) / LayerCount), 50, 56);
+        var stripH = 36 + LayerCount * each;
         if (sy + stripH < y + h - 8)
         {
             CoverMap(sx, sy, stripW, stripH);
@@ -1661,7 +1670,7 @@ internal sealed partial class PlannerMode
             for (var i = 0; i < LayerCount; i++)
             {
                 var (icon, name, _, count, on) = Layer(s, i);
-                float bx = sx + 8, by = sy + 34 + i * 56;
+                float bx = sx + 8, by = sy + 34 + i * each;
                 var hit = g.Hit($"M.layer.{i}", bx, by, 48, 50);
                 g.Tooltip(on ? $"Hide {name}" : $"Show {name}");
                 g.Rect(bx, by, 48, 50, hit.Hovered ? GameLook.On : on ? GameLook.Panel : GameLook.Field);

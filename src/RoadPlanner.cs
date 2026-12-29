@@ -294,6 +294,14 @@ internal sealed partial class RoadPlanner(
         return null;
     }
 
+    /// <summary>Gives a built item another name. Gives the reason when that can't be.</summary>
+    public string? RenameNetworkItem(Player player, NetworkRenameRequest req)
+    {
+        if (player.Position is not { } pos || FindBase(pos) is null) return "Stand inside a Flame Altar base to edit built items.";
+        if (Refusal(player.Entity, pos) is { } refusal) return refusal;
+        return registry.SetName(req.EntryId, req.Name) ? null : "That built item is no longer in the registry.";
+    }
+
     public async Task<RoadBuildResult> RemoveNetworkItemAsync(Player player, NetworkRemoveRequest req)
     {
         if (!Build.Available || Build.Grid is not { } grid)
@@ -1529,6 +1537,8 @@ internal sealed partial class RoadPlanner(
         var paidCells = buildPatches && !creative ? new List<PaidCell>() : null;
         var patches = buildPatches ? new BuildPatchSet(grid) : null;
         var colWrites = new Dictionary<int, (Voxel Voxel, int OwnerSlot)>(32);
+        var openAbove = chains.Select(c => c.Level is not null || (RoadGeometry.IsPlainRoad(c.Profile) &&
+            chains.Concat(beside).Any(o => o.Level is not null && RoadGeometry.IsPlainRoad(o.Profile) && RoadGeometry.Touch(c.Chain, o.Chain)))).ToArray();
         var plotColumn = new PlotColumn();
         var waterCols = buildPatches ? new List<(int X, int Z, int YMin, int YMax)>() : null;
         // Where a player built: that column is left as it is, up to this height. In the way are those that are seen.
@@ -1991,10 +2001,10 @@ internal sealed partial class RoadPlanner(
                 (underCarveLo, underCarveHi) = (plotUnderLo, plotUnderHi);
             }
 
-            if (anyWork && (primaryOwnerSlot >= 0 ? chains[primaryOwnerSlot].Level is not null
+            if (anyWork && (primaryOwnerSlot >= 0 ? openAbove[primaryOwnerSlot]
                     : primaryOwnerSlot != int.MinValue && plots[-primaryOwnerSlot - 1] is { Level: not null, Profile.CarvePadAbove: true }))
             {
-                // What is built at an elevation of its own can lie deep in a hill: the ground over it goes, up to the sky or to a building.
+                // What is built at an elevation of its own can lie deep in a hill, and a road goes down to one like that: the ground over it goes, up to the sky or to a building.
                 var top = carveHi;
                 foreach (var (y, entry) in colWrites)
                     if (entry.Voxel.Material != 0) top = Math.Max(top, y);

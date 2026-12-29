@@ -618,7 +618,7 @@ internal static class BlueprintWire
         {
             var pc = list[i];
             RoadWire.WriteProfile(w, pc.Profile);
-            w.Bool(pc.HugTerrain).Text(pc.StyleName, Names.MaxStyleSent).Int64(pc.ReplacingEntryId).Int32(pc.HeightCells).Bool(pc.LevelEnds).Int32(pc.Reach).Int32(pc.Level ?? NoLevel);
+            w.Bool(pc.HugTerrain).Text(pc.StyleName, Names.MaxStyleSent).Int64(pc.ReplacingEntryId).Int32(pc.HeightCells).Bool(pc.LevelEnds).Int32(pc.Reach).Int32(pc.Level ?? NoLevel).Text(pc.Name, Names.MaxPartSent);
             var ptCount = Math.Min(pc.Chain.Points.Count, RoadWire.MaxPointsPerChain);
             w.UInt16((ushort)ptCount);
             for (var j = 0; j < ptCount; j++)
@@ -648,6 +648,7 @@ internal static class BlueprintWire
             var levelEnds = r.Bool();
             var reach = Math.Max(PlannedChain.NotYet, r.Int32());
             var level = ReadLevel(ref r);
+            var name = Names.OfPiece(r.String(Names.MaxPartSent));
             var ptCount = Math.Min((int)r.UInt16(), RoadWire.MaxPointsPerChain);
             var pts = new List<RoadPoint>(ptCount);
             for (var j = 0; j < ptCount; j++)
@@ -656,7 +657,7 @@ internal static class BlueprintWire
             var ctrls = new List<RoadPoint?>(segCount);
             for (var j = 0; j < segCount; j++)
                 ctrls.Add(r.Bool() ? new RoadPoint(r.Int32(), r.Int32()) : null);
-            list.Add(new PlannedChain(prof, hug, new RoadChain(pts, ctrls), style, replacingId, prof.IsBridge ? 0 : height, levelEnds, level) { Reach = reach });
+            list.Add(new PlannedChain(prof, hug, new RoadChain(pts, ctrls), style, replacingId, prof.IsBridge ? 0 : height, levelEnds, level) { Reach = reach, Name = name });
         }
         return list;
     }
@@ -669,7 +670,7 @@ internal static class BlueprintWire
         {
             var pp = list[i];
             PlotWire.WriteProfile(w, pp.Profile);
-            w.Text(pp.StyleName, Names.MaxStyleSent).Int64(pp.ReplacingEntryId).Bool(pp.Shape.IsRectangle).String(pp.Shape.FormatGates()).Int32(pp.Level ?? NoLevel);
+            w.Text(pp.StyleName, Names.MaxStyleSent).Int64(pp.ReplacingEntryId).Bool(pp.Shape.IsRectangle).String(pp.Shape.FormatGates()).Int32(pp.Level ?? NoLevel).Text(pp.Name, Names.MaxPartSent);
             var ptCount = Math.Min(pp.Shape.Points.Count, PlotWire.MaxPointsPerPlot);
             w.UInt16((ushort)ptCount);
             for (var j = 0; j < ptCount; j++)
@@ -689,11 +690,12 @@ internal static class BlueprintWire
             var isRect = r.Bool();
             var gates = PlotShape.ParseGates(r.String(200));
             var level = ReadLevel(ref r);
+            var name = Names.OfPiece(r.String(Names.MaxPartSent));
             var ptCount = Math.Min((int)r.UInt16(), PlotWire.MaxPointsPerPlot);
             var pts = new List<RoadPoint>(ptCount);
             for (var j = 0; j < ptCount; j++)
                 pts.Add(new RoadPoint(r.Int32(), r.Int32()));
-            list.Add(new PlannedPlot(prof, new PlotShape(isRect, pts, gates), style, replacingId, level));
+            list.Add(new PlannedPlot(prof, new PlotShape(isRect, pts, gates), style, replacingId, level) { Name = name });
         }
         return list;
     }
@@ -883,6 +885,13 @@ public sealed record NetworkLockRequest(long EntryId, bool Locked) : INetMessage
 {
     public void Encode(NetWriter w) => w.Int64(EntryId).Bool(Locked);
     public static NetworkLockRequest Decode(ref NetReader r) => new(r.Int64(), r.Bool());
+}
+
+/// <summary>Player to server: another name for a built item. Nothing: it goes by its number again.</summary>
+public sealed record NetworkRenameRequest(long EntryId, string Name) : INetMessage<NetworkRenameRequest>
+{
+    public void Encode(NetWriter w) => w.Int64(EntryId).Text(Name, Names.MaxPartSent);
+    public static NetworkRenameRequest Decode(ref NetReader r) => new(r.Int64(), Names.OfPiece(r.String(Names.MaxPartSent)));
 }
 
 /// <summary>Server to player: a short message for the menu or toast.</summary>

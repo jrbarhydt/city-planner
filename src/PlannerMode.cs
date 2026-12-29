@@ -21,6 +21,7 @@ internal sealed partial class PlannerMode(
     Action<RoadUndoRequest> requestUndo,
     Action<ShoppingPin> requestPin,
     Action<NetworkLockRequest> requestLock,
+    Action<NetworkRenameRequest> requestRename,
     Action<Action> onTick) : IDisposable
 {
     private const int PanBitW = 1 << 0;
@@ -1221,8 +1222,8 @@ internal sealed partial class PlannerMode(
             var chain = new RoadChain();
             chain.Points.Add(pt);
             var prof = ActiveProfile(s).Clone();
-            var hug = _tool == PlannerTool.Roads && s.HugTerrain && !prof.HasDetails;
-            _activeChain = new PlannedChain(prof, hug, chain, StyleLabel(s, _tool), heightCells: HeightFor(s, _tool), levelEnds: _tool == PlannerTool.Roads && s.RoadLevelEnds, level: _buildLevel);
+            _activeChain = new PlannedChain(prof, false, chain, StyleLabel(s, _tool), heightCells: HeightFor(s, _tool), level: _buildLevel);
+            if (_tool == PlannerTool.Roads) GiveGround(s, _activeChain);
             _chains.Add(_activeChain);
             _line.Clear();
             _line.Add(_activeChain);
