@@ -11,6 +11,7 @@ An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what t
   - *Later:* a floor that isn't leveled ("Natural Ground"), and trees.
 - **Material review:** Go through the materials of every road, canal, bridge, plot and interior in the game, by hand: the variants that are a style's own and the biome ones. What isn't right gets changed in the styles afterwards.
   - *A list of materials for each biome* (made): a page with every block under its biome, the styles and parts that use it now, and the ones that nothing uses yet. Which block belongs where is in `review/biomes.txt`, to be changed by hand.
+  - *A second page with every build* (made): a picture of each variant with the blocks of its parts, where other blocks can be chosen, those of its biome first.
   - *A filter by biome in the material list* (built, temporary): it is there while `review/biomes.txt` lies in the mod's folder. A release leaves that file out. After the review the filter and the file can go.
   - *Known so far:* the game gives all but one of the 131 blocks a tier from 1 to 7: Springlands, then Revelwood and Blackmire together, Nomad Highlands, Kindlewastes, Albaneve Summits, Veilwater Basin and Cinder's Cradle. The two in one tier have to be told apart by hand, and so do the blocks that suit more than one biome.
 - **Find a route:** Click where a road starts and ends, and get a curved road that goes around buildings, water and steep ground, to change by hand afterwards. The map already knows heights, buildings and water.
