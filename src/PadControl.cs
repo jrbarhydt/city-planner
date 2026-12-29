@@ -357,7 +357,7 @@ internal sealed partial class PlannerMode
     /// <summary>What to do, in the words for the device in use.</summary>
     private string Tell(string text) => !_g.Pad ? text : text
         .Replace("Right-click", "Press B").Replace("right-click", "press B")
-        .Replace("Click the map to", "Press A to").Replace("Click to", "Press A to").Replace("Click again for", "Press A for")
+        .Replace("Click the map to", "Press A to").Replace("Click to", "Press A to").Replace("Click again to", "Press A to")
         .Replace("Click where", "Press A where").Replace("click where", "press A where")
         .Replace("Click ", "Press A on ").Replace("click ", "press A on ")
         .Replace("Drag to", "Hold A to").Replace("Drag ", "Hold A to drag ");

@@ -23,6 +23,7 @@ internal sealed partial class GameLook : IDisposable
     public static readonly Color Ok = Rgb(0xa1d59d), Info = Rgb(0xa7d5ed), Warn = Rgb(0xffe09b), Bad = Rgb(0xff9c99);
     public static readonly Color ButtonInk = Rgb(0xfff1ba), DangerInk = Rgb(0xffaeae), Caption = Rgb(0xd9bc8a), Divider = Rgb(0x84806e);
     public static readonly Color Tip = Rgb(0x191e2d), TipEdge = Rgb(0xad9671), Key = Rgb(0xdadbd6), KeyShade = Rgb(0xa7a9a9), KeyInk = Rgb(0x222634);
+    public static readonly Color MapEdge = new(16, 19, 27, 225), MapWater = Rgb(0xb4dcf5), MapPlot = Rgb(0xdcebb9);
     public static readonly Color StepTop = Rgb(0x50515f), StepBottom = Rgb(0x3c3d4c), StepEdge = Rgb(0x858270);
 
     private readonly Dictionary<(ArtPiece Piece, float Edge), UiNineSliceOptions> _slices = [];
@@ -276,6 +277,16 @@ internal sealed partial class GameLook : IDisposable
         return w;
     }
 
+    /// <summary>Text on the map without a box: a dark edge around the letters keeps it readable on any ground.</summary>
+    public void MapText(string text, float x, float cy, float size, Color color)
+    {
+        var o = MathF.Max(1f, MathF.Round(1.6f * K)) / K;
+        for (var dx = -1; dx <= 1; dx++)
+            for (var dy = -1; dy <= 1; dy++)
+                if (dx != 0 || dy != 0) Text(text, x + dx * o, cy + dy * o, size, MapEdge, bold: true);
+        Text(text, x, cy, size, color, bold: true);
+    }
+
     // ---- controls ----
 
     public void Place(float px, float py)
@@ -324,6 +335,21 @@ internal sealed partial class GameLook : IDisposable
         }
         using (_ui.FontSize(Px(19)))
             _ui.Tooltip(text);
+    }
+
+    /// <summary>What something of more than one part is for: shows wherever the pointer is on it. After its parts, which would lose
+    /// the pointer to it.</summary>
+    /// <param name="id">What has the focus with a controller.</param>
+    public void TipArea(string id, float x, float y, float w, float h, string text)
+    {
+        if (Inert || text.Length == 0) return;
+        if (!Pad)
+        {
+            Place(Px(x), Px(y));
+            _ui.Selectable("##" + id + ".tip", false, Math.Max(1f, Px(w)), Math.Max(1f, Px(h)));
+        }
+        _lastId = id;
+        Tooltip(text);
     }
 
     /// <summary>The focus is on this control.</summary>
@@ -415,7 +441,7 @@ internal sealed partial class GameLook : IDisposable
     private float PartWidth(string label, bool icon) => MathF.Ceiling(Measure(label, 17, bold: true)) + 18 + (icon ? 26 : 0);
 
     /// <summary>One choice of a few, side by side. Returns the one clicked, or -1.</summary>
-    public int Segment(string id, float x, float y, float h, string[] labels, int chosen, ArtPiece[]? icons = null, int disabled = -1)
+    public int Segment(string id, float x, float y, float h, string[] labels, int chosen, ArtPiece[]? icons = null, int disabled = -1, string tip = "")
     {
         var w = SegmentWidth(labels, icons);
         Rect(x, y, w, h, Field);
@@ -436,6 +462,7 @@ internal sealed partial class GameLook : IDisposable
         {
             var pw = PartWidth(labels[i], icons is not null);
             var hit = Hit($"{id}.{i}", at, y, pw, h, i != disabled);
+            if (tip.Length > 0) Tooltip(tip);
             var on = i == chosen;
             if (on || hit.Hovered) Rect(at, y, pw, h, on ? On : Hover);
             if (on) Rect(at, y + h - 3, pw, 3, TabRule);
@@ -457,28 +484,32 @@ internal sealed partial class GameLook : IDisposable
 
     /// <summary>Minus, a value, plus. Returns -1, 0 or 1.</summary>
     /// <param name="arrows">For a choice out of a list: left and right.</param>
-    public int Stepper(string id, float x, float y, float w, float h, string value, bool canLess, bool canMore, bool arrows = false)
+    public int Stepper(string id, float x, float y, float w, float h, string value, bool canLess, bool canMore, bool arrows = false, string tip = "")
     {
         var result = TakeNudge(id);
         if (TakePress(id)) result = 1;
         if (result < 0 ? !canLess : !canMore) result = 0;
         if (IconButton($"{id}.less", x, y, 36, h, arrows ? CityPlanner.Icon.Left : CityPlanner.Icon.Minus, enabled: canLess, size: arrows ? 16 : 20)) result = -1;
+        if (tip.Length > 0) Tooltip(tip);
         Rect(x + 36, y, w - 72, h, Field);
         Line(x + 36, y, w - 72, FieldEdge);
         Line(x + 36, y + h - 1, w - 72, FieldEdge);
         Text(value, x + w / 2, y + h / 2 - 1, 18, Ink, align: 0.5f, maxW: w - 76);
         if (IconButton($"{id}.more", x + w - 36, y, 36, h, arrows ? CityPlanner.Icon.Right : CityPlanner.Icon.Plus, enabled: canMore, size: arrows ? 16 : 20)) result = 1;
+        if (tip.Length > 0) Tooltip(tip);
+        TipArea(id, x + 36, y, w - 72, h, tip);
         return result;
     }
 
     /// <summary>A bar to drag, with its value beside it. Returns the value it has then.</summary>
-    public int Slider(string id, float x, float y, float w, float h, int value, int most, string text)
+    public int Slider(string id, float x, float y, float w, float h, int value, int most, string text, string tip = "")
     {
         const float textW = 50;
         var bar = w - textW;
         var next = Math.Clamp(value + TakeNudge(id), 0, most);
         if (TakePress(id)) next = value < most ? value + 1 : 0;
         var hit = Hit($"{id}.bar", x, y, bar, h);
+        if (tip.Length > 0) Tooltip(tip);
         if (hit.Held && _ui.Pointer is { } p) next = Math.Clamp((int)MathF.Round((p.X / K - x - 8) / (bar - 16) * most), 0, most);
         float cy = y + h / 2 - 1, at = x + 8 + (bar - 16) * next / most;
         Box(x, cy - 4, bar, 8, Field, FieldEdge);

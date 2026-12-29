@@ -90,7 +90,7 @@ internal sealed partial class PlannerMode
         if (_showsOtherPlots) DrawOtherPlots(plot, layout, isPond, midX, lowY, midW, lowH);
         else DrawMaterialsPanel(s, d, midX, lowY, midW, lowH, creative, lead: bothW + 18);
         _g.Group = (int)PadPanel.Materials;
-        var show = _g.Segment("I.low", midX + 24, lowY + 22, 36, both, _showsOtherPlots ? 1 : 0);
+        var show = _g.Segment("I.low", midX + 24, lowY + 22, 36, both, _showsOtherPlots ? 1 : 0, tip: "Its materials, or how it looks on other plots");
         if (show >= 0) _showsOtherPlots = show == 1;
     }
 
@@ -450,16 +450,14 @@ internal sealed partial class PlannerMode
         if (here is null && _tryShape == TryShape.ThisPlot) _tryShape = TryShape.Rectangle;
         string[] shapes = here is null ? ["Rectangle", "L-Shape", "Cut Corners"] : ["This Plot", "Rectangle", "L-Shape", "Cut Corners"];
         var first = here is null ? 1 : 0;
-        var shape = g.Segment("I.shape", at, y + 24, 36, shapes, (int)_tryShape - first);
+        var shape = g.Segment("I.shape", at, y + 24, 36, shapes, (int)_tryShape - first, tip: "The plot it is shown on");
         if (shape >= 0) _tryShape = (TryShape)(shape + first);
         var isTrial = _tryShape != TryShape.ThisPlot || here is null;
         if (isTrial)
         {
             const float each = 146;
-            var deep = g.Stepper("I.depth", ix + iw - each, y + 24, each, 36, $"{_tryDepth} m", _tryDepth > MinTry, _tryDepth < MaxTry);
-            g.Tooltip("From south to north");
-            var wide = g.Stepper("I.width", ix + iw - each * 2 - 26, y + 24, each, 36, $"{_tryWidth} m", _tryWidth > MinTry, _tryWidth < MaxTry);
-            g.Tooltip("From west to east");
+            var deep = g.Stepper("I.depth", ix + iw - each, y + 24, each, 36, $"{_tryDepth} m", _tryDepth > MinTry, _tryDepth < MaxTry, tip: "From south to north");
+            var wide = g.Stepper("I.width", ix + iw - each * 2 - 26, y + 24, each, 36, $"{_tryWidth} m", _tryWidth > MinTry, _tryWidth < MaxTry, tip: "From west to east");
             g.Text("\u00d7", ix + iw - each - 13, y + 41, 20, GameLook.Sub, align: 0.5f);
             _tryDepth = TryStep(_tryDepth, deep);
             _tryWidth = TryStep(_tryWidth, wide);
@@ -870,11 +868,12 @@ internal sealed partial class PlannerMode
     private static readonly WaterKind[] WaterKinds = [WaterKind.Natural, WaterKind.Garden, WaterKind.Pool, WaterKind.Basin];
 
     /// <summary>A row to choose one of many: its arrows go to the one before and the one after.</summary>
-    private int ArrowsRow(string id, float x, ref float y, float w, ArtPiece icon, string label, string value)
+    private int ArrowsRow(string id, float x, ref float y, float w, ArtPiece icon, string label, string value, string tip)
     {
         const float wide = 214;
         _g.Row(id, x, y, w, icon, label);
-        var by = _g.Stepper(id, x + w - 8 - wide, y + 5, wide, 36, value, canLess: true, canMore: true, arrows: true);
+        var by = _g.Stepper(id, x + w - 8 - wide, y + 5, wide, 36, value, canLess: true, canMore: true, arrows: true, tip: tip);
+        _g.TipArea(id + ".row", x, y, w, GameLook.RowHeight, tip);
         y += GameLook.RowHeight;
         return by;
     }
@@ -892,13 +891,27 @@ internal sealed partial class PlannerMode
         _ => Icon.Width,
     };
 
+    private static string TipOf(InteriorPiece piece, PieceSetting setting) => setting.Number switch
+    {
+        PieceNumber.Edge => piece.Rules.Once ? "How far it stays away from the other pieces" : "How far from the edge of the plot",
+        PieceNumber.Around => piece.Kind == PieceKind.Roof ? "How much stays free around it" : "How wide the bed or path around it is",
+        PieceNumber.Size => "How much of the plot it takes",
+        PieceNumber.Depth => "How deep the water is",
+        PieceNumber.Uneven => "How much its edge bends in and out",
+        PieceNumber.Height => "How high it is under the roof",
+        PieceNumber.Every => "From one post to the next",
+        PieceNumber.Gap => piece.Kind == PieceKind.Graves ? "How much is free between two in a row" : "How much is free between the rows",
+        PieceNumber.Row => "How much is free between the rows",
+        _ => "How wide it is",
+    };
+
     private float DrawPieceOptions(PlannerClientConfig s, Draft d, InteriorLayout layout, InteriorPiece? piece, PlotPicture picture, float x, float y, float w)
     {
         var g = _g;
         var changed = false;
         if (piece is null)
         {
-            var floor = ArrowsRow("I.floor", x, ref y, w, Icon.Layers, "Floor", InteriorLayout.NameOf(layout.Floor));
+            var floor = ArrowsRow("I.floor", x, ref y, w, Icon.Layers, "Floor", InteriorLayout.NameOf(layout.Floor), "What is everywhere else");
             if (floor != 0)
             {
                 layout.Floor = Next(InteriorLayout.Floors, layout.Floor, floor);
@@ -912,19 +925,19 @@ internal sealed partial class PlannerMode
                 y += 6;
                 y += g.Wrapped($"Left out on this plot: {note.Text}.", x, y, w, 16.5f, GameLook.Gold) + 6;
             }
-            if (piece.Kind == PieceKind.Water && ArrowsRow("I.water", x, ref y, w, Icon.Canal, "Kind", piece.Name) is var kind and not 0)
+            if (piece.Kind == PieceKind.Water && ArrowsRow("I.water", x, ref y, w, Icon.Canal, "Kind", piece.Name, "What kind of water") is var kind and not 0)
             {
                 piece.Water = Next(WaterKinds, piece.Water, kind);
                 changed = true;
             }
             if (piece.Kind == PieceKind.Roof)
             {
-                if (ArrowsRow("I.roof", x, ref y, w, Icon.House, "Roof", piece.Name) is var roof and not 0)
+                if (ArrowsRow("I.roof", x, ref y, w, Icon.House, "Roof", piece.Name, "What kind of roof") is var roof and not 0)
                 {
                     piece.Roof = Next(Enum.GetValues<RoofKind>(), piece.Roof, roof);
                     changed = true;
                 }
-                if (ChoiceRow("I.sides", x, ref y, w, Icon.Arch, "Sides", ["Posts", "Arches", "Walls"], (int)piece.Sides) is var sides and >= 0)
+                if (ChoiceRow("I.sides", x, ref y, w, Icon.Arch, "Sides", ["Posts", "Arches", "Walls"], (int)piece.Sides, "What holds the roof") is var sides and >= 0)
                 {
                     piece.Sides = (RoofSides)sides;
                     changed = true;
@@ -936,25 +949,25 @@ internal sealed partial class PlannerMode
                 List<int> places = [0, .. Enumerable.Range(1, layout.Pieces.Count).Where(n => layout.CanStandOver(piece, n - 1))];
                 var over = Math.Max(0, places.IndexOf(piece[PieceNumber.Over]));
                 var own = piece.Kind == PieceKind.Roof ? "Its own place" : "All paths";
-                if (places.Count > 1 && ArrowsRow("I.above", x, ref y, w, Icon.Topdown, "Stands over", over == 0 ? own : layout.Pieces[places[over] - 1].Name) is var by and not 0)
+                if (places.Count > 1 && ArrowsRow("I.above", x, ref y, w, Icon.Topdown, "Stands over", over == 0 ? own : layout.Pieces[places[over] - 1].Name, "Where it stands, or what it covers") is var by and not 0)
                 {
                     piece[PieceNumber.Over] = places[(over + by + places.Count) % places.Count];
                     changed = true;
                 }
             }
-            if (piece.Rules.Fills.Length > 1 && ArrowsRow("I.fill", x, ref y, w, Icon.Layers, piece.Kind == PieceKind.Roof ? "Floor" : "Made of", InteriorLayout.NameOf(piece.Fill)) is var fill and not 0)
+            if (piece.Rules.Fills.Length > 1 && ArrowsRow("I.fill", x, ref y, w, Icon.Layers, piece.Kind == PieceKind.Roof ? "Floor" : "Made of", InteriorLayout.NameOf(piece.Fill), piece.Kind == PieceKind.Roof ? "What is under the roof" : "What it is made of") is var fill and not 0)
             {
                 piece.Fill = Next(piece.Rules.Fills, piece.Fill, fill);
                 changed = true;
             }
-            if (piece.Rules.HasPlace && piece[PieceNumber.Over] == 0 && ArrowsRow("I.place", x, ref y, w, Icon.Center, "Place", PlaceNames[(int)piece.Place]) is var place and not 0)
+            if (piece.Rules.HasPlace && piece[PieceNumber.Over] == 0 && ArrowsRow("I.place", x, ref y, w, Icon.Center, "Place", PlaceNames[(int)piece.Place], "Where it goes in the plot") is var place and not 0)
             {
                 piece.Place = (PiecePlace)(((int)piece.Place + place + PlaceNames.Length) % PlaceNames.Length);
                 changed = true;
             }
             if (piece.Kind == PieceKind.Plaza || (piece.Kind == PieceKind.Water && piece.Water is WaterKind.Pool or WaterKind.Basin))
             {
-                var round = ChoiceRow("I.round", x, ref y, w, piece.Round ? Icon.Curved : Icon.Rect, "Shape", ["Square", "Round"], piece.Round ? 1 : 0);
+                var round = ChoiceRow("I.round", x, ref y, w, piece.Round ? Icon.Curved : Icon.Rect, "Shape", ["Square", "Round"], piece.Round ? 1 : 0, "The shape of its edge");
                 if (round >= 0)
                 {
                     piece.Round = round == 1;
@@ -964,7 +977,7 @@ internal sealed partial class PlannerMode
             foreach (var setting in piece.SettingsNow.ToList())
             {
                 var value = piece[setting.Number];
-                var by = StepRow($"I.n{(int)setting.Number}", x, ref y, w, IconOf(setting.Number), setting.Label, setting.Text(value), value > setting.Min, value < setting.Max);
+                var by = StepRow($"I.n{(int)setting.Number}", x, ref y, w, IconOf(setting.Number), setting.Label, setting.Text(value), value > setting.Min, value < setting.Max, TipOf(piece, setting));
                 if (by == 0) continue;
                 piece[setting.Number] = value + by * setting.Step;
                 changed = true;

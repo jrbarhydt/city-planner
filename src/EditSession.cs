@@ -143,6 +143,7 @@ internal sealed partial class PlannerMode
         else HoldTool(ToolOf(item));
         if (!ReferenceEquals(item, _edited))
         {
+            if (_pieceNaming is { InPanel: true }) TakePieceName();
             if (_placing is { } own)
             {
                 own.PutBack(s);

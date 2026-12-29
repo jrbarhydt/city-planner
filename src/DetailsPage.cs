@@ -224,7 +224,7 @@ internal sealed partial class PlannerMode
         var tw = g.Text("CROSS-SECTION", ix, y + 41, 27, GameLook.Ink, bold: true);
         if (_tool == PlannerTool.Plots && PlotProfile.FromConfig(s).Pond is not null)
         {
-            var show = g.Segment("D.show", ix + tw + 18, y + 24, 36, ["Plot", "Pond"], _showsPond ? 1 : 0);
+            var show = g.Segment("D.show", ix + tw + 18, y + 24, 36, ["Plot", "Pond"], _showsPond ? 1 : 0, tip: "The plot, or the pond in it");
             if (show >= 0) _showsPond = show == 1;
         }
         else
@@ -232,7 +232,7 @@ internal sealed partial class PlannerMode
             g.Text(d.Plot is null ? $"Seen along the {ToolNoun(_tool).ToLowerInvariant()}" : d.Plot.IsPond ? "The edge of the pond" : "The edge of the plot", ix + tw + 16, y + 42, 17.5f, GameLook.Sub);
         }
         if (g.IconButton("D.fit", ix + iw - 68, y + 24, 68, 36, Icon.Fit, "Fit", size: 17)) FitCrossSection();
-        var zoom = g.Stepper("D.zoom", ix + iw - 220, y + 24, 140, 36, $"{_cutZoom * 100:0}%", _cutZoom > 0.51f, _cutZoom < 3.99f);
+        var zoom = g.Stepper("D.zoom", ix + iw - 220, y + 24, 140, 36, $"{_cutZoom * 100:0}%", _cutZoom > 0.51f, _cutZoom < 3.99f, tip: "Zoom");
         if (zoom != 0) _cutZoom = Math.Clamp(_cutZoom * (zoom > 0 ? 1.25f : 0.8f), 0.5f, 4f);
 
         var picY = y + 72;
@@ -948,10 +948,11 @@ internal sealed partial class PlannerMode
         if (HasPart(d, clicked)) ChoosePart(clicked, g.Ui.HeldMods.HasFlag(KeyMods.Shift));
     }
 
-    private int StepRow(string id, float x, ref float y, float w, ArtPiece icon, string label, string value, bool less, bool more)
+    private int StepRow(string id, float x, ref float y, float w, ArtPiece icon, string label, string value, bool less, bool more, string tip)
     {
         _g.Row(id, x, y, w, icon, label);
-        var by = _g.Stepper(id, x + w - 8 - 146, y + 5, 146, 36, value, less, more);
+        var by = _g.Stepper(id, x + w - 8 - 146, y + 5, 146, 36, value, less, more, tip: tip);
+        _g.TipArea(id + ".row", x, y, w, GameLook.RowHeight, tip);
         y += GameLook.RowHeight;
         return by;
     }
@@ -964,10 +965,11 @@ internal sealed partial class PlannerMode
         return hit;
     }
 
-    private int ChoiceRow(string id, float x, ref float y, float w, ArtPiece icon, string label, string[] labels, int chosen, int disabled = -1)
+    private int ChoiceRow(string id, float x, ref float y, float w, ArtPiece icon, string label, string[] labels, int chosen, string tip, int disabled = -1)
     {
         _g.Row(id, x, y, w, icon, label);
-        var picked = _g.Segment(id, x + w - 8 - _g.SegmentWidth(labels), y + 5, 36, labels, chosen, disabled: disabled);
+        var picked = _g.Segment(id, x + w - 8 - _g.SegmentWidth(labels), y + 5, 36, labels, chosen, disabled: disabled, tip: tip);
+        _g.TipArea(id + ".row", x, y, w, GameLook.RowHeight, tip);
         y += GameLook.RowHeight;
         return picked;
     }
@@ -983,7 +985,8 @@ internal sealed partial class PlannerMode
         }
         if (_part == PartPad)
         {
-            var thick = StepRow("D.thick", x, ref y, w, Icon.Layers, "Thickness", $"{p.PadThicknessCells * 0.5f:0.#} m", p.PadThicknessCells > 1, p.PadThicknessCells < 4);
+            var thick = StepRow("D.thick", x, ref y, w, Icon.Layers, "Thickness", $"{p.PadThicknessCells * 0.5f:0.#} m", p.PadThicknessCells > 1, p.PadThicknessCells < 4,
+                "How thick the pad is");
             if (thick != 0)
             {
                 p.PadThicknessCells += thick;
@@ -993,7 +996,8 @@ internal sealed partial class PlannerMode
         if (_part == PartFoundation)
         {
             var under = StepRow("D.under", x, ref y, w, Icon.Layers, "Thickness", p.FoundationCells > 0 ? $"{p.FoundationCells * 0.5f:0.#} m" : p.FillPadToGround ? "Auto" : "None",
-                p.FoundationCells > 0, p.FoundationCells < PlotProfile.MaxFoundationCells);
+                p.FoundationCells > 0, p.FoundationCells < PlotProfile.MaxFoundationCells,
+                "How far the foundation goes down. Auto goes down to the ground.");
             if (under != 0)
             {
                 p.FoundationCells += under;
@@ -1063,7 +1067,8 @@ internal sealed partial class PlannerMode
     {
         var road = d.Road!;
         var b = road.Bridge!;
-        var thick = StepRow("D.pier", x, ref y, w, Icon.Width, "Thickness", $"{b.PierWidthMetres:0.#} m", b.PierWidthCells > BridgeSpec.MinPierWidthCells, b.PierWidthCells < BridgeSpec.MaxPierWidthCells);
+        var thick = StepRow("D.pier", x, ref y, w, Icon.Width, "Thickness", $"{b.PierWidthMetres:0.#} m", b.PierWidthCells > BridgeSpec.MinPierWidthCells, b.PierWidthCells < BridgeSpec.MaxPierWidthCells,
+            "How thick each pier is");
         if (thick != 0) ApplyBridge(s, road, b with { PierWidthCells = b.PierWidthCells + thick }, "");
         y += 10;
         DrawReset(s, d, x, y, w);
@@ -1081,11 +1086,12 @@ internal sealed partial class PlannerMode
         var centred = !plot && b.MinX == -b.MaxX;
         var low = b.IsFluidOrAir || (b.Kind == RoadBoxKind.Foundation && b.MaxY <= 1); // these grow downwards
 
-        var wide = StepRow("D.width", x, ref y, w, Icon.Width, "Width", $"{b.WidthMetres:0.#} m", b.WidthCells > (centred ? 2 : 1), b.MaxX < CrossSectionBox.MaxCoordX && b.MinX > CrossSectionBox.MinCoordX);
+        var wide = StepRow("D.width", x, ref y, w, Icon.Width, "Width", $"{b.WidthMetres:0.#} m", b.WidthCells > (centred ? 2 : 1), b.MaxX < CrossSectionBox.MaxCoordX && b.MinX > CrossSectionBox.MinCoordX,
+            "How wide this part is");
         if (wide != 0)
             next = centred ? b with { MinX = b.MinX - wide, MaxX = b.MaxX + wide } : b.MaxX <= 0 ? b with { MinX = b.MinX - wide } : b with { MaxX = b.MaxX + wide };
         var high = StepRow("D.high", x, ref y, w, Icon.Depth, low ? "Depth" : "Height", $"{b.HeightMetres:0.#} m", b.HeightCells > 1,
-            low ? b.MinY > CrossSectionBox.MinCoordY : b.MaxY < CrossSectionBox.MaxCoordY);
+            low ? b.MinY > CrossSectionBox.MinCoordY : b.MaxY < CrossSectionBox.MaxCoordY, low ? "How deep this part goes" : "How high this part is");
         if (high != 0) next = low ? b with { MinY = b.MinY - high } : b with { MaxY = b.MaxY + high };
 
         if (!centred)
@@ -1094,8 +1100,8 @@ internal sealed partial class PlannerMode
             var side = b.MaxX <= 0 ? -1 : 1;
             var away = side < 0 ? -b.MaxX : b.MinX;
             var move = StepRow("D.away", x, ref y, w, Icon.Center, plot ? "From the edge" : "From the middle", $"{away * 0.5f:0.#} m",
-                plot ? b.MinX > CrossSectionBox.MinCoordX : away > 0, side < 0 ? b.MinX > CrossSectionBox.MinCoordX : b.MaxX < CrossSectionBox.MaxCoordX);
-            g.Tooltip(plot ? "How far outside the drawn line this part begins. Below 0 it begins inside." : "How far from the middle line this part begins");
+                plot ? b.MinX > CrossSectionBox.MinCoordX : away > 0, side < 0 ? b.MinX > CrossSectionBox.MinCoordX : b.MaxX < CrossSectionBox.MaxCoordX,
+                plot ? "How far outside the drawn line this part begins. Below 0 it begins inside." : "How far from the middle line this part begins");
             if (move != 0) next = b with { MinX = b.MinX + move * side, MaxX = b.MaxX + move * side };
         }
         // A plot's walls are measured from the top of its pad, and its moat from the ground around it.
@@ -1103,8 +1109,8 @@ internal sealed partial class PlannerMode
         var pond = d.Plot is { IsPond: true };
         var level = sunk ? 1 - b.MaxY : plot ? b.MinY - 1 : b.MinY;
         var lift = StepRow("D.above", x, ref y, w, Icon.Offset, sunk ? "Below the ground" : "Bottom at", $"{level * 0.5f:0.#} m",
-            sunk ? b.MaxY < CrossSectionBox.MaxCoordY : b.MinY > CrossSectionBox.MinCoordY, sunk ? b.MinY > CrossSectionBox.MinCoordY : b.MaxY < CrossSectionBox.MaxCoordY);
-        g.Tooltip(sunk ? "How far below the ground its top is" : $"How high the bottom of this part is, from the top of the {(plot && !pond ? "plot's pad" : "ground")}. At 0 it stands on it, below 0 it goes into it.");
+            sunk ? b.MaxY < CrossSectionBox.MaxCoordY : b.MinY > CrossSectionBox.MinCoordY, sunk ? b.MinY > CrossSectionBox.MinCoordY : b.MaxY < CrossSectionBox.MaxCoordY,
+            sunk ? "How far below the ground its top is" : $"How high the bottom of this part is, from the top of the {(plot && !pond ? "plot's pad" : "ground")}");
         if (lift != 0)
         {
             if (sunk) lift = -lift;
@@ -1113,13 +1119,15 @@ internal sealed partial class PlannerMode
 
         if (!plot && b.CanHaveSpans)
         {
-            var run = ChoiceRow("D.run", x, ref y, w, Icon.Arch, "Form", ["Solid", "Posts", "Arches"], (int)b.Run);
+            var run = ChoiceRow("D.run", x, ref y, w, Icon.Arch, "Form", ["Solid", "Posts", "Arches"], (int)b.Run, "In one piece, or with openings");
             if (run >= 0) next = b with { Run = (PartRun)run };
             if (b.Run != PartRun.Solid)
             {
-                var every = StepRow("D.every", x, ref y, w, Icon.Piers, "Distance", $"{b.EveryCells * 0.5f:0.#} m", b.EveryCells > Math.Max(CrossSectionBox.MinEveryCells, b.PostCells + 2), b.EveryCells < CrossSectionBox.MaxEveryCells);
+                var every = StepRow("D.every", x, ref y, w, Icon.Piers, "Distance", $"{b.EveryCells * 0.5f:0.#} m", b.EveryCells > Math.Max(CrossSectionBox.MinEveryCells, b.PostCells + 2), b.EveryCells < CrossSectionBox.MaxEveryCells,
+                    "From one post to the next");
                 if (every != 0) next = b with { EveryCells = b.EveryCells + every };
-                var post = StepRow("D.post", x, ref y, w, Icon.Width, "Post width", $"{b.PostCells * 0.5f:0.#} m", b.PostCells > 1, b.PostCells < Math.Min(CrossSectionBox.MaxPostCells, b.EveryCells - 2));
+                var post = StepRow("D.post", x, ref y, w, Icon.Width, "Post width", $"{b.PostCells * 0.5f:0.#} m", b.PostCells > 1, b.PostCells < Math.Min(CrossSectionBox.MaxPostCells, b.EveryCells - 2),
+                    "How wide each post is");
                 if (post != 0) next = b with { PostCells = b.PostCells + post };
             }
         }

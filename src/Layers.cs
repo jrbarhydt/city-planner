@@ -246,19 +246,6 @@ internal sealed partial class PlannerMode
         return MapClickAction.None;
     }
 
-    /// <summary>What a click does here, when what is selected is under the pointer.</summary>
-    private void DrawNextTag(Vector2 at, float x, float y, float w, float h)
-    {
-        var moves = _hoverKind == DragKind.PlotMove && _selPlanIdx < _plots.Count ? $"Drag to move {ItemName(_plots[_selPlanIdx])}" : "";
-        var click = "";
-        if (_next is { } next && ItemOf(next) is { } item)
-        {
-            var open = OpenUnder();
-            click = open.FindIndex(l => l == next) > open.FindIndex(IsSelected) ? $"Click again for {ItemName(item)}" : $"Click to select {ItemName(item)}";
-        }
-        DrawTag(at, moves.Length > 0 && click.Length > 0 ? $"{Tell(click)}. {Tell(moves)}." : Tell(click + moves), x, y, w, h);
-    }
-
     /// <summary>A line of text beside the pointer.</summary>
     private void DrawTag(Vector2 at, string text, float x, float y, float w, float h)
     {
@@ -360,7 +347,7 @@ internal sealed partial class PlannerMode
     {
         _layerMenu = null;
         _layerInMenu = null;
-        _pieceNaming = null;
+        if (_pieceNaming is { InPanel: false }) _pieceNaming = null;
     }
 
     private const float LayerMenuW = 392;
@@ -413,7 +400,7 @@ internal sealed partial class PlannerMode
             // What is planned has no padlock, unless the built one that it changes was locked in the meantime.
             var entry = layer.Planned is null ? layer.Entry : FindNetworkItem(ReplacingId(item)) is { Locked: true } shut ? shut.EntryId : 0;
             var lockW = entry != 0 ? side : 0;
-            if (_pieceNaming is { } naming && naming.Of == layer)
+            if (_pieceNaming is { InPanel: false } naming && naming.Of == layer)
             {
                 g.Icon(ToolIcons[(int)tool], x + 28, at + rowH / 2 - 1, 23, ToolColors[(int)tool]);
                 named = DrawPieceNaming(naming, x + 46, at + 5, w - 46 - 10);

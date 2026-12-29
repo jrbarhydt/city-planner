@@ -631,9 +631,12 @@ internal sealed partial class PlannerMode
         }
         var chosen = -1;
         var select = onMap && Tab("L.select", Icon.Pointer, selectName, GameLook.Ink, _selectMode);
-        if (onMap && !_selectMode) g.Tooltip("Select and change what is there", "T");
+        if (onMap) g.Tooltip("Select and change what is there", "T");
         for (var i = 0; i < 4; i++)
+        {
             if (Tab($"L.tool.{i}", ToolIcons[i], ToolNames[i], ToolColors[i], (int)_tool == i && !(onMap && _selectMode))) chosen = i;
+            g.Tooltip($"{(onMap ? "Draw" : "The styles of")} {ToolNames[i].ToLowerInvariant()}");
+        }
         g.Line(LeftX, 173, LeftW, GameLook.Rule);
         if (select) SetSelectMode(config.Value, true);
         else if (chosen >= 0) SetActiveTool((PlannerTool)chosen);
@@ -681,10 +684,10 @@ internal sealed partial class PlannerMode
                 if (g.Button("L.inside", LeftX, y, LeftW, 44, "Interior", icon: Icon.House)) OpenTab(PlannerTab.Interior);
                 y += 50;
             }
-            if (g.Button("L.details", LeftX, y, half, 44, "Details", icon: Icon.Details, key: "E"))
+            if (g.Button("L.details", LeftX, y, half, 44, "Details", icon: Icon.Details, key: "E", size: 17))
                 OpenTab(DetailsTabOf(_tool));
             var built = ReplacingId(_edited) != 0;
-            if (g.Button("L.delete", LeftX + half + 8, y, half, 44, built ? "Remove" : "Delete", GameLook.Look.Danger, Icon.Trash, "Del", enabled: !_building))
+            if (g.Button("L.delete", LeftX + half + 8, y, half, 44, built ? "Remove" : "Delete", GameLook.Look.Danger, Icon.Trash, "Del", enabled: !_building, size: 17))
                 DeleteSelectedPlanItem();
             g.Tooltip(built ? $"Takes {editedName} out of the world" : $"Takes {editedName} out of the plan");
             y += 56;
@@ -745,8 +748,6 @@ internal sealed partial class PlannerMode
         if (_edited is { } item)
         {
             g.Rect(LeftX, y, LeftW, 39, GameLook.Gold);
-            g.Icon(Icon.Edit, LeftX + 24, y + 19, 21, GameLook.FocusInk);
-            g.Text($"Editing {ItemName(item)}", LeftX + 43, y + 19, 19, GameLook.FocusInk, bold: true, maxW: LeftW - 43 - 128);
             var right = LeftX + LeftW - 13;
             if (_tab == PlannerTab.Map && IsOnlyUntouched(item) && !_building)
             {
@@ -758,7 +759,8 @@ internal sealed partial class PlannerMode
                 if (hit.Clicked) SetLocked(ReplacingId(item), true);
                 right -= 12;
             }
-            g.Text(ReplacingId(item) != 0 ? "Built" : IsJustDrawn ? "Just drawn" : "Planned", right, y + 19, 16, GameLook.FocusInk, align: 1);
+            right -= g.Text(ReplacingId(item) != 0 ? "Built" : IsJustDrawn ? "Just drawn" : "Planned", right, y + 19, 16, GameLook.FocusInk, align: 1) + 12;
+            DrawEditedName(item, y, right);
         }
         else
         {
@@ -826,24 +828,26 @@ internal sealed partial class PlannerMode
     private float DrawPondOptions(PlannerClientConfig s, PlotProfile pond, float x, float w, float y)
     {
         var g = _g;
-        var higher = StepRow("L.water", x, ref y, w, Icon.Canal, "Water level", pond.WaterLevelText, pond.WaterDownCells < PlotProfile.MaxWaterCells, pond.WaterDownCells > PlotProfile.MinWaterCells);
-        g.Tooltip(pond.IsLevelPool ? "How high the water stands, from the edge" : "How high the water stands, from the lowest point of the shore");
-        var deeper = StepRow("L.depth", x, ref y, w, Icon.Depth, "Depth", $"{pond.PondDepthCells * 0.5f:0.#} m", pond.PondDepthCells > PlotProfile.MinPondCells, pond.PondDepthCells < -PlotProfile.MinOffsetCells);
-        var shore = StepRow("L.shore", x, ref y, w, Icon.Width, "Shore", $"{pond.ShoreCells * 0.5f:0.#} m", pond.ShoreCells > PlotProfile.MinShoreCells, pond.ShoreCells < PlotProfile.MaxShoreCells);
-        g.Tooltip("How far it slopes from the edge down to the bed. At 0 it goes straight down.");
+        var higher = StepRow("L.water", x, ref y, w, Icon.Canal, "Water level", pond.WaterLevelText, pond.WaterDownCells < PlotProfile.MaxWaterCells, pond.WaterDownCells > PlotProfile.MinWaterCells,
+            pond.IsLevelPool ? "How high the water stands, from the edge" : "How high the water stands, from the lowest point of the shore");
+        var deeper = StepRow("L.depth", x, ref y, w, Icon.Depth, "Depth", $"{pond.PondDepthCells * 0.5f:0.#} m", pond.PondDepthCells > PlotProfile.MinPondCells, pond.PondDepthCells < -PlotProfile.MinOffsetCells,
+            "How deep it is dug");
+        var shore = StepRow("L.shore", x, ref y, w, Icon.Width, "Shore", $"{pond.ShoreCells * 0.5f:0.#} m", pond.ShoreCells > PlotProfile.MinShoreCells, pond.ShoreCells < PlotProfile.MaxShoreCells,
+            "How far it slopes from the edge down to the bed. At 0 it goes straight down.");
         var room = 0;
         if (pond.RoomCells >= 0)
         {
-            room = StepRow("L.room", x, ref y, w, Icon.Space, "Room around it", $"{pond.RoomCells * 0.5f:0.#} m", pond.RoomCells > PlotProfile.MinRoomCells, pond.RoomCells < PlotProfile.MaxRoomCells);
-            g.Tooltip("How far it stays away from the edge of the plot");
+            room = StepRow("L.room", x, ref y, w, Icon.Space, "Room around it", $"{pond.RoomCells * 0.5f:0.#} m", pond.RoomCells > PlotProfile.MinRoomCells, pond.RoomCells < PlotProfile.MaxRoomCells,
+                "How far it stays away from the edge of the plot");
         }
-        var edge = ChoiceRow("L.edge", x, ref y, w, pond.Straight ? Icon.Straight : Icon.Curved, "Edge", ["Rounded", "Straight"], pond.Straight ? 1 : 0);
-        g.Tooltip("Straight keeps the shape as you draw it, with its corners.");
+        var edge = ChoiceRow("L.edge", x, ref y, w, pond.Straight ? Icon.Straight : Icon.Curved, "Edge", ["Rounded", "Straight"], pond.Straight ? 1 : 0, "Straight keeps the corners as you draw them");
         var uneven = pond.Uneven;
         if (!pond.Straight)
         {
+            const string unevenTip = "How much the shore bends in and out";
             g.Row("L.uneven", x, y, w, Icon.Polygon, "Uneven edge");
-            uneven = g.Slider("L.uneven", x + w - 8 - 146, y + 5, 146, 36, pond.Uneven, PlotProfile.MostUneven, $"{pond.Uneven * 100 / PlotProfile.MostUneven}%");
+            uneven = g.Slider("L.uneven", x + w - 8 - 146, y + 5, 146, 36, pond.Uneven, PlotProfile.MostUneven, $"{pond.Uneven * 100 / PlotProfile.MostUneven}%", tip: unevenTip);
+            g.TipArea("L.uneven.row", x, y, w, GameLook.RowHeight, unevenTip);
             y += GameLook.RowHeight;
         }
         if (PondHasNoRoom())
@@ -879,19 +883,20 @@ internal sealed partial class PlannerMode
         g.Heading(title, x, y, w);
         y += 13;
 
-        int Choice(string id, ArtPiece icon, string label, string[] labels, int chosen, int disabled = -1) =>
-            ChoiceRow(id, x, ref y, w, icon, label, labels, chosen, disabled);
-        int Step(string id, ArtPiece icon, string label, string value, bool canLess, bool canMore) =>
-            StepRow(id, x, ref y, w, icon, label, value, canLess, canMore);
+        int Choice(string id, ArtPiece icon, string label, string[] labels, int chosen, string tip, int disabled = -1) =>
+            ChoiceRow(id, x, ref y, w, icon, label, labels, chosen, tip, disabled);
+        int Step(string id, ArtPiece icon, string label, string value, bool canLess, bool canMore, string tip) =>
+            StepRow(id, x, ref y, w, icon, label, value, canLess, canMore, tip);
         bool Switched(string id, ArtPiece icon, string label, bool on, string tip) =>
             SwitchedRow(id, x, ref y, w, icon, label, on, tip);
+        var fromWhere = HasLevel ? "the build level" : "the ground";
 
         if (_tool == PlannerTool.Plots)
         {
             var plot = PlotProfile.FromConfig(s);
             if (!IsEditing && !(_tab != PlannerTab.Map && plot.Pond is not null && _showsPond))
             {
-                var shape = Choice("L.shape", s.PolygonPlots ? Icon.Polygon : Icon.Rect, "Shape", ["Rectangle", "Polygon"], s.PolygonPlots ? 1 : 0);
+                var shape = Choice("L.shape", s.PolygonPlots ? Icon.Polygon : Icon.Rect, "Shape", ["Rectangle", "Polygon"], s.PolygonPlots ? 1 : 0, "How you draw the next one");
                 if (shape >= 0) SetSecondShape(s, shape == 1);
             }
             if (plot.IsPond) return DrawPondOptions(s, plot, x, w, y);
@@ -899,31 +904,31 @@ internal sealed partial class PlannerMode
             var pond = _tab == PlannerTab.Map || _showsPond ? plot.Pond : null;
             if (pond is not null && _tab != PlannerTab.Map) return DrawPondOptions(s, pond, x, w, y);
             var raise = Step("L.height", Icon.Offset, "Height", $"{plot.ElevationOffsetMetres:+0.#;-0.#;0} m",
-                plot.ElevationOffsetCells > PlotProfile.MinOffsetCells, plot.ElevationOffsetCells < PlotProfile.MaxOffsetCells);
+                plot.ElevationOffsetCells > PlotProfile.MinOffsetCells, plot.ElevationOffsetCells < PlotProfile.MaxOffsetCells,
+                $"How far above or below {fromWhere} it is");
             var gate = Step("L.gate", Icon.Gate, "Gate width", plot.GateWidthCells > 0 ? $"{plot.GateWidthMetres:0.#} m" : "None",
-                plot.GateWidthCells > 0, plot.GateWidthCells < PlotProfile.MaxGateCells);
+                plot.GateWidthCells > 0, plot.GateWidthCells < PlotProfile.MaxGateCells,
+                "How wide its gates are");
             int steps = -1, side = -1;
             var posts = false;
             if (plot.GateWidthCells > 0)
             {
-                steps = Choice("L.steps", Icon.Slope, "At the gate", ["None", "Stairs", "Ramp"], (int)plot.Steps);
-                g.Tooltip("Leads down from a raised plot or up from a sunken one, as far as the ground there. On level ground there is nothing to build.");
+                steps = Choice("L.steps", Icon.Slope, "At the gate", ["None", "Stairs", "Ramp"], (int)plot.Steps, "Leads from the gate to the ground, where that is higher or lower");
                 if (plot.Steps != GateSteps.None)
                 {
                     var moat = plot.HasMoat && plot.ElevationOffsetCells < 0;
-                    side = Choice("L.side", Icon.Stairs, plot.Steps == GateSteps.Ramp ? "Ramp goes" : "Stairs go", ["Outside", "Inside"], plot.StepsGoInside ? 1 : 0, moat ? 0 : plot.Walk is not null ? 1 : -1);
-                    g.Tooltip(moat ? "Outside they would have to come up through the moat."
-                        : plot.Walk is not null ? "A covered walk leaves no room for them inside."
-                        : "Inside they take room from the plot, and the gate is level with the ground. A plot that is too small gets them outside.");
+                    side = Choice("L.side", Icon.Stairs, plot.Steps == GateSteps.Ramp ? "Ramp goes" : "Stairs go", ["Outside", "Inside"], plot.StepsGoInside ? 1 : 0,
+                        moat ? "Outside they would have to come up through the moat"
+                        : plot.Walk is not null ? "A covered walk leaves no room for them inside"
+                        : "Inside they take room from the plot. A small plot gets them outside.", moat ? 0 : plot.Walk is not null ? 1 : -1);
                 }
             }
             if (plot.HighestPart is not null)
-                posts = Switched("L.posts", Icon.Elevation, "Posts", plot.Posts, "Posts on the corners and on both sides of each gate, a little higher than the wall.");
+                posts = Switched("L.posts", Icon.Elevation, "Posts", plot.Posts, "On the corners and beside each gate, a little higher than the wall");
             var corners = -1;
             if (plot.HasMoat)
             {
-                corners = Choice("L.corners", plot.Straight ? Icon.Straight : Icon.Curved, "Moat corners", ["Rounded", "Straight"], plot.Straight ? 1 : 0);
-                g.Tooltip("Whether the moat, and what lies around it, goes around the corners in a curve or in a right angle.");
+                corners = Choice("L.corners", plot.Straight ? Icon.Straight : Icon.Curved, "Moat corners", ["Rounded", "Straight"], plot.Straight ? 1 : 0, "How the moat goes around the corners");
             }
             if (raise != 0 || gate != 0 || steps >= 0 || side >= 0 || posts || corners >= 0)
             {
@@ -953,7 +958,7 @@ internal sealed partial class PlannerMode
 
         if (!IsEditing)
         {
-            var shape = Choice("L.shape", s.CurvedRoads ? Icon.Curved : Icon.Straight, "Shape", ["Straight", "Curved"], s.CurvedRoads ? 1 : 0);
+            var shape = Choice("L.shape", s.CurvedRoads ? Icon.Curved : Icon.Straight, "Shape", ["Straight", "Curved"], s.CurvedRoads ? 1 : 0, "How you draw the next one");
             if (shape >= 0) SetSecondShape(s, shape == 1);
         }
 
@@ -961,19 +966,20 @@ internal sealed partial class PlannerMode
         var road = ActiveProfile(s);
         var half = road.ChannelHalfCells();
         var wider = Step("L.width", Icon.Width, kind switch { DetailsKind.Canal => "Water width", DetailsKind.Bridge => "Deck width", _ => "Lane width" },
-            $"{road.ChannelWidthMetres:0.#} m", half > 1, half < 14 && road.MaxOuterCells + 1 <= CrossSectionBox.MaxCoordX);
+            $"{road.ChannelWidthMetres:0.#} m", half > 1, half < 14 && road.MaxOuterCells + 1 <= CrossSectionBox.MaxCoordX,
+            kind switch { DetailsKind.Canal => "How wide the water is", DetailsKind.Bridge => "How much there is to walk on", _ => "How wide it is without its edges" });
         if (wider != 0 && road.AdjustChannelWidthCells(wider))
             ApplyProfileChange(s, road, immediatePreview: true, presetName: null, kind: kind);
 
         if (kind is DetailsKind.Road or DetailsKind.Canal)
         {
             var height = HeightFor(s, _tool);
-            var raise = Step("L.height", Icon.Offset, "Height", $"{height * 0.5f:+0.#;-0.#;0} m", height > PlannedChain.MinHeightCells, height < PlannedChain.MaxHeightCells);
+            var raise = Step("L.height", Icon.Offset, "Height", $"{height * 0.5f:+0.#;-0.#;0} m", height > PlannedChain.MinHeightCells, height < PlannedChain.MaxHeightCells,
+                $"How far above or below {fromWhere} it is");
             var stay = -1;
             if (kind == DetailsKind.Road && height != 0 && !s.RoadFlat && !HasLevel)
             {
-                stay = Choice("L.levelends", Icon.Slope, "Ends", ["Ramp", "Level"], s.RoadLevelEnds ? 1 : 0);
-                g.Tooltip("Ramp leads to the ground. Level stays at the height, to go on from there.");
+                stay = Choice("L.levelends", Icon.Slope, "Ends", ["Ramp", "Level"], s.RoadLevelEnds ? 1 : 0, "Ramp leads to the ground. Level stays at the height, to go on from there.");
             }
             if (raise != 0 || stay >= 0)
             {
@@ -987,8 +993,8 @@ internal sealed partial class PlannerMode
 
         if (kind == DetailsKind.Canal)
         {
-            var ends = Choice("L.ends", road.SealEnds ? Icon.Sealed : Icon.Open, "Ends", ["Sealed", "Open"], road.SealEnds ? 0 : 1);
-            g.Tooltip("Sealed ends keep the water in. Open ends join a lake, a river or another canal.");
+            var ends = Choice("L.ends", road.SealEnds ? Icon.Sealed : Icon.Open, "Ends", ["Sealed", "Open"], road.SealEnds ? 0 : 1,
+                "Sealed ends keep the water in. Open ends join a lake, a river or another canal.");
             if (ends >= 0)
                 ApplyProfileChange(s, new RoadProfile(road.FallbackMaterial, road.Boxes, levelElevation: true, sealEnds: ends == 0),
                     immediatePreview: true, presetName: null, kind: kind);
@@ -1000,12 +1006,14 @@ internal sealed partial class PlannerMode
             var b = road.Bridge ?? new BridgeSpec();
             var next = b;
             var clear = Step("L.height", Icon.Offset, "Height", $"{b.DeckClearanceMetres:+0.#;-0.#;0} m",
-                b.DeckClearanceCells > BridgeSpec.MinClearanceCells, b.DeckClearanceCells < BridgeSpec.MaxClearanceCells);
-            g.Tooltip("How far the deck rises above the banks. A short bridge only rises as far as it can be walked up.");
+                b.DeckClearanceCells > BridgeSpec.MinClearanceCells, b.DeckClearanceCells < BridgeSpec.MaxClearanceCells,
+                "How far the deck rises above the banks. A short bridge rises less.");
             var arch = Step("L.arch", Icon.Arch, "Arch rise", b.ArchRiseCells > 0 ? $"{b.ArchRiseMetres:+0.#;-0.#;0} m" : "Flat",
-                b.ArchRiseCells > BridgeSpec.MinArchCells, b.ArchRiseCells < BridgeSpec.MaxArchCells);
+                b.ArchRiseCells > BridgeSpec.MinArchCells, b.ArchRiseCells < BridgeSpec.MaxArchCells,
+                "How much higher the middle is than the ends");
             var pier = Step("L.pier", Icon.Piers, "Pier every", b.PierSpacingCells > 0 ? $"{b.PierSpacingMetres:0.#} m" : "None",
-                b.PierSpacingCells > 0, b.PierSpacingCells < BridgeSpec.MaxPierSpacingCells);
+                b.PierSpacingCells > 0, b.PierSpacingCells < BridgeSpec.MaxPierSpacingCells,
+                "From one pier to the next");
             if (clear != 0) next = next with { DeckClearanceCells = b.DeckClearanceCells + clear };
             if (arch != 0) next = next with { ArchRiseCells = b.ArchRiseCells + arch };
             if (pier != 0)
@@ -1013,7 +1021,7 @@ internal sealed partial class PlannerMode
                 var cells = b.PierSpacingCells + pier * 2;
                 next = next with { PierSpacingCells = cells < BridgeSpec.MinPierSpacingCells ? (pier > 0 ? BridgeSpec.MinPierSpacingCells : 0) : cells };
             }
-            if (Switched("L.vault", Icon.Vault, "Arch vault", b.VaultedUnderside, "Rounds the underside between the piers."))
+            if (Switched("L.vault", Icon.Vault, "Arch vault", b.VaultedUnderside, "Rounds the underside between the piers"))
                 next = next with { VaultedUnderside = !b.VaultedUnderside };
             if (next != b)
                 ApplyProfileChange(s, new RoadProfile(road.FallbackMaterial, road.Boxes, sealEnds: false, bridge: next),
@@ -1023,10 +1031,10 @@ internal sealed partial class PlannerMode
 
         var notAlong = road.HasDetails || s.RoadHeightCells != 0;
         var lies = s.RoadFlat ? 2 : s.HugTerrain && !notAlong ? 1 : 0;
-        var ground = Choice("L.ground", lies switch { 1 => Icon.Hug, 2 => Icon.Elevation, _ => Icon.Graded }, "Ground", ["Slope", "Contour", "Flat"], lies, notAlong ? 1 : -1);
-        g.Tooltip(notAlong
-            ? "Slope: even between the points. Flat: one elevation. Contour is only for plain roads at height 0."
-            : "Slope: even between the points. Contour: along the ground. Flat: one elevation.");
+        var ground = Choice("L.ground", lies switch { 1 => Icon.Hug, 2 => Icon.Elevation, _ => Icon.Graded }, "Ground", ["Slope", "Contour", "Flat"], lies,
+            notAlong
+                ? "Slope: even between the points. Flat: one elevation. Contour is only for plain roads at height 0."
+                : "Slope: even between the points. Contour: along the ground. Flat: one elevation.", notAlong ? 1 : -1);
         if (ground >= 0)
         {
             (s.HugTerrain, s.RoadFlat) = (ground == 1, ground == 2);
@@ -1038,7 +1046,7 @@ internal sealed partial class PlannerMode
         y += 24;
         g.Heading("Bridges on this road", x, y, w);
         y += 13;
-        if (Switched("L.auto", Icon.Autobridge, "Auto-Bridge", s.AutoBridgeEnabled, "A road that crosses water gets a bridge by itself."))
+        if (Switched("L.auto", Icon.Autobridge, "Auto-Bridge", s.AutoBridgeEnabled, "A road that crosses water gets a bridge by itself"))
             Flip(s.AutoBridgeEnabled, v => s.AutoBridgeEnabled = v);
         if (!s.AutoBridgeEnabled) return y;
 
@@ -1049,14 +1057,15 @@ internal sealed partial class PlannerMode
         g.Row("L.bridgevariant", x, y, w, Icon.Variant, "Variant");
         DrawPickerField(s, Picker.BridgeVariant, "L.bridgevariant", bridge, x + 112, y + 4, right - x - 112, 37);
         y += GameLook.RowHeight;
-        if (Switched("L.match", Icon.Autowidth, "As wide as road", s.AutoBridgeMatchWidth, "Makes the bridge as wide as the road that crosses it."))
+        if (Switched("L.match", Icon.Autowidth, "As wide as road", s.AutoBridgeMatchWidth, "Makes the bridge as wide as the road that crosses it"))
             Flip(s.AutoBridgeMatchWidth, v => s.AutoBridgeMatchWidth = v);
-        if (Switched("L.ravine", Icon.Ravine, "Bridge Ravines", s.AutoBridgeRavines, "Also bridges deep dips in dry ground."))
+        if (Switched("L.ravine", Icon.Ravine, "Bridge Ravines", s.AutoBridgeRavines, "Also bridges deep dips in dry ground"))
             Flip(s.AutoBridgeRavines, v => s.AutoBridgeRavines = v);
         if (s.AutoBridgeRavines)
         {
             var deeper = Step("L.depth", Icon.Depth, "Deeper than", $"{s.AutoBridgeRavineDepthMetres:0.#} m",
-                s.AutoBridgeRavineDepthMetres > 1.5f, s.AutoBridgeRavineDepthMetres < 12f);
+                s.AutoBridgeRavineDepthMetres > 1.5f, s.AutoBridgeRavineDepthMetres < 12f,
+                "A dip that is less deep gets no bridge");
             if (deeper != 0)
             {
                 s.AutoBridgeRavineDepthMetres = Math.Clamp(s.AutoBridgeRavineDepthMetres + deeper * 0.5f, 1.5f, 12f);
@@ -1091,14 +1100,14 @@ internal sealed partial class PlannerMode
         g.Tooltip(view3D ? "Puts the camera back over the base" : "Shows the whole base");
         right -= 132 + 8;
         var zoom = g.Stepper("B.zoom", right, y, 132, h, view3D ? $"{_cam3D.DistanceMetres:0} m" : $"{_zoom * 100f:0}%",
-            view3D || _zoom > MinZoom + 0.001f, view3D || _zoom < MaxZoom - 0.001f);
+            view3D || _zoom > MinZoom + 0.001f, view3D || _zoom < MaxZoom - 0.001f, tip: view3D ? "How far away the camera is" : "Zoom");
         if (zoom != 0) AdjustZoom(zoom > 0 ? 1.35f : 1f / 1.35f);
 
         var x = mapX + 8;
         string[] views = ["2D Map", "3D View"];
         ArtPiece[] viewIcons = [Icon.Map2d, Icon.View3d];
-        var picked = g.Segment("B.view", x, y, h, views, view3D ? 1 : 0, viewIcons, BirdsEyeCamera.Available ? -1 : 1);
-        g.Tooltip(BirdsEyeCamera.Available ? g.Pad ? "On the map, press the right stick to switch" : "Switch with M" : "The 3D view isn't available in this version of the game.");
+        var picked = g.Segment("B.view", x, y, h, views, view3D ? 1 : 0, viewIcons, BirdsEyeCamera.Available ? -1 : 1,
+            BirdsEyeCamera.Available ? g.Pad ? "On the map, press the right stick to switch" : "Switch with M" : "The 3D view isn't available in this version of the game.");
         if (picked >= 0) Set3DView(s, picked == 1);
         x += g.SegmentWidth(views, viewIcons) + 8;
 
@@ -1110,7 +1119,7 @@ internal sealed partial class PlannerMode
         if (g.Toggle("B.grid", x, y, 78, h, Icon.Grid, "Grid", s.GridEnabled)) Flip(s.GridEnabled, v => s.GridEnabled = v);
         g.Tooltip("Points snap to the grid", "G");
         x += 78;
-        var size = g.Stepper("B.size", x, y, 122, h, $"{s.GridSizeMetres:0.#} m", s.GridSizeMetres > GridSizes[0] + 0.05f, s.GridSizeMetres < GridSizes[^1] - 0.05f);
+        var size = g.Stepper("B.size", x, y, 122, h, $"{s.GridSizeMetres:0.#} m", s.GridSizeMetres > GridSizes[0] + 0.05f, s.GridSizeMetres < GridSizes[^1] - 0.05f, tip: "How far apart the lines of the grid are");
         if (size != 0) StepGridSize(s, size);
         x += 122 + 8;
 
@@ -1529,9 +1538,9 @@ internal sealed partial class PlannerMode
                 // The whole range in one row: from, to, and back to the base's own.
                 var half = g.HasFocus("R.low") || g.HasFocus("R.high");
                 g.Text("From", x, y + 18, 16.5f, half ? GameLook.Ink : GameLook.Sub);
-                var from = g.Stepper("R.low", x + 47, y, 126, 36, $"{low:0} m", true, true);
+                var from = g.Stepper("R.low", x + 47, y, 126, 36, $"{low:0} m", true, true, tip: "Where the colors begin");
                 g.Text("to", x + 180, y + 18, 16.5f, half ? GameLook.Ink : GameLook.Sub);
-                var to = g.Stepper("R.high", x + 201, y, 126, 36, $"{high:0} m", true, true);
+                var to = g.Stepper("R.high", x + 201, y, 126, 36, $"{high:0} m", true, true, tip: "Where the colors end");
                 if (from != 0 || to != 0) ChangeElevationRange(s, map, from, to);
                 if (g.Toggle("R.auto", x + 334, y, 58, 36, Icon.Fit, "", s.ElevationRangeAuto) && !s.ElevationRangeAuto)
                 {
@@ -1699,8 +1708,7 @@ internal sealed partial class PlannerMode
             var bw = tw + 118;
             CoverMap(x + 14, y + 14, bw, 52);
             g.Box(x + 14, y + 14, bw, 52, GameLook.Tip.WithAlpha(236), GameLook.Edge);
-            if (g.Segment("M.tilt", x + 22, y + 22, 36, tilts, top ? 0 : 1, icons) >= 0) _cam3D.ToggleTopDownTilt();
-            g.Tooltip("Switch with Q. Hold the mouse wheel to turn the camera.");
+            if (g.Segment("M.tilt", x + 22, y + 22, 36, tilts, top ? 0 : 1, icons, tip: "Switch with Q. Hold the mouse wheel to turn the camera.") >= 0) _cam3D.ToggleTopDownTilt();
             g.Text(info, x + 22 + tw + 14, y + 39, 17, GameLook.Ink);
             noteLeft += bw + 12;
         }
@@ -1759,41 +1767,31 @@ internal sealed partial class PlannerMode
             if (_levelAt is var (levelX, levelZ)) DrawTag(p, PickLevelTag(levelX, levelZ), x, y, w, h);
             return;
         }
-        if (IsChoosing && _hoverKind != DragKind.PlotGateAdd && _under.Exists(IsSelected))
+        // On a point or a gate the pointer is there to move that.
+        if (_hoverKind is not (DragKind.None or DragKind.PlotMove)) return;
+        var moves = IsChoosing && _hoverKind == DragKind.PlotMove && _hoverChainIdx < _plots.Count ? Tell($"Drag to move {ItemName(_plots[_hoverChainIdx])}") : "";
+        // What a click selects. Clicks go through what is locked, so that shows only where there is nothing else.
+        var locked = _next is null && _under.Count > 0 && OpenUnder().Count == 0;
+        if ((_next ?? (locked ? _under[0] : null)) is not { } layer || ItemOf(layer) is not { } item)
         {
-            DrawNextTag(p, x, y, w, h);
+            DrawTag(p, moves, x, y, w, h);
             return;
         }
-        if (_hoverKind != DragKind.None) return;
-        var part = 0f;
-        object? item = _hoverPlanEdgeKind switch
-        {
-            SelectedPlanKind.Chain when _hoverPlanEdgeIdx < _chains.Count => _chains[_hoverPlanEdgeIdx],
-            SelectedPlanKind.Plot when _hoverPlanEdgeIdx < _plots.Count => _plots[_hoverPlanEdgeIdx],
-            _ => null,
-        };
-        var built = false;
-        if (item is not null)
-        {
-            part = BuiltPart(item);
-        }
-        else if (FindNetworkItem(_hoverNetworkEntryId) is { } entry)
-        {
-            item = (object?)entry.Chain ?? entry.Plot;
-            part = entry.Chain?.Reach ?? 0;
-            built = true;
-        }
-        if (item is null || ReferenceEquals(item, _edited)) return;
+        var part = layer.Planned is null ? (item as PlannedChain)?.Reach ?? 0 : BuiltPart(item);
         var partWords = item is PlannedChain line ? PartInWords(line, part) : null;
-        var act = built && partWords is not null ? "Click to build the rest" : "Click to change it";
-        built |= ReplacingId(item) != 0;
+        var built = layer.Planned is null || ReplacingId(item) != 0;
+        var open = OpenUnder();
+        var act = locked ? _g.Pad ? "Press Y to unlock it" : "Right-click to unlock it"
+            : Tell(open.FindIndex(l => l == layer) > open.FindIndex(IsSelected) && open.Exists(IsSelected) ? "Click again to select it"
+                : layer.Planned is null && partWords is not null ? "Click to build the rest" : "Click to select it");
 
         var g = _g;
         var tool = ToolOf(item);
         var road = (item as PlannedChain)?.Profile;
         var plot = (item as PlannedPlot)?.Profile;
         var style = (item as PlannedChain)?.StyleName ?? (item as PlannedPlot)?.Label ?? "";
-        const float cw = 268, ch = 184;
+        const float cw = 268;
+        var ch = moves.Length > 0 ? 206 : 184;
         float cx = p.X / g.K + 20, cy = p.Y / g.K + 20;
         if (cx + cw > x + w - 8) cx = p.X / g.K - cw - 16;
         if (cy + ch > y + h - 8) cy = p.Y / g.K - ch - 16;
@@ -1801,13 +1799,14 @@ internal sealed partial class PlannerMode
         cy = Math.Max(cy, y + 8);
         g.Note(cx, cy, cw, ch);
         g.Icon(ToolIcons[(int)tool], cx + 22, cy + 21, 21, ToolColors[(int)tool]);
-        var state = partWords is not null ? $"{partWords} built" : built ? "Built" : "Planned";
+        var state = locked ? "Locked" : partWords is not null ? $"{partWords} built" : built ? "Built" : "Planned";
         g.Text(ItemName(item), cx + 40, cy + 21, 18, GameLook.Ink, bold: true, maxW: cw - 60 - g.Measure(state, 16));
-        g.Text(state, cx + cw - 12, cy + 21, 16, built && partWords is null ? GameLook.Ok : GameLook.Gold, align: 1);
+        g.Text(state, cx + cw - 12, cy + 21, 16, built && !locked && partWords is null ? GameLook.Ok : GameLook.Gold, align: 1);
         DrawCutaway(cx + 11, cy + 40, cw - 22, 84, road, plot, lift: item is PlannedChain raised ? raised.HeightCells : 0);
         g.Outline(cx + 11, cy + 40, cw - 22, 84, GameLook.Divider);
         g.Text(style, cx + 12, cy + 141, 17, GameLook.Ink, maxW: cw - 24);
-        g.Text(Tell(act), cx + 12, cy + 165, 15.5f, GameLook.Sub);
+        g.Text(act, cx + 12, cy + 165, 15.5f, GameLook.Sub);
+        g.Text(moves, cx + 12, cy + 187, 15.5f, GameLook.Sub, maxW: cw - 24);
         g.Text(road is not null ? $"{road.TotalWidthMetres:0.#} m across" : "", cx + cw - 12, cy + 165, 15.5f, GameLook.Muted, align: 1);
     }
 
