@@ -655,7 +655,7 @@ internal sealed partial class PlannerMode
             g.Outline(at, rowY, 42, 42, m == has ? GameLook.Gold : GameLook.FieldEdge, m == has ? 2 : 1);
             g.ItemIcon(FindMaterialItemId(m), at + 21, rowY + 21, 32);
             if (hit.Focused) g.FocusRing(at, rowY, 42, 42);
-            g.Tooltip(NameWithBiomes(m));
+            TellMaterial(m);
             if (hit.Clicked && !_quickTwice)
             {
                 if (m != has) use = m;
@@ -741,7 +741,7 @@ internal sealed partial class PlannerMode
             float cx = ix + i % columns * (cellW + gap), cy = top + i / columns * (cellH + gap);
             var star = StarHit($"D.material.{m.MaterialId}.star", cx + cellW - 27, cy + 1);
             var hit = g.Hit($"D.material.{m.MaterialId}", cx, cy, cellW, cellH);
-            if (_blockBiomes is not null) g.Tooltip(NameWithBiomes(m.MaterialId));
+            if (_blockBiomes is not null) TellMaterial(m.MaterialId);
             if (hit.Clicked && m.MaterialId != has) use = m.MaterialId;
             if (star || (_favoritePressed && (hit.Hovered || hit.Focused))) marked = m.MaterialId;
             var shown = m.MaterialId == _shownMaterial;
@@ -951,8 +951,8 @@ internal sealed partial class PlannerMode
     private int StepRow(string id, float x, ref float y, float w, ArtPiece icon, string label, string value, bool less, bool more, string tip)
     {
         _g.Row(id, x, y, w, icon, label);
-        var by = _g.Stepper(id, x + w - 8 - 146, y + 5, 146, 36, value, less, more, tip: tip);
-        _g.TipArea(id + ".row", x, y, w, GameLook.RowHeight, tip);
+        var by = _g.Stepper(id, x + w - 8 - 146, y + 5, 146, 36, value, less, more);
+        _g.RowTip(id, x, y, w, label, tip, !more ? "This is the most" : !less ? "This is the least" : "");
         y += GameLook.RowHeight;
         return by;
     }
@@ -960,16 +960,16 @@ internal sealed partial class PlannerMode
     private bool SwitchedRow(string id, float x, ref float y, float w, ArtPiece icon, string label, bool on, string tip)
     {
         var hit = _g.SwitchRow(id, x, y, w, icon, label, on, on ? "On" : "Off");
-        _g.Tooltip(tip);
+        _g.Tooltip(tip, title: label);
         y += GameLook.RowHeight;
         return hit;
     }
 
-    private int ChoiceRow(string id, float x, ref float y, float w, ArtPiece icon, string label, string[] labels, int chosen, string tip, int disabled = -1)
+    private int ChoiceRow(string id, float x, ref float y, float w, ArtPiece icon, string label, string[] labels, int chosen, string[] each, int disabled = -1)
     {
         _g.Row(id, x, y, w, icon, label);
-        var picked = _g.Segment(id, x + w - 8 - _g.SegmentWidth(labels), y + 5, 36, labels, chosen, disabled: disabled, tip: tip);
-        _g.TipArea(id + ".row", x, y, w, GameLook.RowHeight, tip);
+        var picked = _g.Segment(id, x + w - 8 - _g.SegmentWidth(labels), y + 5, 36, labels, chosen, disabled: disabled);
+        _g.RowTip(id, x, y, w, label, labels, each, chosen, disabled);
         y += GameLook.RowHeight;
         return picked;
     }
@@ -997,7 +997,7 @@ internal sealed partial class PlannerMode
         {
             var under = StepRow("D.under", x, ref y, w, Icon.Layers, "Thickness", p.FoundationCells > 0 ? $"{p.FoundationCells * 0.5f:0.#} m" : p.FillPadToGround ? "Auto" : "None",
                 p.FoundationCells > 0, p.FoundationCells < PlotProfile.MaxFoundationCells,
-                "How far the foundation goes down. Auto goes down to the ground.");
+                "How far the foundation goes down. Auto is down to the ground.");
             if (under != 0)
             {
                 p.FoundationCells += under;
@@ -1034,7 +1034,7 @@ internal sealed partial class PlannerMode
         return y + 42;
     }
 
-    private string DuplicateTip => _g.Pad ? "Puts a copy on top" : "Puts a copy on top. Ctrl+C and Ctrl+V put one where the mouse is, also in another style.";
+    private string DuplicateTip => _g.Pad ? "Puts a copy on top" : "Puts a copy on top. Ctrl+C and Ctrl+V put one at the mouse, also in another style.";
 
     private float DrawSeveralOptions(PlannerClientConfig s, Draft d, float x, float y, float w)
     {
@@ -1087,11 +1087,11 @@ internal sealed partial class PlannerMode
         var low = b.IsFluidOrAir || (b.Kind == RoadBoxKind.Foundation && b.MaxY <= 1); // these grow downwards
 
         var wide = StepRow("D.width", x, ref y, w, Icon.Width, "Width", $"{b.WidthMetres:0.#} m", b.WidthCells > (centred ? 2 : 1), b.MaxX < CrossSectionBox.MaxCoordX && b.MinX > CrossSectionBox.MinCoordX,
-            "How wide this part is");
+            centred ? "Grows to both sides" : "Grows outward");
         if (wide != 0)
             next = centred ? b with { MinX = b.MinX - wide, MaxX = b.MaxX + wide } : b.MaxX <= 0 ? b with { MinX = b.MinX - wide } : b with { MaxX = b.MaxX + wide };
         var high = StepRow("D.high", x, ref y, w, Icon.Depth, low ? "Depth" : "Height", $"{b.HeightMetres:0.#} m", b.HeightCells > 1,
-            low ? b.MinY > CrossSectionBox.MinCoordY : b.MaxY < CrossSectionBox.MaxCoordY, low ? "How deep this part goes" : "How high this part is");
+            low ? b.MinY > CrossSectionBox.MinCoordY : b.MaxY < CrossSectionBox.MaxCoordY, low ? "Grows downward" : "Grows upward");
         if (high != 0) next = low ? b with { MinY = b.MinY - high } : b with { MaxY = b.MaxY + high };
 
         if (!centred)
@@ -1101,7 +1101,7 @@ internal sealed partial class PlannerMode
             var away = side < 0 ? -b.MaxX : b.MinX;
             var move = StepRow("D.away", x, ref y, w, Icon.Center, plot ? "From the edge" : "From the middle", $"{away * 0.5f:0.#} m",
                 plot ? b.MinX > CrossSectionBox.MinCoordX : away > 0, side < 0 ? b.MinX > CrossSectionBox.MinCoordX : b.MaxX < CrossSectionBox.MaxCoordX,
-                plot ? "How far outside the drawn line this part begins. Below 0 it begins inside." : "How far from the middle line this part begins");
+                plot ? "From the drawn line outward. Below 0 it begins inside." : "From the middle line to where this part begins");
             if (move != 0) next = b with { MinX = b.MinX + move * side, MaxX = b.MaxX + move * side };
         }
         // A plot's walls are measured from the top of its pad, and its moat from the ground around it.
@@ -1110,7 +1110,7 @@ internal sealed partial class PlannerMode
         var level = sunk ? 1 - b.MaxY : plot ? b.MinY - 1 : b.MinY;
         var lift = StepRow("D.above", x, ref y, w, Icon.Offset, sunk ? "Below the ground" : "Bottom at", $"{level * 0.5f:0.#} m",
             sunk ? b.MaxY < CrossSectionBox.MaxCoordY : b.MinY > CrossSectionBox.MinCoordY, sunk ? b.MinY > CrossSectionBox.MinCoordY : b.MaxY < CrossSectionBox.MaxCoordY,
-            sunk ? "How far below the ground its top is" : $"How high the bottom of this part is, from the top of the {(plot && !pond ? "plot's pad" : "ground")}");
+            sunk ? "How far below the ground its top is" : $"From the top of the {(plot && !pond ? "plot's pad" : "ground")} to the bottom of this part");
         if (lift != 0)
         {
             if (sunk) lift = -lift;
@@ -1119,7 +1119,7 @@ internal sealed partial class PlannerMode
 
         if (!plot && b.CanHaveSpans)
         {
-            var run = ChoiceRow("D.run", x, ref y, w, Icon.Arch, "Form", ["Solid", "Posts", "Arches"], (int)b.Run, "In one piece, or with openings");
+            var run = ChoiceRow("D.run", x, ref y, w, Icon.Arch, "Form", ["Solid", "Posts", "Arches"], (int)b.Run, ["One piece from end to end", "Posts, open between them", "Arches from post to post"]);
             if (run >= 0) next = b with { Run = (PartRun)run };
             if (b.Run != PartRun.Solid)
             {
@@ -1131,7 +1131,7 @@ internal sealed partial class PlannerMode
                 if (post != 0) next = b with { PostCells = b.PostCells + post };
             }
         }
-        if (!plot && !centred && SwitchedRow("D.both", x, ref y, w, Icon.Mirror, "On both sides", b.Mirror, "Puts the same part on the other side too."))
+        if (!plot && !centred && SwitchedRow("D.both", x, ref y, w, Icon.Mirror, "On both sides", b.Mirror, "The same part on the other side too"))
             next = b with { Mirror = !b.Mirror };
         if (!b.IsFluidOrAir && SwitchedRow("D.fill", x, ref y, w, Icon.Fill, "Down to the ground", b.FillToGround, "Fills the space under this part. Off, it hangs in the air where the ground is lower."))
             next = b with { FillToGround = !b.FillToGround };
@@ -1151,9 +1151,9 @@ internal sealed partial class PlannerMode
         y += 46;
         var order = 0;
         if (g.Button("D.front", x, y, half, 40, "To the Front", icon: Icon.Offset, enabled: _part + 1 < d.Parts.Count, size: 16.5f)) order = 1;
-        g.Tooltip("Where two parts overlap, the one in front is built.");
+        g.Tooltip("Where two parts overlap, the one in front is built");
         if (g.Button("D.back", x + half + 8, y, half, 40, "To the Back", icon: Icon.Topdown, enabled: _part > 0, size: 16.5f)) order = -1;
-        g.Tooltip("Where two parts overlap, the one in front is built.");
+        g.Tooltip("Where two parts overlap, the one in front is built");
         y += 46;
         var copy = g.Button("D.copy", x, y, half, 40, "Duplicate", icon: Icon.Copy, enabled: CanAddBoxes(d), size: 16.5f);
         g.Tooltip(DuplicateTip);

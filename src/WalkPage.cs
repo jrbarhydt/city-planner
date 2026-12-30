@@ -87,9 +87,9 @@ internal sealed partial class PlannerMode
             "How much is free under the beam");
         next.EveryCells += StepRow("D.walk.every", x, ref y, w, Icon.Piers, "Post to post", $"{walk.EveryCells * 0.5f:0.#} m", walk.EveryCells > CoveredWalk.MinEveryCells, walk.EveryCells < CoveredWalk.MaxEveryCells,
             "Gives a little, so that the posts come out even");
-        if (ChoiceRow("D.walk.form", x, ref y, w, Icon.Arch, "Form", ["Posts", "Arches"], walk.Arches ? 1 : 0, "What is between the posts") is >= 0 and var form) next.Arches = form == 1;
-        if (ChoiceRow("D.walk.roof", x, ref y, w, Icon.House, "Roof", ["Sloped", "Flat", "Beams"], (int)walk.Roof, "Beams are open to the sky, with leaves on them") is >= 0 and var roof) next.Roof = (WalkRoof)roof;
-        if (SwitchedRow("D.walk.low", x, ref y, w, Icon.Fill, "Low wall", walk.LowWall, "Between the posts at the garden, with ways through it."))
+        if (ChoiceRow("D.walk.form", x, ref y, w, Icon.Arch, "Form", ["Posts", "Arches"], walk.Arches ? 1 : 0, ["Straight beams from post to post", "Arches from post to post"]) is >= 0 and var form) next.Arches = form == 1;
+        if (ChoiceRow("D.walk.roof", x, ref y, w, Icon.House, "Roof", ["Sloped", "Flat", "Beams"], (int)walk.Roof, ["Down from the wall to the garden", "Level", "Open to the sky, with leaves on them"]) is >= 0 and var roof) next.Roof = (WalkRoof)roof;
+        if (SwitchedRow("D.walk.low", x, ref y, w, Icon.Fill, "Low wall", walk.LowWall, "Between the posts at the garden, with ways through it"))
             next.LowWall = !walk.LowWall;
         if (_edited is PlannedPlot plot && _plotFootprint.SmallerWalks is { } smaller && smaller.TryGetValue(_plots.IndexOf(plot), out var fits))
         {

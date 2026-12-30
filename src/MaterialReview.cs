@@ -61,8 +61,12 @@ internal sealed partial class PlannerMode
     }
 
     /// <summary>A block's name, and its biomes while there is a filter for them.</summary>
-    private string NameWithBiomes(byte material) => _blockBiomes is null ? ResolveMaterialName(material)
-        : $"{ResolveMaterialName(material)}: {string.Join(", ", BiomesOf(material).Select(b => b == SuitsAll ? "suits all" : b == NoBiome ? "no biome" : b))}";
+    /// <summary>The name of the material drawn last, and its biomes while those are gone through.</summary>
+    private void TellMaterial(byte material)
+    {
+        if (_blockBiomes is null) _g.Tooltip(ResolveMaterialName(material));
+        else _g.Tooltip(string.Join(", ", BiomesOf(material).Select(b => b == SuitsAll ? "Suits all" : b == NoBiome ? "No biome" : b)), title: ResolveMaterialName(material));
+    }
 
     private void DrawBiomeRow(PlannerClientConfig s, float x, float y, float w)
     {

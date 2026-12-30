@@ -133,7 +133,7 @@ internal sealed partial class PlannerMode
     {
         if (!config.Value.ShowNames) return;
         var g = _g;
-        var size = 23 * g.K;
+        var size = NameSize(map, f);
         var selected = FindNetworkItem(ReplacingId(_edited)) is { } b ? (object?)b.Chain ?? b.Plot : null;
         bool IsLit(object item) => ReferenceEquals(item, _edited) || ReferenceEquals(item, selected);
         // What a name has to leave free: the other names, and the points of what is selected.
@@ -149,13 +149,13 @@ internal sealed partial class PlannerMode
             if (_namePictures.Letters is not { } letters || !letters.CanWrite(name))
             {
                 // Letters that the mod has no shapes of, such as Chinese ones.
-                if (MiddleOf(item) is var (cx, cz) && OnMap(map, frame, cx, cz) is { } at) g.Text(name, at.X / g.K, at.Y / g.K, 18, GameLook.MapName, bold: true, align: 0.5f);
+                if (MiddleOf(item) is var (cx, cz) && OnMap(map, frame, cx, cz) is { } at) g.Text(name, at.X / g.K, at.Y / g.K, size / g.K * 0.8f, GameLook.MapName, bold: true, align: 0.5f);
                 continue;
             }
             var (middles, wide) = letters.Measure(name);
             (MapLetter[] Letters, Vector2 At)? first = null;
             var isDone = false;
-            foreach (var (made, at, isGood) in PlacesFor(item, name, middles, wide, size, IsLit(item) ? 0.85f * size : 0, map, frame))
+            foreach (var (made, at, isGood) in PlacesFor(item, name, middles, wide, size, IsLit(item) ? size * 0.5f + 8 * g.K : 0, map, frame))
             {
                 bool Fits(MapLetter l) => frame.Has(at + l.At - new Vector2(size / 2)) && frame.Has(at + l.At + new Vector2(size / 2));
                 first ??= (made, at);
@@ -178,6 +178,19 @@ internal sealed partial class PlannerMode
         }
     }
 
+    private static float PixelsToACell(DecodedMap map, in MapFrame f) => f.W / ((f.U1 - f.U0) * map.Width);
+
+    /// <summary>In steps, so that the names aren't drawn anew in every frame of a zoom.</summary>
+    private static float InSteps(float pixels) => MathF.Pow(2, MathF.Round(MathF.Log2(pixels) * 4) / 4);
+
+    /// <summary>How large the names are, in pixels. They grow with the map, but slower than it does.</summary>
+    private float NameSize(DecodedMap map, in MapFrame f)
+    {
+        if (_active3DView is not null) return MathF.Max(12, 18 * _g.K);
+        var close = InSteps(PixelsToACell(map, f)) / _g.K / 10; // 1 is where a road of 4 m is 80 units wide
+        return MathF.Max(12, Math.Clamp(23 * MathF.Pow(close, 0.45f), 14, 28) * _g.K);
+    }
+
     private Vector2? OnMap(DecodedMap map, in MapFrame f, float x, float z)
     {
         if (_active3DView is not null)
@@ -193,7 +206,7 @@ internal sealed partial class PlannerMode
     private IEnumerable<(MapLetter[] Letters, Vector2 At, bool IsGood)> PlacesFor(object item, string name, float[] middles, float wide, float size, float above, DecodedMap map, MapFrame f)
     {
         var line = (item as PlannedChain)?.Chain;
-        var pixels = f.W / ((f.U1 - f.U0) * map.Width); // to a cell
+        var pixels = PixelsToACell(map, f);
         if (line is null || _active3DView is not null)
         {
             if (MiddleOf(item) is not var (cx, cz) || OnMap(map, f, cx, cz) is not { } at) yield break;
@@ -206,8 +219,7 @@ internal sealed partial class PlannerMode
         }
         var pieces = RoadGeometry.PiecesOf(line);
         if (pieces.Count == 0) yield break;
-        // In steps, so that a name in a bend isn't drawn anew in every frame of a zoom.
-        var scale = MathF.Pow(2, MathF.Round(MathF.Log2(pixels) * 4) / 4);
+        var scale = InSteps(pixels);
         float length = pieces[^1].Arc1, half = wide * size / 2 / scale;
         foreach (var part in PartsOfTheWay)
         {

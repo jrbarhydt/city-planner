@@ -14,9 +14,7 @@ An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what t
   - *A second page with every build* (made): a picture of each variant with the blocks of its parts, where other blocks can be chosen, those of its biome first.
   - *A filter by biome in the material list* (built, temporary): it is there while `review/biomes.txt` lies in the mod's folder. A release leaves that file out. After the review the filter and the file can go.
   - *Known so far:* the game gives all but one of the 131 blocks a tier from 1 to 7: Springlands, then Revelwood and Blackmire together, Nomad Highlands, Kindlewastes, Albaneve Summits, Veilwater Basin and Cinder's Cradle. The two in one tier have to be told apart by hand, and so do the blocks that suit more than one biome.
-- **All hover texts gone over:** Every text that shows when the pointer rests on something, on all pages. Some are good (the card on the map). The ones on the option rows are bad: one very wide line without any layout, such as "Slope: even between the points. Contour: along the ground. Flat: one elevation."
-  - *What it should do:* a narrow box with a title and short lines under it, in the look of the card on the map. For a row with choices only the choice under the pointer, or one line for each. Not over what it is about.
-  - *To find out:* Kiln's own tooltip is one line of plain text, so the mod would have to draw the box itself, for the mouse and for a controller.
+- **All hover texts gone over** (built, not played yet): a narrow box of the mod's own instead of Kiln's one line. Beside a row, with its name, a short text, a line for each choice, and what stops the value; under or above a button, with its key.
 - **Find a route:** Click where a road starts and ends, and get a curved road that goes around buildings, water and steep ground, to change by hand afterwards. The map already knows heights, buildings and water.
   - *To find out:* how much of a detour is worth a gentler slope. Maybe a choice between short and gentle.
 

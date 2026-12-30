@@ -596,7 +596,7 @@ internal sealed partial class PlannerMode
             const float bw = 128, bh = 34;
             float bx = x + w - bw - 8, by = y + 8;
             if (g.Button("I.roofs", bx, by, bw, bh, _hidesRoofs ? "Show Roofs" : "Hide Roofs", size: 16)) _hidesRoofs = !_hidesRoofs;
-            g.Tooltip(_hidesRoofs ? "Draws the roofs again. They are built in any case." : "Only in this picture, to see and choose what is under them");
+            g.Tooltip(_hidesRoofs ? "Draws the roofs again" : "Only in this picture, to see what is under them");
             onGate |= PointerIn(bx, by, bw, bh);
         }
 
@@ -872,8 +872,8 @@ internal sealed partial class PlannerMode
     {
         const float wide = 214;
         _g.Row(id, x, y, w, icon, label);
-        var by = _g.Stepper(id, x + w - 8 - wide, y + 5, wide, 36, value, canLess: true, canMore: true, arrows: true, tip: tip);
-        _g.TipArea(id + ".row", x, y, w, GameLook.RowHeight, tip);
+        var by = _g.Stepper(id, x + w - 8 - wide, y + 5, wide, 36, value, canLess: true, canMore: true, arrows: true);
+        _g.RowTip(id, x, y, w, label, tip);
         y += GameLook.RowHeight;
         return by;
     }
@@ -937,7 +937,7 @@ internal sealed partial class PlannerMode
                     piece.Roof = Next(Enum.GetValues<RoofKind>(), piece.Roof, roof);
                     changed = true;
                 }
-                if (ChoiceRow("I.sides", x, ref y, w, Icon.Arch, "Sides", ["Posts", "Arches", "Walls"], (int)piece.Sides, "What holds the roof") is var sides and >= 0)
+                if (ChoiceRow("I.sides", x, ref y, w, Icon.Arch, "Sides", ["Posts", "Arches", "Walls"], (int)piece.Sides, ["Open on all sides, with posts", "Open on all sides, with arches", "Closed, with ways in"]) is var sides and >= 0)
                 {
                     piece.Sides = (RoofSides)sides;
                     changed = true;
@@ -967,7 +967,7 @@ internal sealed partial class PlannerMode
             }
             if (piece.Kind == PieceKind.Plaza || (piece.Kind == PieceKind.Water && piece.Water is WaterKind.Pool or WaterKind.Basin))
             {
-                var round = ChoiceRow("I.round", x, ref y, w, piece.Round ? Icon.Curved : Icon.Rect, "Shape", ["Square", "Round"], piece.Round ? 1 : 0, "The shape of its edge");
+                var round = ChoiceRow("I.round", x, ref y, w, piece.Round ? Icon.Curved : Icon.Rect, "Shape", ["Square", "Round"], piece.Round ? 1 : 0, ["Straight sides and corners", "No corners"]);
                 if (round >= 0)
                 {
                     piece.Round = round == 1;

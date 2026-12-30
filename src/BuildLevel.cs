@@ -249,7 +249,7 @@ internal sealed partial class PlannerMode
         g.Tooltip("Turn off", "L");
         x += label + 4;
         if (g.IconButton("B.level.less", x, y, side, h, Icon.Minus, enabled: enabled && _map is { } a && level > LowestLevel(a), size: 16)) SetBuildLevel(level - 1);
-        g.Tooltip("Lower");
+        g.Tooltip("Lower by 0.5 m");
         x += side;
         const float value = LevelW - 12 - label - 4 - side * 2;
         var hit = g.Hit("B.level.pick", x, y, value, h, enabled);
@@ -261,7 +261,7 @@ internal sealed partial class PlannerMode
         if (hit.Clicked) PickBuildLevel(s);
         x += value;
         if (g.IconButton("B.level.more", x, y, side, h, Icon.Plus, enabled: enabled && _map is { } b && level < HighestLevel(b), size: 16)) SetBuildLevel(level + 1);
-        g.Tooltip("Higher");
+        g.Tooltip("Higher by 0.5 m");
     }
 
     /// <summary>What a click would take, while the build level is picked.</summary>

@@ -414,7 +414,7 @@ internal sealed partial class PlannerMode
             if (!_building) g.Tooltip("Rename");
             // With a controller there are no two buttons in one place.
             var hit = g.Hit($"A.row.{i}", x + 6, at, g.Pad || g.ShowFocus ? 42 + nameW : w - 12 - side, rowH - 2);
-            if (locked) g.Tooltip("Unlock it to select it");
+            if (locked) g.Tooltip("Unlock it to select it", beside: true);
             if (hit.Hovered || hit.Focused || pencil.Hovered || pencil.Focused)
             {
                 inMenu = layer;
@@ -438,7 +438,7 @@ internal sealed partial class PlannerMode
             var isShut = locked || layer.Planned is not null;
             float bx = x + w - side - 2, by = at + 3;
             var press = g.Hit($"A.lock.{i}", bx, by, side - 4, rowH - 8);
-            g.Tooltip(isShut ? "Unlock" : "Lock: it can't be selected, changed or undone");
+            g.Tooltip(isShut ? "Unlock" : "Lock it, so that it can't be selected, changed or undone");
             if (press.Hovered || press.Focused)
             {
                 inMenu = layer;
