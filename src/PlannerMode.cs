@@ -226,6 +226,7 @@ internal sealed partial class PlannerMode(
         _mapImage = null;
         _icons.Dispose();
         _pictures.Dispose();
+        _namePictures.Dispose();
         _g.Dispose();
         while (_retiredImages.Count > 0)
             _retiredImages.Dequeue().Image.Dispose();

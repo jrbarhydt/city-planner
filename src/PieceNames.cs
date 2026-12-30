@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Text;
 using Kiln;
 
 namespace CityPlanner;
@@ -53,7 +54,7 @@ internal sealed partial class PlannerMode
     private void DrawEditedName(object item, float y, float right)
     {
         var g = _g;
-        const float from = LeftX + 4, nameX = LeftX + 52;
+        const float from = LeftX + 4, nameX = LeftX + 13;
         if (_pieceNaming is { InPanel: true } naming)
         {
             if (!DrawPieceNaming(naming, from, y + 4, right - from)) return;
@@ -61,16 +62,20 @@ internal sealed partial class PlannerMode
             TakePieceName();
             return;
         }
+        const float pen = 30;
         var text = $"Editing {ItemName(item)}";
-        if (g.Measure(text, 19, bold: true) > right - nameX) text = ItemName(item);
-        var wide = Math.Min(nameX + g.Measure(text, 19, bold: true) + 8, right) - from;
-        var hit = _building ? default : g.Hit("L.rename", from, y + 3, wide, 33);
-        if (!_building) g.Tooltip("Rename");
-        if (hit.Hovered || hit.Focused) g.Rect(from, y + 3, wide, 33, GameLook.FocusInk.WithAlpha(42));
-        if (hit.Focused) g.Outline(from, y + 3, wide, 33, GameLook.FocusInk, 2);
-        g.Icon(Icon.Edit, LeftX + 27, y + (_building ? 19 : 14), 18, GameLook.FocusInk);
-        if (!_building) g.Text("rename", LeftX + 27, y + 29, 12, GameLook.FocusInk, align: 0.5f);
-        g.Text(text, nameX, y + 19, 19, GameLook.FocusInk, bold: true, maxW: right - nameX);
+        if (g.Measure(text, 19, bold: true) + pen > right - nameX) text = ItemName(item);
+        var most = right - nameX - (_building ? 0 : pen);
+        var nameW = Math.Min(g.Measure(text, 19, bold: true), most);
+        g.Text(text, nameX, y + 19, 19, GameLook.FocusInk, bold: true, maxW: most + 1);
+        if (_building) return;
+        // The name and its pencil are one button.
+        var hit = g.Hit("L.rename", nameX - 7, y + 4, nameW + pen + 9, 31);
+        g.Tooltip("Rename");
+        var lit = hit.Hovered || hit.Focused;
+        if (lit) g.Rect(nameX - 7, y + 4, nameW + pen + 9, 31, GameLook.FocusInk.WithAlpha(38));
+        if (hit.Focused) g.Outline(nameX - 7, y + 4, nameW + pen + 9, 31, GameLook.FocusInk, 2);
+        g.Icon(Icon.Edit, nameX + nameW + 16, y + 18, 17, lit ? GameLook.FocusInk : GameLook.FocusInk.WithAlpha(170));
         if (!hit.Clicked) return;
         // One that is only selected is let go of when something else is.
         var id = ReplacingId(item);
@@ -120,29 +125,134 @@ internal sealed partial class PlannerMode
             if (p.Name.Length > 0 && !IsAsBuilt(p.ReplacingEntryId)) yield return p;
     }
 
+    private readonly MapNamePictures _namePictures = new();
+
+    /// <summary>The names, as on a printed map: on the road and along it, in one color. One that has no room is left out until there is
+    /// some, except that of what is selected.</summary>
     private void DrawNames(DecodedMap map, in MapFrame f)
     {
         if (!config.Value.ShowNames) return;
         var g = _g;
-        const float size = 18, high = 23, gap = 1;
-        var taken = new List<Vector4>();
+        var size = 23 * g.K;
         var selected = FindNetworkItem(ReplacingId(_edited)) is { } b ? (object?)b.Chain ?? b.Plot : null;
-        foreach (var item in Named())
+        bool IsLit(object item) => ReferenceEquals(item, _edited) || ReferenceEquals(item, selected);
+        // What a name has to leave free: the other names, and the points of what is selected.
+        var taken = new List<(Vector2 At, float Radius)>();
+        var frame = f;
+        if (_edited is PlannedChain { Chain: { } points })
+            foreach (var p in points.Points)
+                if (OnMap(map, frame, p.CellX, p.CellZ) is { } at) taken.Add((at, 9 * g.K));
+
+        foreach (var item in Named().OrderBy(o => IsLit(o) ? 0 : o is PlannedPlot ? 2 : 1))
         {
-            if (MiddleOf(item) is not var (cx, cz)) continue;
-            if (!WorldCellToScreen(map, cx, cz, f.X, f.Y, f.W, f.H, f.U0, f.V0, f.U1, f.V1, out var px, out var py)) continue;
-            var name = NameOf(item);
-            var wide = g.Measure(name, size, bold: true) + 6;
-            var x = Math.Clamp(px / g.K - wide / 2, f.X / g.K + 4, Math.Max(f.X / g.K + 4, (f.X + f.W) / g.K - 4 - wide));
-            // Beside the points of what is selected, and not over another name.
-            var at = py / g.K - high / 2 - (ReferenceEquals(item, _edited) || ReferenceEquals(item, selected) ? 30 : 0);
-            var y = at;
-            for (var step = 1; step < 8 && taken.Exists(t => x < t.Z && x + wide > t.X && y < t.W && y + high > t.Y); step++)
-                y = at + (step + 1) / 2 * (step % 2 == 0 ? -1 : 1) * (high + gap);
-            y = Math.Clamp(y, f.Y / g.K + 4, Math.Max(f.Y / g.K + 4, (f.Y + f.H) / g.K - 4 - high));
-            taken.Add(new(x, y, x + wide, y + high));
-            g.MapText(name, x + 3, y + high / 2 - 1, size, ToolOf(item) switch { PlannerTool.Canals => GameLook.MapWater, PlannerTool.Plots => GameLook.MapPlot, _ => GameLook.Ink });
+            var name = NameOf(item).Normalize(NormalizationForm.FormC);
+            if (_namePictures.Letters is not { } letters || !letters.CanWrite(name))
+            {
+                // Letters that the mod has no shapes of, such as Chinese ones.
+                if (MiddleOf(item) is var (cx, cz) && OnMap(map, frame, cx, cz) is { } at) g.Text(name, at.X / g.K, at.Y / g.K, 18, GameLook.MapName, bold: true, align: 0.5f);
+                continue;
+            }
+            var (middles, wide) = letters.Measure(name);
+            (MapLetter[] Letters, Vector2 At)? first = null;
+            var isDone = false;
+            foreach (var (made, at, isGood) in PlacesFor(item, name, middles, wide, size, IsLit(item) ? 0.85f * size : 0, map, frame))
+            {
+                bool Fits(MapLetter l) => frame.Has(at + l.At - new Vector2(size / 2)) && frame.Has(at + l.At + new Vector2(size / 2));
+                first ??= (made, at);
+                if (!isGood || !Array.TrueForAll(made, Fits) || Array.Exists(made, l => taken.Exists(t => Vector2.Distance(t.At, at + l.At) < t.Radius + size * 0.5f))) continue;
+                Write(item, made, at);
+                isDone = true;
+                break;
+            }
+            if (isDone || !IsLit(item) || first is not var (best, place) || !frame.Has(place)) continue;
+            // Moved into the map where it would stick out.
+            float left = place.X - frame.X + best.Min(l => l.At.X) - size / 2, right = frame.X + frame.W - place.X - best.Max(l => l.At.X) - size / 2;
+            float above = place.Y - frame.Y + best.Min(l => l.At.Y) - size / 2, below = frame.Y + frame.H - place.Y - best.Max(l => l.At.Y) - size / 2;
+            Write(item, best, place + new Vector2(left < 0 ? -left : Math.Min(0, right), above < 0 ? -above : Math.Min(0, below)));
         }
+
+        void Write(object item, MapLetter[] made, Vector2 at)
+        {
+            foreach (var l in made) taken.Add((at + l.At, size * 0.5f));
+            _namePictures.Draw(g, item, made, at, size, GameLook.MapName);
+        }
+    }
+
+    private Vector2? OnMap(DecodedMap map, in MapFrame f, float x, float z)
+    {
+        if (_active3DView is not null)
+            return WorldCellToScreen(map, (int)MathF.Round(x), (int)MathF.Round(z), f.X, f.Y, f.W, f.H, f.U0, f.V0, f.U1, f.V1, out var px, out var py) ? new(px, py) : null;
+        // Not cut to whole cells, so that a name lies in the middle of its road.
+        var u = (x - map.Snapshot.OriginCellX + 0.5f) / map.Width;
+        var v = 1f - (z - map.Snapshot.OriginCellZ + 0.5f) / map.Depth;
+        return new(f.X + (u - f.U0) / (f.U1 - f.U0) * f.W, f.Y + (v - f.V0) / (f.V1 - f.V0) * f.H);
+    }
+
+    /// <summary>Where a name can go, the best place first: along a road from its middle outward, level in a plot. The 3D view has it level too.</summary>
+    /// <param name="above">How far over the middle of a road. What is selected has a bright line there.</param>
+    private IEnumerable<(MapLetter[] Letters, Vector2 At, bool IsGood)> PlacesFor(object item, string name, float[] middles, float wide, float size, float above, DecodedMap map, MapFrame f)
+    {
+        var line = (item as PlannedChain)?.Chain;
+        var pixels = f.W / ((f.U1 - f.U0) * map.Width); // to a cell
+        if (line is null || _active3DView is not null)
+        {
+            if (MiddleOf(item) is not var (cx, cz) || OnMap(map, f, cx, cz) is not { } at) yield break;
+            var level = new MapLetter[name.Length];
+            for (var i = 0; i < level.Length; i++) level[i] = new(name[i], new(middles[i] * size, 0), 0);
+            var room = item is PlannedPlot { Shape.Points: { Count: > 0 } corners } ? (corners.Max(p => p.CellX) - corners.Min(p => p.CellX)) * pixels : float.MaxValue;
+            foreach (var step in StepsAside)
+                yield return (level, at + new Vector2(0, step * size), _active3DView is not null || wide * size < room * 1.5f);
+            yield break;
+        }
+        var pieces = RoadGeometry.PiecesOf(line);
+        if (pieces.Count == 0) yield break;
+        // In steps, so that a name in a bend isn't drawn anew in every frame of a zoom.
+        var scale = MathF.Pow(2, MathF.Round(MathF.Log2(pixels) * 4) / 4);
+        float length = pieces[^1].Arc1, half = wide * size / 2 / scale;
+        foreach (var part in PartsOfTheWay)
+        {
+            var arc = length * part;
+            var isInside = arc - half > 0 && arc + half < length;
+            // A short road has its name over its middle, past both ends.
+            if (part != 0.5f && !isInside) continue;
+            var middle = PlaceOn(pieces, arc);
+            if (OnMap(map, f, middle.X, middle.Y) is not { } at) continue;
+            var (made, isStraight) = Along(pieces, arc, name, middles, size, above, scale);
+            yield return (made, at, isStraight && half < length * 0.75f);
+        }
+    }
+
+    private static readonly float[] PartsOfTheWay = [0.5f, 0.42f, 0.58f, 0.34f, 0.66f, 0.26f, 0.74f, 0.18f, 0.82f, 0.1f, 0.9f];
+    private static readonly int[] StepsAside = [0, -1, 1, -2, 2]; // lines up or down
+
+    /// <summary>The place so many cells along a line. Past its ends it goes straight on.</summary>
+    private static Vector2 PlaceOn(List<(float X0, float Z0, float X1, float Z1, float Arc0, float Arc1)> pieces, float arc)
+    {
+        var at = pieces.FindIndex(p => arc <= p.Arc1);
+        var (x0, z0, x1, z1, a0, a1) = pieces[at < 0 ? pieces.Count - 1 : at];
+        return Vector2.Lerp(new(x0, z0), new(x1, z1), (arc - a0) / (a1 - a0));
+    }
+
+    /// <summary>The letters along a line, from left to right, or upward where it runs straight up. In a sharp corner they aren't straight enough to read.</summary>
+    private static (MapLetter[] Letters, bool IsStraight) Along(List<(float X0, float Z0, float X1, float Z1, float Arc0, float Arc1)> pieces, float arc, string name, float[] middles, float size, float above, float scale)
+    {
+        Vector2 On(float a) => PlaceOn(pieces, a) * new Vector2(scale, -scale);
+        var middle = On(arc);
+        var reach = 0.6f * size / scale; // to both sides, which rounds the corners off
+        Vector2 from = On(arc + middles[0] * size / scale - reach), to = On(arc + middles[^1] * size / scale + reach);
+        var way = to - from;
+        var back = MathF.Abs(way.X) < 0.02f * way.Length() ? way.Y > 0 : way.X < 0;
+        var made = new MapLetter[name.Length];
+        var isStraight = true;
+        for (var i = 0; i < made.Length; i++)
+        {
+            var a = arc + (back ? -1 : 1) * middles[i] * size / scale;
+            Vector2 before = On(a - reach), after = On(a + reach), run = back ? before - after : after - before;
+            var angle = run.LengthSquared() > 0 ? MathF.Atan2(run.Y, run.X) : 0;
+            made[i] = new(name[i], (before + On(a) * 2 + after) / 4 - middle + new Vector2(MathF.Sin(angle), -MathF.Cos(angle)) * above, angle);
+            if (i > 0 && MathF.Abs(MathF.IEEERemainder(angle - made[i - 1].Angle, MathF.Tau)) > 0.5f) isStraight = false;
+        }
+        return (made, isStraight);
     }
 
     /// <summary>Halfway along a line, or a place inside a plot.</summary>

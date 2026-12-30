@@ -26,6 +26,8 @@
     <None Include="kiln.mod.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="mod-icon.png" Condition="Exists('mod-icon.png')" CopyToOutputDirectory="PreserveNewest" />
     <EmbeddedResource Include="art\ui-sheet.png" LogicalName="ui-sheet.png" />
+    <EmbeddedResource Include="art\map-letters.bin" LogicalName="map-letters.bin" />
+    <EmbeddedResource Include="art\map-letters-OFL.txt" LogicalName="map-letters-OFL.txt" />
     <None Include="assets\**" CopyToOutputDirectory="PreserveNewest" />
     <None Include="blocks\**" CopyToOutputDirectory="PreserveNewest" />
     <None Include="textures\**" CopyToOutputDirectory="PreserveNewest" />
@@ -68,7 +70,7 @@
     </PropertyGroup>
     <Error Condition="'$(KilnModVersion)' == ''" Text="No version in kiln.mod.json." />
     <ItemGroup>
-      <PackFile Include="$(OutDir)$(AssemblyName).dll;$(OutDir)kiln.mod.json;README.md;LICENSE" />
+      <PackFile Include="$(OutDir)$(AssemblyName).dll;$(OutDir)kiln.mod.json;README.md;LICENSE;art\map-letters-OFL.txt" />
       <PackFile Include="$(OutDir)mod-icon.png" Condition="Exists('$(OutDir)mod-icon.png')" />
       <PackAsset Include="$(OutDir)assets\**" Exclude="$(OutDir)assets\cooked\**" />
       <PackBlock Include="$(OutDir)blocks\**" />

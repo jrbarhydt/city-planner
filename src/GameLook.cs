@@ -23,7 +23,7 @@ internal sealed partial class GameLook : IDisposable
     public static readonly Color Ok = Rgb(0xa1d59d), Info = Rgb(0xa7d5ed), Warn = Rgb(0xffe09b), Bad = Rgb(0xff9c99);
     public static readonly Color ButtonInk = Rgb(0xfff1ba), DangerInk = Rgb(0xffaeae), Caption = Rgb(0xd9bc8a), Divider = Rgb(0x84806e);
     public static readonly Color Tip = Rgb(0x191e2d), TipEdge = Rgb(0xad9671), Key = Rgb(0xdadbd6), KeyShade = Rgb(0xa7a9a9), KeyInk = Rgb(0x222634);
-    public static readonly Color MapEdge = new(16, 19, 27, 225), MapWater = Rgb(0xb4dcf5), MapPlot = Rgb(0xdcebb9);
+    public static readonly Color MapName = Rgb(0x202431);
     public static readonly Color StepTop = Rgb(0x50515f), StepBottom = Rgb(0x3c3d4c), StepEdge = Rgb(0x858270);
 
     private readonly Dictionary<(ArtPiece Piece, float Edge), UiNineSliceOptions> _slices = [];
@@ -275,16 +275,6 @@ internal sealed partial class GameLook : IDisposable
         Rect(x, cy - h / 2, w, h - 2.5f, Key, 3);
         Text(key, x + w / 2, cy - 1.5f, h * 0.6f, KeyInk, bold: true, align: 0.5f);
         return w;
-    }
-
-    /// <summary>Text on the map without a box: a dark edge around the letters keeps it readable on any ground.</summary>
-    public void MapText(string text, float x, float cy, float size, Color color)
-    {
-        var o = MathF.Max(1f, MathF.Round(1.6f * K)) / K;
-        for (var dx = -1; dx <= 1; dx++)
-            for (var dy = -1; dy <= 1; dy++)
-                if (dx != 0 || dy != 0) Text(text, x + dx * o, cy + dy * o, size, MapEdge, bold: true);
-        Text(text, x, cy, size, color, bold: true);
     }
 
     // ---- controls ----
