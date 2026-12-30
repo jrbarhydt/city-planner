@@ -896,7 +896,7 @@ internal sealed partial class PlannerMode
             var plot = PlotProfile.FromConfig(s);
             if (!IsEditing && !(_tab != PlannerTab.Map && plot.Pond is not null && _showsPond))
             {
-                var shape = Choice("L.shape", s.PolygonPlots ? Icon.Polygon : Icon.Rect, "Shape", ["Rectangle", "Polygon"], s.PolygonPlots ? 1 : 0, ["From one corner to the opposite one", "Corner by corner, in any shape"]);
+                var shape = Choice("L.shape", s.PolygonPlots ? Icon.Polygon : Icon.Rect, "Shape", ["Rectangle", "Polygon"], s.PolygonPlots ? 1 : 0, ["From corner to corner", "A point for each corner"]);
                 if (shape >= 0) SetSecondShape(s, shape == 1);
             }
             if (plot.IsPond) return DrawPondOptions(s, plot, x, w, y);
@@ -993,7 +993,7 @@ internal sealed partial class PlannerMode
         if (kind == DetailsKind.Canal)
         {
             var ends = Choice("L.ends", road.SealEnds ? Icon.Sealed : Icon.Open, "Ends", ["Sealed", "Open"], road.SealEnds ? 0 : 1,
-                ["Keeps the water in", "Joins a lake, a river or another canal"]);
+                ["Keeps the water in", "Joins a lake, river or canal"]);
             if (ends >= 0)
                 ApplyProfileChange(s, new RoadProfile(road.FallbackMaterial, road.Boxes, levelElevation: true, sealEnds: ends == 0),
                     immediatePreview: true, presetName: null, kind: kind);
@@ -1031,7 +1031,7 @@ internal sealed partial class PlannerMode
         var notAlong = road.HasDetails || s.RoadHeightCells != 0;
         var lies = s.RoadFlat ? 2 : s.HugTerrain && !notAlong ? 1 : 0;
         var ground = Choice("L.ground", lies switch { 1 => Icon.Hug, 2 => Icon.Elevation, _ => Icon.Graded }, "Ground", ["Slope", "Contour", "Flat"], lies,
-            ["Even from point to point", notAlong ? "Only for plain roads at height 0" : "Follows the ground", "All at one elevation"], notAlong ? 1 : -1);
+            ["Even from point to point", !notAlong ? "Follows the ground" : s.RoadHeightCells == 0 ? "Only for plain roads" : road.HasDetails ? "Only plain roads at height 0 m" : "Only at height 0 m", "All at one elevation"], notAlong ? 1 : -1);
         if (ground >= 0)
         {
             (s.HugTerrain, s.RoadFlat) = (ground == 1, ground == 2);

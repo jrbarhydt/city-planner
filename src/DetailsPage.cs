@@ -1101,7 +1101,7 @@ internal sealed partial class PlannerMode
             var away = side < 0 ? -b.MaxX : b.MinX;
             var move = StepRow("D.away", x, ref y, w, Icon.Center, plot ? "From the edge" : "From the middle", $"{away * 0.5f:0.#} m",
                 plot ? b.MinX > CrossSectionBox.MinCoordX : away > 0, side < 0 ? b.MinX > CrossSectionBox.MinCoordX : b.MaxX < CrossSectionBox.MaxCoordX,
-                plot ? "From the drawn line outward. Below 0 it begins inside." : "From the middle line to where this part begins");
+                plot ? "From the drawn line outward. Below 0 it begins inside." : "From the middle line to this part");
             if (move != 0) next = b with { MinX = b.MinX + move * side, MaxX = b.MaxX + move * side };
         }
         // A plot's walls are measured from the top of its pad, and its moat from the ground around it.

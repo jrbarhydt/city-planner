@@ -126,8 +126,8 @@ internal sealed partial class GameLook
         {
             var (name, text) = note.Each[i];
             var off = i == note.Disabled;
-            Text(name, ix, at + size * 0.6f, size, off ? Muted.WithAlpha(120) : i == note.Chosen ? Gold : Ink, bold: true);
-            at += Wrapped(text, ix + names + between, at, eachW, size, off ? Muted.WithAlpha(170) : Sub) + line;
+            Text(name, ix, at + size * 0.6f, size, off ? Muted.WithAlpha(170) : i == note.Chosen ? Gold : Ink, bold: true);
+            at += Wrapped(text, ix + names + between, at, eachW, size, off ? Muted : Sub) + line;
         }
         if (note.End.Length > 0) Wrapped(note.End, ix, at + line, w, size, Gold);
         _layer = layer;

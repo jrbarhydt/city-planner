@@ -14,7 +14,6 @@ An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what t
   - *A second page with every build* (made): a picture of each variant with the blocks of its parts, where other blocks can be chosen, those of its biome first.
   - *A filter by biome in the material list* (built, temporary): it is there while `review/biomes.txt` lies in the mod's folder. A release leaves that file out. After the review the filter and the file can go.
   - *Known so far:* the game gives all but one of the 131 blocks a tier from 1 to 7: Springlands, then Revelwood and Blackmire together, Nomad Highlands, Kindlewastes, Albaneve Summits, Veilwater Basin and Cinder's Cradle. The two in one tier have to be told apart by hand, and so do the blocks that suit more than one biome.
-- **All hover texts gone over** (built, not played yet): a narrow box of the mod's own instead of Kiln's one line. Beside a row, with its name, a short text, a line for each choice, and what stops the value; under or above a button, with its key.
 - **Find a route:** Click where a road starts and ends, and get a curved road that goes around buildings, water and steep ground, to change by hand afterwards. The map already knows heights, buildings and water.
   - *To find out:* how much of a detour is worth a gentler slope. Maybe a choice between short and gentle.
 
@@ -43,6 +42,7 @@ An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what t
 - Arcades: any part of a road, canal or bridge can go on posts or arches at even distances, with a post at each end, corner and crossing. Styles: Pergola Walk, Arcade Street, Arcade Quay and Covered Bridge, and an Arcade button on the Details page.
 - Cloisters: a covered walk around the inside of a plot, open to the garden in the middle. Any plot style can have one (Covered Walk on the Details page), on posts or arches, with a sloped or flat roof or beams with leaves. Styles: Cloister and Vine Cloister.
 - Live 3D bird's-eye view (`Kiln.Camera`) with planning, Info Views and the snap grid drawn over the real base.
+- Hover texts in a narrow box of the mod's own: beside a row, with its name, a short text, a line for each choice, and what stops the value; under or above a button, with its key.
 
 ## Open Ideas
 - **A road through a plot in the same plan:** Built one after another, a road cuts the walls and hedges that it runs through. Planned together, they stay standing across the road. The roofs of covered buildings make room already.
