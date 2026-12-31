@@ -23,6 +23,7 @@ internal sealed partial class GameLook : IDisposable
     public static readonly Color Ok = Rgb(0xa1d59d), Info = Rgb(0xa7d5ed), Warn = Rgb(0xffe09b), Bad = Rgb(0xff9c99);
     public static readonly Color ButtonInk = Rgb(0xfff1ba), DangerInk = Rgb(0xffaeae), Caption = Rgb(0xd9bc8a), Divider = Rgb(0x84806e);
     public static readonly Color Tip = Rgb(0x191e2d), TipEdge = Rgb(0xad9671), Key = Rgb(0xdadbd6), KeyShade = Rgb(0xa7a9a9), KeyInk = Rgb(0x222634);
+    public static readonly Color MapName = Rgb(0x202431);
     public static readonly Color StepTop = Rgb(0x50515f), StepBottom = Rgb(0x3c3d4c), StepEdge = Rgb(0x858270);
 
     private readonly Dictionary<(ArtPiece Piece, float Edge), UiNineSliceOptions> _slices = [];
@@ -46,7 +47,12 @@ internal sealed partial class GameLook : IDisposable
     public bool ShowFocus { get; private set; }
 
     /// <summary>Controls draw but take no pointer: something lies over them.</summary>
-    public bool Inert { get; set; }
+    public bool Inert { get => _inert || Behind; set => _inert = value; }
+
+    /// <summary>Another screen lies over the whole page.</summary>
+    public bool Behind { get; set; }
+
+    private bool _inert;
 
     private bool _mouseClicks;
     private bool _rightPressed;
@@ -147,6 +153,13 @@ internal sealed partial class GameLook : IDisposable
         if (_sheet is null) return;
         _ui.NineSliceImage(_sheet, Px(x), Px(y), Px(x + w), Px(y + h), Slice(p, 0, 0), tint, _layer);
     }
+
+    private static readonly UiNineSliceOptions WholePicture = new() { Stretch = true, Source = (0, 0, 1, 1) };
+
+    /// <summary>A picture that the mod drew itself.</summary>
+    /// <param name="part">Which part of it, from 0 to 1.</param>
+    public void Picture(UiImage image, float x, float y, float w, float h, (float X0, float Y0, float X1, float Y1)? part = null) =>
+        _ui.NineSliceImage(image, Px(x), Px(y), Px(x + w), Px(y + h), part is { } p ? new UiNineSliceOptions { Stretch = true, Source = p } : WholePicture, null, _layer);
 
     private void Nine(ArtPiece p, float x, float y, float w, float h, float border, float edge, bool allSides, Color? tint = null)
     {
@@ -277,10 +290,12 @@ internal sealed partial class GameLook : IDisposable
     public HitState Hit(string id, float x, float y, float w, float h, bool enabled = true, bool adjusts = false)
     {
         _lastId = Inert ? "" : id;
+        _lastPlace = (x, y, w, h);
         if (Inert) return default;
         Place(Px(x), Px(y));
         var clicked = _ui.Selectable("##" + id, false, Math.Max(1f, Px(w)), Math.Max(1f, Px(h))) && _mouseClicks && enabled;
         var r = _ui.LastItem;
+        if (r.Hovered && !Pad) _hoveredId = id;
         // What is in an option's row belongs to that row.
         if (_row.Length == 0 || !IsPartOf(id, _row)) AddSpot(id, x, y, w, h, enabled, adjusts);
         var twice = false;
@@ -297,22 +312,6 @@ internal sealed partial class GameLook : IDisposable
 
     private static bool IsPartOf(string id, string row) =>
         id.StartsWith(row, StringComparison.Ordinal) && (id.Length == row.Length || id[row.Length] == '.');
-
-    /// <summary>What the control drawn last is for.</summary>
-    /// <param name="key">Its key on the keyboard, left out with a controller.</param>
-    public void Tooltip(string text, string key) => Tooltip(Pad ? text : $"{text} ({key})");
-
-    public void Tooltip(string text)
-    {
-        if (_lastId.Length == 0) return;
-        if (Pad)
-        {
-            if (At.Length > 0 && IsPartOf(_lastId, At)) _tip = text;
-            return;
-        }
-        using (_ui.FontSize(Px(19)))
-            _ui.Tooltip(text);
-    }
 
     /// <summary>The focus is on this control.</summary>
     public bool HasFocus(string id) => ShowFocus && At == id;
@@ -400,10 +399,10 @@ internal sealed partial class GameLook : IDisposable
         return w;
     }
 
-    private float PartWidth(string label, bool icon) => MathF.Ceiling(Measure(label, 17, bold: true)) + 22 + (icon ? 26 : 0);
+    private float PartWidth(string label, bool icon) => MathF.Ceiling(Measure(label, 17, bold: true)) + 18 + (icon ? 26 : 0);
 
     /// <summary>One choice of a few, side by side. Returns the one clicked, or -1.</summary>
-    public int Segment(string id, float x, float y, float h, string[] labels, int chosen, ArtPiece[]? icons = null, int disabled = -1)
+    public int Segment(string id, float x, float y, float h, string[] labels, int chosen, ArtPiece[]? icons = null, int disabled = -1, string tip = "", string tipKey = "")
     {
         var w = SegmentWidth(labels, icons);
         Rect(x, y, w, h, Field);
@@ -440,12 +439,13 @@ internal sealed partial class GameLook : IDisposable
             at += pw;
         }
         Outline(x, y, w, h, FieldEdge);
+        if (tip.Length > 0) TipArea(id, x, y, w, h, tip, tipKey);
         return clicked;
     }
 
     /// <summary>Minus, a value, plus. Returns -1, 0 or 1.</summary>
     /// <param name="arrows">For a choice out of a list: left and right.</param>
-    public int Stepper(string id, float x, float y, float w, float h, string value, bool canLess, bool canMore, bool arrows = false)
+    public int Stepper(string id, float x, float y, float w, float h, string value, bool canLess, bool canMore, bool arrows = false, string tip = "")
     {
         var result = TakeNudge(id);
         if (TakePress(id)) result = 1;
@@ -456,6 +456,7 @@ internal sealed partial class GameLook : IDisposable
         Line(x + 36, y + h - 1, w - 72, FieldEdge);
         Text(value, x + w / 2, y + h / 2 - 1, 18, Ink, align: 0.5f, maxW: w - 76);
         if (IconButton($"{id}.more", x + w - 36, y, 36, h, arrows ? CityPlanner.Icon.Right : CityPlanner.Icon.Plus, enabled: canMore, size: arrows ? 16 : 20)) result = 1;
+        if (tip.Length > 0) TipArea(id, x, y, w, h, tip);
         return result;
     }
 

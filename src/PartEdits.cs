@@ -60,7 +60,7 @@ internal sealed partial class PlannerMode
     /// <summary>Adds the parts at their own height, or on top of what is there already, and selects them.</summary>
     private void AddCopies(PlannerClientConfig s, Draft d, List<CopiedPart> parts, PlannerTool from, float? atX)
     {
-        var noun = ToolNoun(d.Tool).ToLowerInvariant();
+        var noun = NounFor(d).ToLowerInvariant();
         if (from != d.Tool)
         {
             var kinds = AddableParts(d.Tool);
@@ -78,11 +78,12 @@ internal sealed partial class PlannerMode
         }
 
         // The ground is one cell higher at a plot, and its parts are on one side only.
-        var up = (d.Tool == PlannerTool.Plots ? 1 : 0) - (from == PlannerTool.Plots ? 1 : 0);
+        var fromPlot = from is PlannerTool.Plots or PlannerTool.Interiors;
+        var up = (d.Plot is null ? 0 : 1) - (fromPlot ? 1 : 0);
         var boxes = new List<CrossSectionBox>();
         foreach (var (part, _) in parts)
         {
-            var b = part with { MinY = part.MinY + up, MaxY = part.MaxY + up, Mirror = d.Plot is null && (part.Mirror || from == PlannerTool.Plots) };
+            var b = part with { MinY = part.MinY + up, MaxY = part.MaxY + up, Mirror = d.Plot is null && (part.Mirror || fromPlot) };
             if (d.Plot is not null) b = b with { Run = PartRun.Solid };
             boxes.Add(b.HasDistinctMirror && b.MinX + b.MaxX < 0 ? b with { MinX = -b.MaxX, MaxX = -b.MinX } : b);
         }
@@ -119,7 +120,7 @@ internal sealed partial class PlannerMode
         }
         SelectParts([.. Enumerable.Range(first, boxes.Count)]);
         ApplyDraft(s, d);
-        _partNames = NamesOf(DraftOf(s, _tool)); // so they stay selected
+        _partNames = NamesOf(DraftOf(s, d.Tool)); // so they stay selected
     }
 
     /// <summary>Whether two parts have a column in common, on either side.</summary>
@@ -214,6 +215,10 @@ internal sealed partial class PlannerMode
                 var spec = d.Road!.Bridge! with { PierSpacingCells = old.PierSpacingCells, PierWidthCells = old.PierWidthCells, PierMaterialId = old.PierMaterialId };
                 next = next with { Road = new RoadProfile(next.Road!.FallbackMaterial, next.Road.Boxes, sealEnds: false, bridge: spec) };
             }
+            else if (IsWalkPart(part))
+            {
+                next.Plot!.Walk = WalkReset(s, next.Plot.Walk!, was.Plot?.Walk, WalkFillOf(part));
+            }
             else if (next.Plot is { } plot && was.Plot is { } old)
             {
                 if (part == PartSteps)
@@ -228,6 +233,7 @@ internal sealed partial class PlannerMode
                 if (part == PartFoundation)
                 {
                     plot.PadFoundationMaterial = old.PadFoundationMaterial;
+                    plot.FoundationCells = old.FoundationCells;
                     plot.ShoreCells = old.ShoreCells;
                     plot.Uneven = old.Uneven;
                     if (plot.IsPond) plot.Straight = old.Straight;
@@ -250,9 +256,10 @@ internal sealed partial class PlannerMode
         return part switch
         {
             PartPad => (material, d.Plot!.PadThicknessCells, d.Plot.CarvePadAbove, d.Plot.FillPadToGround, d.Plot.ElevationOffsetCells, d.Plot.WaterDownCells),
-            PartFoundation => (material, d.Plot!.FillPadToGround, d.Plot.ShoreCells, d.Plot.Uneven, d.Plot.IsPond && d.Plot.Straight),
+            PartFoundation => (material, d.Plot!.FillPadToGround, d.Plot.FoundationCells, d.Plot.ShoreCells, d.Plot.Uneven, d.Plot.IsPond && d.Plot.Straight),
             PartSteps => (material, d.Plot!.Steps, d.Plot.StepsInside),
             PartPiers => (material, d.Road!.Bridge!.PierSpacingCells, d.Road.Bridge.PierWidthCells),
+            < PartWalk => d.Plot!.Walk!.Format(),
             _ => d.Parts[part] with { MaterialId = material },
         };
     }
@@ -311,6 +318,6 @@ internal sealed partial class PlannerMode
         if (_g.Measure(text, 16.5f, bold: true) > w - 60) text = "Reset This Part";
         if (_g.Button("D.reset", x, y, w, 40, text, icon: Icon.Refresh, enabled: next is not null, size: 16.5f) && next is not null) ResetParts(s, next);
         var style = StyleBehind(s, d.Tool, ActiveName(s, d.Tool)) is { } from ? $"as in {from.FullName}" : "as it was";
-        _g.Tooltip(next is null ? $"Already {style}" : $"Makes it {style}. The other parts keep their changes.");
+        _g.Tooltip(next is null ? $"Already {style}" : $"{char.ToUpper(style[0])}{style[1..]}. The other parts keep their changes.");
     }
 }

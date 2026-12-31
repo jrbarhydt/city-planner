@@ -8,6 +8,12 @@ internal sealed class PartBlocks
 {
     public const string Pad = "*pad", Foundation = "*foundation", Steps = "*steps", Piers = "*piers";
 
+    /// <summary>What a fill of a layout is kept as.</summary>
+    public static string NameOf(Fill fill) => $"*{fill.ToString().ToLowerInvariant()}";
+
+    /// <summary>The same for a part of a covered walk.</summary>
+    public static string NameOfWalk(Fill fill) => $"*walk-{fill.ToString().ToLowerInvariant()}";
+
     private readonly List<(string Part, byte Block)> _blocks = [];
 
     public IReadOnlyList<(string Part, byte Block)> All => _blocks;
@@ -52,6 +58,12 @@ internal sealed class PartBlocks
         made.Add(Pad, plot.EffectivePadMaterial);
         made.Add(Foundation, plot.EffectiveFoundationMaterial);
         if (plot.StepMaterial != 0) made.Add(Steps, plot.StepMaterial);
+        if (plot.Layout is { } layout)
+            foreach (var fill in InteriorLayout.WithBlocks)
+                if (layout[fill] != 0) made.Add(NameOf(fill), layout[fill]);
+        if (plot.Walk is { } walk)
+            foreach (var fill in CoveredWalk.WithBlocks)
+                if (walk[fill] != 0) made.Add(NameOfWalk(fill), walk[fill]);
         return made;
     }
 
@@ -72,8 +84,9 @@ internal sealed class PartBlocks
         List<CrossSectionBox> parts = [.. plot.PerimeterBoxes.Select((b, i) => b with { MaterialId = Take(Of(b.Name, i) ?? b.MaterialId) })];
         byte pad = Take(Of(Pad) ?? plot.PadMaterial), foundation = Take(Of(Foundation) ?? plot.PadFoundationMaterial);
         var first = parts.Find(b => !b.IsFluidOrAir && b.MaterialId != 0)?.MaterialId ?? (foundation != 0 ? foundation : pad != 0 ? pad : plot.FallbackMaterial);
-        return new PlotProfile(first, pad, foundation, plot.PadThicknessCells, plot.FillPadToGround, plot.CarvePadAbove, plot.ElevationOffsetCells,
-            plot.GateWidthCells, parts, plot.Steps, Take(Of(Steps) ?? 0), plot.Posts, plot.StepsInside, plot.ShoreCells, plot.WaterDownCells, plot.Uneven, plot.Straight);
+        var made = plot.With(first, pad, foundation, Take(Of(Steps) ?? 0), parts, plot.Pond?.Clone(), plot.Layout?.In(fill => Take(Of(NameOf(fill)) ?? plot.Layout[fill])));
+        made.Walk = plot.Walk?.In(fill => Take(Of(NameOfWalk(fill)) ?? plot.Walk[fill]));
+        return made;
     }
 }
 
@@ -136,13 +149,36 @@ internal sealed class PlayerStyle : PlanStyle
 
     public override string NameWith(StyleVariant variant) => variant == Variants[0] ? Name : base.NameWith(variant);
 
+    /// <summary>What lies inside, as it was saved.</summary>
+    public string Interior => _plot?.Interior ?? "";
+
+    /// <summary>It is a floor with something laid out on it, and not a pond.</summary>
+    public bool HasLayout => _plot is { Layout: not null };
+
+    private PartUses UsesBy(Func<byte, string?> nameOf) => _uses ??= PartUses.Of(_tool, Parts, _road, _plot, Parent, nameOf);
+
+    /// <summary>What the floor of the plot is for.</summary>
+    public Use Floor(Func<byte, string?> nameOf) => UsesBy(nameOf).Pad;
+
+    /// <summary>What it is made of, by what each part is for.</summary>
+    public IEnumerable<(Use Use, byte? Block)> Made(PartBlocks blocks, Func<byte, string?> nameOf)
+    {
+        var uses = UsesBy(nameOf);
+        if (_plot?.Walk is { } walk)
+            foreach (var fill in walk.Used) yield return (walk.UseOf(fill), blocks.Of(PartBlocks.NameOfWalk(fill)));
+        yield return (uses.Foundation, blocks.Of(PartBlocks.Foundation));
+        for (var i = 0; i < Parts.Count; i++)
+            if (!Parts[i].IsFluidOrAir) yield return (uses.Parts[i].Use, blocks.Of(Parts[i].Name, i));
+        yield return (uses.Pad, blocks.Of(PartBlocks.Pad));
+    }
+
     /// <param name="block">The block that the variant has for a use.</param>
     /// <param name="nameOf">The English name of a block.</param>
     public (RoadProfile? Road, PlotProfile? Plot) In(StyleVariant variant, Func<Use, byte> block, Func<byte, string?> nameOf, Func<byte, bool> isAllowed)
     {
         if (variant.Own is { } own) return (_road is null ? null : own.On(_road, isAllowed), _plot is null ? null : own.On(_plot, isAllowed));
         var parts = Parts;
-        var uses = _uses ??= PartUses.Of(_tool, parts, _road, _plot, Parent, nameOf);
+        var uses = UsesBy(nameOf);
         byte BlockOf(int i)
         {
             if (parts[i].IsFluidOrAir) return 0;
@@ -155,7 +191,9 @@ internal sealed class PlayerStyle : PlanStyle
         if (_road is not null) return (made.On(_road, isAllowed), null);
         made.Add(PartBlocks.Pad, block(uses.Pad));
         made.Add(PartBlocks.Foundation, block(uses.Foundation));
-        return (null, made.On(_plot!, isAllowed));
+        if (_plot!.Layout is { } layout)
+            foreach (var fill in InteriorLayout.WithBlocks) made.Add(PartBlocks.NameOf(fill), block(InteriorLayout.UseOf(fill, layout.HasFlatRoofs)));
+        return (null, made.On(_plot, isAllowed));
     }
 }
 
@@ -167,7 +205,8 @@ internal sealed record PartUses((Use Use, bool Added)[] Parts, Use Pad, Use Foun
     public static PartUses Of(PlannerTool tool, List<CrossSectionBox> parts, RoadProfile? road, PlotProfile? plot, PlanStyle? parent, Func<byte, string?> nameOf)
     {
         var from = parent ?? MostLike(tool, parts).Style;
-        var known = LayoutOf(from);
+        // What lies inside can be something else than what the style comes with.
+        var known = plot is { IsPond: false } && from is PlotStyle edge ? [.. PlotPreset.FloorParts(plot.Interior), .. edge.Parts] : LayoutOf(from);
         var origins = PlannerMode.OriginsOf(parts, [.. known.Select(k => k.Box(_ => 1))]);
         var uses = new (Use, bool)[parts.Count];
         for (var i = 0; i < parts.Count; i++)
@@ -189,13 +228,14 @@ internal sealed record PartUses((Use Use, bool Added)[] Parts, Use Pad, Use Foun
     public static PlanStyle? MadeFrom(PlannerTool tool, List<CrossSectionBox> parts) =>
         MostLike(tool, parts) is var (style, common) && common * 2 >= Math.Max(parts.Count, LayoutOf(style).Length) ? style : null;
 
-    private static LayoutPart[] LayoutOf(PlanStyle style) => style is PlotStyle plot ? plot.Parts : ((RoadStyle)style).Parts;
+    private static LayoutPart[] LayoutOf(PlanStyle style) => style is PlotStyle plot ? plot.IsPond ? plot.Parts : plot.AllParts : ((RoadStyle)style).Parts;
 
     private static (PlanStyle Style, int Common) MostLike(PlannerTool tool, List<CrossSectionBox> parts)
     {
         PlanStyle[] all = tool switch
         {
             PlannerTool.Plots => PlotPreset.BuiltInSpecs,
+            PlannerTool.Interiors => [.. PlotPreset.BuiltInInteriors.Where(o => o.IsPond)], // only ponds are saved by themselves
             PlannerTool.Canals => RoadPreset.CanalBuiltInSpecs,
             PlannerTool.Bridges => RoadPreset.BridgeBuiltInSpecs,
             _ => RoadPreset.BuiltInSpecs,

@@ -50,11 +50,11 @@ public sealed class CityPlannerMod : Mod
         if (Ui.Available)
         {
             _clientConfig = Config.Register<PlannerClientConfig>(ConfigKind.Client);
-            _mode = new PlannerMode(Log, _clientConfig, SendToServer, SendToServer, SendToServer, SendToServer, SendToServer, SendToServer, SendToServer, Context.Scheduler.Post);
+            _mode = new PlannerMode(Log, _clientConfig, SendToServer, SendToServer, SendToServer, SendToServer, SendToServer, SendToServer, SendToServer, SendToServer, Context.Scheduler.Post);
         }
 
         // Register in the same order on both sides; raise the version whenever a message changes.
-        _channel = Network.Channel(ChannelName, "30", maxMessageBytes: 512 * 1024)
+        _channel = Network.Channel(ChannelName, "36", maxMessageBytes: 512 * 1024)
             .Register<PlannerState>((m, _) => _mode?.OnState(m), NetDirection.ToClient)
             .Register<MaterialList>((m, _) => _mode?.OnMaterials(m), NetDirection.ToClient)
             .Register<LearnedMaterials>((m, _) => _mode?.OnLearnedMaterials(m), NetDirection.ToClient)
@@ -72,7 +72,8 @@ public sealed class CityPlannerMod : Mod
             .Register<KeptPlanResult>((m, _) => _mode?.OnKeptPlan(m), NetDirection.ToClient)
             .Register<ShoppingList>((m, _) => _mode?.OnShoppingList(m), NetDirection.ToClient)
             .Register<ShoppingPin>((m, ctx) => Context.Scheduler.Post(() => Pin(ctx.Player, m.Pinned)), NetDirection.ToServer)
-            .Register<NetworkLockRequest>((m, ctx) => Context.Scheduler.Post(() => HandleNetworkLockRequest(ctx.Player, m)), NetDirection.ToServer);
+            .Register<NetworkLockRequest>((m, ctx) => Context.Scheduler.Post(() => HandleNetworkLockRequest(ctx.Player, m)), NetDirection.ToServer)
+            .Register<NetworkRenameRequest>((m, ctx) => Context.Scheduler.Post(() => HandleNetworkRenameRequest(ctx.Player, m)), NetDirection.ToServer);
 
         Commands.Register("cityplanner", ctx =>
         {
@@ -89,6 +90,7 @@ public sealed class CityPlannerMod : Mod
         if (_mode is not null)
         {
             _mode.Load(Context.DataDirectory);
+            if (Context.Files.Exists(PlannerMode.ReviewFile)) _mode.LoadReview(System.Text.Encoding.UTF8.GetString(Context.Files.ReadAllBytes(PlannerMode.ReviewFile)));
             Events.On<RenderFrameEvent>(_ => _mode.Follow());
             Events.On<RenderFrameEvent>(_mode.OnRenderFrame);
             Events.On<RenderFrameEvent>(_mode.DrawUnderShoppingList);
@@ -397,6 +399,15 @@ public sealed class CityPlannerMod : Mod
         if (Players.Find(playerId) is not { } player) return;
         // A build that is under way may be replacing it.
         var refusal = _acting.Contains(playerId) ? "Another build or undo is still finishing." : _planner!.LockNetworkItem(player, request);
+        if (refusal is not null) _channel!.SendTo(playerId, new Notice(refusal, 2));
+        SendBuiltItems(player);
+    }
+
+    private void HandleNetworkRenameRequest(EntityId playerId, NetworkRenameRequest request)
+    {
+        if (Players.Find(playerId) is not { } player) return;
+        // A build that is under way may be replacing it, and would bring the old name back.
+        var refusal = _acting.Contains(playerId) ? "Another build or undo is still finishing." : _planner!.RenameNetworkItem(player, request);
         if (refusal is not null) _channel!.SendTo(playerId, new Notice(refusal, 2));
         SendBuiltItems(player);
     }

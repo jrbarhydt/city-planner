@@ -3,10 +3,17 @@
 An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what the first version does and what has to be found out. When it's built and has been played, it goes to Implemented.
 
 ## To Do
-- **Arcades and cloisters:**
-  - *Arcades* (built and played): any part of a road, canal or bridge can go on posts or arches at even distances, with a post at each end, corner and crossing. Styles: Pergola Walk, Arcade Street, Arcade Quay and Covered Bridge, and an Arcade button on the Details page.
-  - *Then, cloisters:* an arcade around the inside of a plot, open to the garden in the middle.
-  - *Then, gardens for plots:* paths in a cross or a ring, flower beds, hedges, and a pond or tree in the middle. Today the inside of a plot is one flat material, so this is a layout of its own that any plot could use.
+- **Interiors of plots:** A plot is a style (its edge) with a variant, and an interior (what lies inside) with a variant of its own.
+  - *The split* (built and tried out): Plain, Flower Border and the three ponds can go into every plot style. "Same as Style" takes the plot's materials. The style "Plain" has no edge, and the ponds that were styles before are now that style with a pond in it.
+  - *The interior designer* (built and played): the page Interior, where an interior is made of pieces that fit themselves to the plot: paths to the gates, in a cross or in a ring, borders, beds, crop rows, water, raised beds, graves, a plaza and a building site. Gardens, water, farms, a graveyard and a square come with it. What is made there is saved as an interior.
+  - *Covered buildings and pergolas* (built and played): a flat roof, a gable roof, a vault or a pagoda, on posts, arches or walls, that other pieces can lie under, and beams with leaves over the paths. With them come Pergola Walk, Pagoda Garden, Water Pavilion, Vaulted Bathhouse, Mausoleum and Covered Market, and the Farmyard has a barn and the Churchyard a chapel.
+  - *Then, a brush* for what the pieces can't do, by hand on one plot.
+  - *Later:* a floor that isn't leveled ("Natural Ground"), and trees.
+- **Material review:** Go through the materials of every road, canal, bridge, plot and interior in the game, by hand: the variants that are a style's own and the biome ones. What isn't right gets changed in the styles afterwards.
+  - *A list of materials for each biome* (made): a page with every block under its biome, the styles and parts that use it now, and the ones that nothing uses yet. Which block belongs where is in `review/biomes.txt`, to be changed by hand.
+  - *A second page with every build* (made): a picture of each variant with the blocks of its parts, where other blocks can be chosen, those of its biome first.
+  - *A filter by biome in the material list* (built, temporary): it is there while `review/biomes.txt` lies in the mod's folder. A release leaves that file out. After the review the filter and the file can go.
+  - *Known so far:* the game gives all but one of the 131 blocks a tier from 1 to 7: Springlands, then Revelwood and Blackmire together, Nomad Highlands, Kindlewastes, Albaneve Summits, Veilwater Basin and Cinder's Cradle. The two in one tier have to be told apart by hand, and so do the blocks that suit more than one biome.
 - **Find a route:** Click where a road starts and ends, and get a curved road that goes around buildings, water and steep ground, to change by hand afterwards. The map already knows heights, buildings and water.
   - *To find out:* how much of a detour is worth a gentler slope. Maybe a choice between short and gentle.
 
@@ -32,9 +39,13 @@ An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what t
 - Building in parts: a plan is built as far as the materials reach, and the rest stays a plan. Roads, canals and bridges from their first point on, plots whole or not at all. Each part has its own undo, which brings its plan back.
 - Ponds: a free shape becomes a pond with sloping shores, a depth, a water level and an edge from smooth to wild. On a slope the lowest point of the shore sets the water level. Any ground holds the water.
 - Select tool: click anywhere on what is built or planned, click again for what lies below it, right-click for a list, and a padlock that keeps something from being changed, deleted or undone. The drawing tools only draw.
+- Arcades: any part of a road, canal or bridge can go on posts or arches at even distances, with a post at each end, corner and crossing. Styles: Pergola Walk, Arcade Street, Arcade Quay and Covered Bridge, and an Arcade button on the Details page.
+- Cloisters: a covered walk around the inside of a plot, open to the garden in the middle. Any plot style can have one (Covered Walk on the Details page), on posts or arches, with a sloped or flat roof or beams with leaves. Styles: Cloister and Vine Cloister.
 - Live 3D bird's-eye view (`Kiln.Camera`) with planning, Info Views and the snap grid drawn over the real base.
+- Hover texts in a narrow box of the mod's own: beside a row, with its name, a short text, a line for each choice, and what stops the value; under or above a button, with its key.
 
 ## Open Ideas
+- **A road through a plot in the same plan:** Built one after another, a road cuts the walls and hedges that it runs through. Planned together, they stay standing across the road. The roofs of covered buildings make room already.
 - **More for building in parts:** Choose what is built first, and an undo that brings the plan back after any build, not only after a part.
 - **Closing a crossing:** When one of two crossing roads is deleted, the other keeps the opening in its curbs and sidewalks until it is changed and built again. Offer to close it, or close it at once.
 - **Things that are built keep each other whole:** Two cases still cut into what is there. A plot that is changed goes over the roads and bridges that run across it; they come back only when they are built again, also when they are locked. A canal that is dug under a finished low bridge cuts the bridge's deck. Layers (below) would solve both.
@@ -58,7 +69,7 @@ An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what t
 - **Plazas & roundabouts:** One-click circular or rectangular paved plazas and roundabouts (with optional center island, curb trim, and auto-connecting road spokes).
 - **Parallel roads & canals:** Draw one spline and automatically lay a parallel road, promenade, or twin canal at a configurable lateral offset.
 - **Marquee select, move, rotate & duplicate (Move It style):** Box-select multiple planned or built roads, canals, bridges, and plots to reposition, rotate, or stamp copies of whole blocks/courtyards.
-- **Align heights tool:** Pick a reference road, canal, or plot and match other selected items to its exact elevation for level terraces and courtyards.
+- **Build level, what is left of it:** The build level itself is there (one elevation for everything new, and for what is planned). Still open: tint the map where the ground lies above or below it, so that you see what will be dug and what filled.
 - **Terrain tool:** A fifth tool next to Roads, Canals, Bridges and Plots that shapes the ground itself, on the map and in the 3D view, with a preview, a cost and undo like everything else.
   - *Brushes:* raise and lower, level to a height picked from the map, smooth, and an even slope between two points. A size, a strength, and an edge from soft to hard.
   - *Paint the ground:* grass, gravel, dirt, sand or moss with a brush, without changing its height. Also a mix of two or three that are scattered.
@@ -67,13 +78,14 @@ An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what t
   - *More for ponds:* an island, a pond joined to a canal, and a pond as the middle of a cloister garden.
   - *While shaping:* contour lines, the height under the pointer, and how much is dug and how much is filled.
   - *What people use in city builders (December 2026):* Cities: Skylines: Extra Landscaping Tools has 2.4 million subscribers (brushes for terrain, water and trees) and Surface Painter 1.2 million, far more than mods that only do water, tides or rain. In Cities: Skylines II, Water Features (streams and lakes with a chosen water level) is among the well-known ones. Citystate Metropolis: Lake It (fill a hollow, with a preview of the shoreline and a water level) has the most subscribers of its water mods, and contour lines have a mod of their own. So: brushes and painting first, then filling a hollow, then streams.
-  - *To find out:* how large an area can be shaped at once without a pause, whether ground that is taken away should be given to the player, and what happens to trees, buildings and what the planner built there. It could take in the ideas "Align heights tool", "Dry retaining walls" and "Forest & foliage brush".
+  - *To find out:* how large an area can be shaped at once without a pause, whether ground that is taken away should be given to the player, and what happens to trees, buildings and what the planner built there. It could take in the ideas "Build level, what is left of it", "Dry retaining walls" and "Forest & foliage brush".
 - **Forest & foliage brush:** Paint natural clusters of trees, saplings, bushes, and flower beds with configurable density, radius, and mix — plus a brush to clear foliage from build sites.
 - **Building plots snapped along roads or canals:** Snap and/or auto-subdivide rows of equal-sized building plots directly along road or canal edges, with entrance gates automatically placed on the street/quay side.
 - **Auto-staircase for steep roads:** Option to automatically convert steep road segments above walkable slope into stepped grand staircases with side curbs/balustrades.
 - **Dry retaining walls (terraced hillside quays):** Single-sided stone retaining walls along hillside edges (separate from water canals) to support tiered hillside terraces cleanly.
 - **Unified popup/toast style across all mods:** Settle on one cohesive visual style for notifications and popups and apply it consistently across every mod.
-- **Optional outside-base building:** Build roads/canals/plots outside Flame Altar zones via Kiln save regions.
+- **Build anywhere:** An option to build roads, canals, bridges and plots anywhere in the world, not only inside a Flame Altar's zone. It is possible, but may need other things first.
+  - *To find out:* how Kiln handles a mod that does this (Kiln's save regions may be the way), whether it needs Creative Mode, and what else has to be in place.
 
 ### Added 24 December 2026
 - **Worn and mixed materials:** Give a part two or three materials that are scattered through it, such as cobble with some mossy or cracked stones, with a slider for how much of each. Also as variants of the built-in styles ("Old Cobble").

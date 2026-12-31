@@ -102,6 +102,8 @@ internal sealed class PlannerRegistry(Logger log)
         public float BuiltSurfaceY { get; set; }
         /// <summary>It can't be changed, deleted or undone until a player unlocks it.</summary>
         public bool Locked { get; set; }
+        /// <summary>The name that a player gave it, or nothing.</summary>
+        public string Name { get; set; } = "";
 
         public NetworkRecord Copy() => (NetworkRecord)MemberwiseClone();
     }
@@ -258,37 +260,45 @@ internal sealed class PlannerRegistry(Logger log)
     }
 
     /// <summary>Locks an item or unlocks it. False if there is no such item.</summary>
-    public bool SetLocked(long entryId, bool locked)
+    public bool SetLocked(long entryId, bool locked) => Set(entryId, rec => rec.Locked != locked, rec => rec.Locked = locked);
+
+    /// <summary>Gives an item another name. False if there is no such item.</summary>
+    public bool SetName(long entryId, string name) => Set(entryId, rec => rec.Name != name, rec => rec.Name = name);
+
+    private bool Set(long entryId, Predicate<NetworkRecord> isNew, Action<NetworkRecord> set)
     {
         EnsureLoaded();
         if (!_networkCache.TryGetValue(entryId, out var rec)) return false;
-        if (rec.Locked == locked) return true;
-        rec.Locked = locked;
+        if (!isNew(rec)) return true;
+        set(rec);
         try
         {
             var book = WorldData.Get<NetworkBook>(NetworkKey);
             if (book.Entries.Find(e => e.Id == entryId) is { } kept)
             {
-                kept.Locked = locked;
+                set(kept);
                 WorldData.Set(NetworkKey, book);
             }
         }
         catch (Exception e) when (e is KilnUnavailableException or InvalidOperationException or InvalidDataException)
         {
-            log.Warn($"the lock can't be kept with this world: {e.Message}");
+            log.Warn($"the built items can't be kept with this world: {e.Message}");
         }
         return true;
     }
 
     /// <summary>The name of a locked item among these, or null.</summary>
     public string? LockedIn(IEnumerable<long> entryIds) =>
-        entryIds.Select(id => TryGetRecord(id, out var rec) && rec!.Locked ? rec.StyleName : null).FirstOrDefault(name => name is not null);
+        entryIds.Select(id => TryGetRecord(id, out var rec) && rec!.Locked ? LabelOf(rec) : null).FirstOrDefault(name => name is not null);
+
+    /// <summary>What a built item is called: the name it was given, else its style. The name of a pond is with what lies in the plot.</summary>
+    public static string LabelOf(NetworkRecord rec) => !string.IsNullOrEmpty(rec.Name) ? rec.Name : rec.IsPlot && TryDeserializeItem(rec, out var item) ? item!.StyleName : rec.StyleName;
 
     /// <summary>The name of a locked item that a build made, or null.</summary>
     public string? LockedOf(long journalId)
     {
         EnsureLoaded();
-        return BuiltBy(journalId).FirstOrDefault(r => r.Locked)?.StyleName;
+        return BuiltBy(journalId).FirstOrDefault(r => r.Locked) is { } locked ? LabelOf(locked) : null;
     }
 
     private IEnumerable<NetworkRecord> BuiltBy(long journalId) =>
@@ -322,7 +332,7 @@ internal sealed class PlannerRegistry(Logger log)
     /// <summary>Whether two are the same but for how far they are built.</summary>
     public static bool IsSame(PlannedChain a, PlannedChain b) => ShapeOf(a) == ShapeOf(b);
 
-    public static bool IsSame(PlannedPlot a, PlannedPlot b) => SerializePlot(a) == SerializePlot(b);
+    public static bool IsSame(PlannedPlot a, PlannedPlot b) => SerializePlot(a, named: false) == SerializePlot(b, named: false);
 
     /// <summary>Whether a built item brought its own water: a canal, or a plot with a moat.</summary>
     public static bool HasWater(NetworkRecord record) =>
@@ -521,6 +531,40 @@ internal sealed class PlannerRegistry(Logger log)
         }
     }
 
+    /// <summary>Gives built items what was set for them anew when that changes none of their cells. False if there is no such item,
+    /// or something else would have to be noted too.</summary>
+    public bool NoteAnew(List<BuiltItemCapture> captures)
+    {
+        EnsureLoaded();
+        var told = new List<NetworkRecord>();
+        foreach (var cap in captures)
+        {
+            var id = cap.Plot?.ReplacingEntryId ?? cap.Chain!.ReplacingEntryId;
+            if (!_networkCache.TryGetValue(id, out var rec) || PackNetworkRecord(id, rec.JournalId, cap) is not { } now) return false;
+            if (now.SerializedGeometry != rec.SerializedGeometry || now.StyleName != rec.StyleName || now.Name != rec.Name) told.Add(now);
+        }
+        if (told.Count == 0) return false;
+        foreach (var now in told) Note(_networkCache[now.Id], now);
+        try
+        {
+            var book = WorldData.Get<NetworkBook>(NetworkKey);
+            foreach (var now in told)
+                if (book.Entries.Find(e => e.Id == now.Id) is { } kept) Note(kept, now);
+            WorldData.Set(NetworkKey, book);
+        }
+        catch (Exception e) when (e is KilnUnavailableException or InvalidOperationException or InvalidDataException)
+        {
+            log.Warn($"the built items can't be kept with this world: {e.Message}");
+        }
+        return true;
+
+        static void Note(NetworkRecord rec, NetworkRecord now)
+        {
+            (rec.StyleName, rec.Name, rec.SerializedGeometry) = (now.StyleName, now.Name, now.SerializedGeometry);
+            (rec.MinX, rec.MaxX, rec.MinZ, rec.MaxZ) = (now.MinX, now.MaxX, now.MinZ, now.MaxZ);
+        }
+    }
+
     /// <summary>Gives items other cells, as new records, so that the old ones can come back.</summary>
     private List<(NetworkRecord Was, NetworkRecord Now)> Change(Dictionary<long, List<StoredVoxelDiff>> cells, NetworkBook? book)
     {
@@ -567,7 +611,7 @@ internal sealed class PlannerRegistry(Logger log)
         foreach (var (was, now) in changedEntries ?? [])
             if (_networkCache.TryGetValue(now.Id, out var current) && ReferenceEquals(current, now))
             {
-                was.Locked = now.Locked;
+                (was.Locked, was.Name) = (now.Locked, now.Name);
                 Swap(now, was, netBook);
             }
 
@@ -688,6 +732,7 @@ internal sealed class PlannerRegistry(Logger log)
             JournalId = journalId,
             IsPlot = cap.Plot is not null,
             StyleName = cap.Plot?.StyleName ?? cap.Chain!.StyleName,
+            Name = cap.Plot?.Name ?? cap.Chain!.Name,
             MinX = bounds.MinX,
             MaxX = bounds.MaxX,
             MinZ = bounds.MinZ,
@@ -704,8 +749,8 @@ internal sealed class PlannerRegistry(Logger log)
 
     public static string Write(PlannedPlot plot) => SerializePlot(plot);
 
-    public static BuiltNetworkItem? Read(bool plot, string style, string text) =>
-        TryDeserializeItem(new NetworkRecord { IsPlot = plot, StyleName = style, SerializedGeometry = text }, out var item) ? item : null;
+    public static BuiltNetworkItem? Read(bool plot, string style, string name, string text) =>
+        TryDeserializeItem(new NetworkRecord { IsPlot = plot, StyleName = style, Name = name, SerializedGeometry = text }, out var item) ? item : null;
 
     private static string SerializeChain(PlannedChain pc) =>
         pc.Reach > 0 ? string.Join("\t", ShapeOf(pc), pc.Reach.ToString(CultureInfo.InvariantCulture)) : ShapeOf(pc);
@@ -726,19 +771,21 @@ internal sealed class PlannerRegistry(Logger log)
             bridge,
             pts,
             ctrls,
-            pc.HeightCells.ToString(CultureInfo.InvariantCulture));
+            pc.HeightCells.ToString(CultureInfo.InvariantCulture) + (pc.Level is { } level ? "," + level.ToString(CultureInfo.InvariantCulture) : ""));
     }
 
-    private static string SerializePlot(PlannedPlot pp)
+    private static int? LevelIn(string raw) => int.TryParse(raw, CultureInfo.InvariantCulture, out var level) && level >= 0 ? level : null;
+
+    private static string SerializePlot(PlannedPlot pp, bool named = true)
     {
-        var profStr = pp.Profile.FormatData();
+        var profStr = pp.Profile.FormatData(named);
         var pts = string.Join(";", pp.Shape.Points.Select(pt => $"{pt.CellX},{pt.CellZ}"));
         return string.Join("\t",
             pp.Profile.FallbackMaterial.ToString(CultureInfo.InvariantCulture),
             pp.Shape.IsRectangle ? "1" : "0",
             pp.Shape.FormatGates(),
             profStr,
-            pts);
+            pts) + (pp.Level is { } level ? "\t" + level.ToString(CultureInfo.InvariantCulture) : "");
     }
 
     private static bool TryDeserializeItem(NetworkRecord rec, out BuiltNetworkItem? item)
@@ -755,7 +802,7 @@ internal sealed class PlannerRegistry(Logger log)
             if (!PlotProfile.TryParseData(parts[3], fb, out var prof) || prof is null) return false;
             var pts = ParsePoints(parts[4]);
             if (pts.Count < 3) return false;
-            item = new BuiltNetworkItem(rec.Id, null, new PlannedPlot(prof, new PlotShape(isRect, pts, gates), rec.StyleName), rec.Locked);
+            item = new BuiltNetworkItem(rec.Id, null, new PlannedPlot(prof, new PlotShape(isRect, pts, gates), rec.StyleName, level: parts.Length > 5 ? LevelIn(parts[5]) : null) { Name = rec.Name ?? "" }, rec.Locked);
             return true;
         }
         else
@@ -784,10 +831,12 @@ internal sealed class PlannerRegistry(Logger log)
                     ctrls.Add(null);
             }
             var profile = new RoadProfile(fb, boxes, levelElevation: (flags & 1) != 0, sealEnds: (flags & 2) != 0, bridge: bridge);
-            var height = parts.Length > 6 && int.TryParse(parts[6], CultureInfo.InvariantCulture, out var cells) ? cells : 0;
+            // Its height, and after that its elevation if it has one of its own.
+            var heights = parts.Length > 6 ? parts[6].Split(',') : [];
+            var height = heights.Length > 0 && int.TryParse(heights[0], CultureInfo.InvariantCulture, out var cells) ? cells : 0;
             var reach = parts.Length > 7 && int.TryParse(parts[7], CultureInfo.InvariantCulture, out var along) ? Math.Max(0, along) : PlannedChain.Whole;
             item = new BuiltNetworkItem(rec.Id, new PlannedChain(profile, (flags & 4) != 0, new RoadChain(pts, ctrls), rec.StyleName,
-                heightCells: height, levelEnds: (flags & 8) != 0) { Reach = reach }, null, rec.Locked);
+                heightCells: height, levelEnds: (flags & 8) != 0, level: heights.Length > 1 ? LevelIn(heights[1]) : null) { Reach = reach, Name = rec.Name ?? "" }, null, rec.Locked);
             return true;
         }
     }

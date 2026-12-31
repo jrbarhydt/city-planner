@@ -47,6 +47,9 @@ public sealed class PlannerClientConfig
     [Comment("Show previously built City Planner roads, canals, bridges, and plots as editable network edges on the map.")]
     public bool ShowNetwork { get; set; } = true;
 
+    [Comment("Show the names that you gave roads, canals, bridges and plots on the map.")]
+    public bool ShowNames { get; set; } = true;
+
     [Comment("Default road width in metres (1 to 8).")]
     public int RoadWidthMetres { get; set; } = 4;
 
@@ -61,6 +64,12 @@ public sealed class PlannerClientConfig
 
     [Comment("Raised and sunken roads stay at their height up to the ends, instead of leading to the ground there.")]
     public bool RoadLevelEnds { get; set; }
+
+    [Comment("New roads are flat over their whole length: at the build level, or as high as where they start.")]
+    public bool RoadFlat { get; set; }
+
+    [Comment("The build level of each base that has one: the middle of the base and the elevation, in cells of 0.5 m.")]
+    public List<string> BuildLevels { get; set; } = [];
 
     [Comment("How far the water of new canals is above or below the ground, in cells of 0.5 m (-12 to 16).")]
     public int CanalHeightCells { get; set; }
@@ -142,6 +151,9 @@ public sealed class PlannerClientConfig
 
     [Comment("Saved custom building plot presets (including pad, terrace offset, gate width, and perimeter boxes).")]
     public List<string> CustomPlotPresets { get; set; } = [];
+
+    [Comment("Saved ponds of your own, to put in plots.")]
+    public List<string> CustomInteriors { get; set; } = [];
 
     [Comment("In Survival, show what your plan still needs while you hold the Planner Hammer.")]
     public bool ShowShoppingList { get; set; } = true;

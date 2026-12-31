@@ -33,7 +33,6 @@ internal sealed partial class GameLook
     private float _scrollBy;
     private float? _center;          // scroll so that this is in the middle
     private long _arrivedAt;
-    private string _tip = "";
 
     /// <summary>The panel that is being drawn: what is drawn now belongs to it.</summary>
     public int Group { get; set; }
@@ -220,7 +219,8 @@ internal sealed partial class GameLook
         _areas.Clear();
         _area = -1;
         _row = "";
-        _tip = "";
+        _note = null;
+        _hoveredId = "";
     }
 
     /// <summary>After everything was drawn: what nothing took is over.</summary>
@@ -263,21 +263,5 @@ internal sealed partial class GameLook
         _ui.SetCursor(0, Math.Max(0, c.ScrollY + by * K) + c.WindowHeight / 2);
         _ui.Spacing();
         _ui.ScrollHere(0.5f);
-    }
-
-    /// <summary>What the control with the focus is for, once the focus has stayed on it for a moment.</summary>
-    public void DrawFocusTip(float width, float height)
-    {
-        if (!Pad || !ShowFocus || _tip.Length == 0 || Find(At) is not { } at || Environment.TickCount64 - _arrivedAt < 450) return;
-        float w = Math.Min(340, Measure(_tip, 17) + 1), h = WrappedHeight(_tip, w + 1, 17);
-        var x = Math.Clamp(at.X + at.W / 2 - w / 2 - 12, 8, width - w - 32);
-        var y = at.Y + at.H + 10;
-        if (y + h + 18 > height) y = at.Y - h - 28;
-        // A part of its own, or the lists would lie over it.
-        Place(Px(x), Px(y));
-        _ui.BeginChild("Tip", Px(w + 24), Px(h + 18), UiChildFlags.None, UiWindowFlags.NoScrollbar | UiWindowFlags.NoScrollWithMouse);
-        Note(x, y, w + 24, h + 18);
-        Wrapped(_tip, x + 12, y + 8, w + 1, 17, Ink);
-        _ui.EndChild();
     }
 }

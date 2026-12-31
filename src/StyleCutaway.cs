@@ -11,6 +11,12 @@ internal sealed partial class PlannerMode
     {
         public bool Favorite { get; init; }
 
+        /// <summary>For what lies in a plot: the floor there.</summary>
+        public PlotFloor Floor { get; init; }
+
+        /// <summary>For a plot in hand: what lies in it. Its profile has that too.</summary>
+        public StyleChoice? Inside { get; init; }
+
         /// <summary>The player saved it.</summary>
         public bool Saved => Style is PlayerStyle;
 
@@ -31,6 +37,7 @@ internal sealed partial class PlannerMode
 
     // Parts that aren't one of the boxes of a style.
     private const int PartPad = -2, PartFoundation = -1, PartSteps = -3, PartPiers = -4, PartNone = int.MinValue;
+    private const int PartFills = -100; // the fills of a layout count down from here
 
     private sealed class StyleList
     {
@@ -39,11 +46,11 @@ internal sealed partial class PlannerMode
         public bool Creative;
         public int Kept;
         public List<StyleChoice> Choices = [];
-        public readonly Dictionary<(PlanStyle, StyleVariant), StyleChoice> Made = []; // the ones shown so far
+        public readonly Dictionary<(PlanStyle, StyleVariant, PlotFloor), StyleChoice> Made = []; // the ones shown so far
         public readonly Dictionary<(string Style, string Origin), PlayerStyle?> Own = []; // by how they are kept in the settings
     }
 
-    private readonly StyleList[] _styleLists = [new(), new(), new(), new()];
+    private readonly StyleList[] _styleLists = [new(), new(), new(), new(), new()];
     private readonly List<CutBox> _cutBoxes = [];
 
     private static readonly Color CutLine = new(255, 255, 255, 70);
@@ -55,28 +62,37 @@ internal sealed partial class PlannerMode
         _ => DetailsKind.Road,
     };
 
-    /// <summary>Favorites first, then saved styles, then the ones that come with the mod, each in the variant it starts with.</summary>
-    private List<StyleChoice> StylesFor(PlannerClientConfig s, PlannerTool tool)
+    /// <summary>What was made of a tool's styles so far, in the blocks that the player may use now.</summary>
+    private StyleList ListOf(PlannerTool tool)
     {
         var list = _styleLists[(int)tool];
         var creative = _state?.Creative == true;
+        if (ReferenceEquals(list.Materials, _materials) && ReferenceEquals(list.Learned, _learnedMaterials) && list.Creative == creative) return list;
+        list.Made.Clear();
+        list.Choices = [];
+        (list.Materials, list.Learned, list.Creative) = (_materials, _learnedMaterials, creative);
+        return list;
+    }
+
+    /// <summary>Favorites first, then saved styles, then the ones that come with the mod, each in the variant it starts with.</summary>
+    private List<StyleChoice> StylesFor(PlannerClientConfig s, PlannerTool tool)
+    {
+        var list = ListOf(tool);
         var inHand = Named(s, tool, ActiveName(s, tool));
         var hash = new HashCode();
         hash.Add(inHand?.Variant);
         hash.Add(inHand?.Style);
+        // A plot without an edge has the materials of what lies in it, and that goes by the plot.
+        if (tool == PlannerTool.Plots) hash.Add(ActiveName(s, PlannerTool.Interiors));
+        if (tool == PlannerTool.Interiors) hash.Add(EdgeInHand(s));
         foreach (var kept in s.StyleVariants) hash.Add(kept);
         foreach (var kept in SavedStyles(s, tool)) hash.Add(RuntimeHelpers.GetHashCode(kept));
         foreach (var kept in s.CustomVariants) hash.Add(RuntimeHelpers.GetHashCode(kept));
         foreach (var kept in s.StyleOrigins) hash.Add(RuntimeHelpers.GetHashCode(kept));
         foreach (var kept in s.FavoriteStyles) hash.Add(kept);
         var now = hash.ToHashCode();
-        var allowed = ReferenceEquals(list.Materials, _materials) && ReferenceEquals(list.Learned, _learnedMaterials) && list.Creative == creative;
-        if (list.Choices.Count > 0 && allowed && list.Kept == now) return list.Choices;
+        if (list.Choices.Count > 0 && list.Kept == now) return list.Choices;
 
-        if (!allowed) list.Made.Clear();
-        list.Materials = _materials;
-        list.Learned = _learnedMaterials;
-        list.Creative = creative;
         list.Kept = now;
         list.Choices = [.. OwnStyles(s, tool).Concat<PlanStyle>(BuiltInStyles(tool))
             .Select(style => ChoiceOf(s, tool, style, FirstVariant(s, tool, style, inHand)) with { Favorite = IsFavorite(s, tool, style.Name) })
@@ -104,8 +120,9 @@ internal sealed partial class PlannerMode
     {
         var origin = StyleOrigin.Parse(originKept);
         var parent = BuiltInStyle(tool, origin.From);
-        if (tool == PlannerTool.Plots)
-            return PlotPreset.TryParse(raw, fallback, out var plot) && plot is not null ? new(plot.Name, tool, null, plot.Profile, origin, parent) : null;
+        if (tool is PlannerTool.Plots or PlannerTool.Interiors)
+            return PlotPreset.TryParse(raw, fallback, out var plot) && plot is not null && (tool == PlannerTool.Interiors ? plot.Profile.IsPond || plot.Profile.Layout is not null : !plot.Profile.IsPond)
+                ? new(plot.Name, tool, null, plot.Profile, origin, parent) : null;
         return RoadPreset.TryParse(raw, out var road) && road is not null
             ? new(road.Name, tool, StyleProfile(KindOf(tool), road.Boxes, road.Bridge, fallback), null, origin, parent) : null;
     }
@@ -116,21 +133,35 @@ internal sealed partial class PlannerMode
 
     private StyleChoice ChoiceOf(PlannerClientConfig s, PlannerTool tool, PlanStyle style, StyleVariant variant)
     {
-        var made = _styleLists[(int)tool].Made;
-        if (made.TryGetValue((style, variant), out var had)) return had;
+        var made = ListOf(tool).Made;
+        var edge = tool == PlannerTool.Interiors ? EdgeInHand(s) : null;
+        var floor = tool == PlannerTool.Interiors ? FloorIn(edge) : default;
+        if (made.TryGetValue((style, variant, floor), out var had)) return had;
         if (made.Count > 400) made.Clear();
-        var (road, plot) = Resolved(tool, style, variant, IsMaterialAllowed, (byte)Math.Clamp(s.SelectedMaterial, 0, 255));
-        return made[(style, variant)] = new(style, variant, road, plot);
+        var (road, plot) = Resolved(tool, style, variant, IsMaterialAllowed, (byte)Math.Clamp(s.SelectedMaterial, 0, 255), floor);
+        if (variant.IsSame && plot is { IsPond: false, Layout: null } && edge is { } look) plot.PadMaterial = ChoiceOf(s, PlannerTool.Plots, look.Style, look.Variant).Plot!.PadMaterial;
+        return made[(style, variant, floor)] = new(style, variant, road, plot) { Floor = floor };
     }
 
-    private (RoadProfile? Road, PlotProfile? Plot) Resolved(PlannerTool tool, PlanStyle style, StyleVariant variant, Func<byte, bool> isAllowed, byte fallback)
+    /// <param name="floor">For what lies in a plot: a plain floor is for the same as that of the plot's style.</param>
+    private (RoadProfile? Road, PlotProfile? Plot) Resolved(PlannerTool tool, PlanStyle style, StyleVariant variant, Func<byte, bool> isAllowed, byte fallback,
+        PlotFloor floor = default)
     {
         if (style is PlayerStyle own)
-            return own.In(variant, use => StyleBlocks.Pick(variant, use, _materials, isAllowed, fallback), BlockName, isAllowed);
+        {
+            var saved = own.In(variant, use => StyleBlocks.Pick(variant, use, _materials, isAllowed, fallback), BlockName, isAllowed);
+            if (saved.Plot is { } its && variant.Own is null) its.Walk = Walk(its.Walk, variant);
+            return saved;
+        }
         // One that the player saved has the blocks of its own on the style as it comes.
         var made = variant.Own is null ? variant : style.Variants[0];
         var road = style is RoadStyle r ? StyleProfile(KindOf(tool), RoadPreset.ResolveBuiltIn(r, made, _materials, isAllowed, fallback), r.Bridge, fallback) : null;
-        var plot = style is PlotStyle p ? PlotPreset.ResolveBuiltIn(p, made, _materials, isAllowed, fallback) : null;
+        var isFloor = tool == PlannerTool.Interiors && IsFloor(style);
+        CoveredWalk? Walk(CoveredWalk? walk, StyleVariant of) => walk is null ? null
+            : SameFor(new Look(style, of)) is var blocks ? walk.In(fill => StyleBlocks.Pick(blocks, walk.UseOf(fill), _materials, isAllowed, fallback)) : null;
+        var plot = style is PlotStyle p ? p.Build(use => StyleBlocks.Pick(made, isFloor && p.Layout is null && use == Use.Soil ? floor.Use : use, _materials, isAllowed, fallback)) : null;
+        if (isFloor) plot!.FillPadToGround = floor.Plain;
+        if (plot is not null) plot.Walk = Walk(plot.Walk, made);
         return variant.Own is { } blocks ? (road is null ? null : blocks.On(road, isAllowed), plot is null ? null : blocks.On(plot, isAllowed)) : (road, plot);
     }
 
@@ -158,10 +189,11 @@ internal sealed partial class PlannerMode
                 if (b.Kind == RoadBoxKind.Median) hedge = Math.Max(hedge, b.MaxY - 1);
             }
             if (plot.IsPond) return $"{plot.PondDepthCells * 0.5f:0.#} m deep, {(plot.ShoreCells == 0 ? "no shore" : $"{plot.ShoreCells * 0.5f:0.#} m of shore")}";
-            if (plot.HasWater) return "With a moat around it";
+            var walk = plot.Walk is not null;
+            if (plot.HasMoat) return walk ? "With a moat and a covered walk" : "With a moat around it";
             var lift = plot.ElevationOffsetMetres;
-            if (lift < 0) return $"Sunken {-lift:0.#} m";
-            var around = wall > 0 ? $"wall {wall * 0.5f:0.#} m high" : hedge > 0 ? $"hedge {hedge * 0.5f:0.#} m high" : "no wall";
+            if (lift < 0) return $"Sunken {-lift:0.#} m{(walk ? ", with a covered walk" : "")}";
+            var around = walk ? $"covered walk {plot.Walk!.WidthCells * 0.5f:0.#} m wide" : wall > 0 ? $"wall {wall * 0.5f:0.#} m high" : hedge > 0 ? $"hedge {hedge * 0.5f:0.#} m high" : plot.PerimeterBoxes.Exists(b => b.MaxX > 0) ? "no wall" : "nothing around it";
             return lift > 0 ? $"Raised {lift:0.#} m, {around}" : char.ToUpperInvariant(around[0]) + around[1..];
         }
         if (road is null) return "";
@@ -273,8 +305,12 @@ internal sealed partial class PlannerMode
         const float ground = 1;
         var lift = p.ElevationOffsetCells;
         float top = lift + 1, under = top - Math.Max(1, p.PadThicknessCells);
-        if (p.FillPadToGround)
-            into.Add(new(PartFoundation, -padReach, 0, Math.Min(-2, lift - 3), under, ZonePlotFoundFill, p.EffectiveFoundationMaterial, Name: "Foundation"));
+        padReach = Math.Max(padReach, 8 - LeftEnd(p));
+        if (FoundationShown(p) is > 0 and var thick)
+        {
+            if (p.FillPadToGround && under - thick > ground) into.Add(new(PartFoundation, -padReach, 0, ground, under - thick, default, Look: CutLook.Support));
+            into.Add(new(PartFoundation, -padReach, 0, under - thick, under, ZonePlotFoundFill, p.EffectiveFoundationMaterial, Name: "Foundation"));
+        }
         into.Add(new(PartPad, -padReach, 0, under, top, ZonePlotPadFill, p.EffectivePadMaterial, Name: "Pad"));
         if (top < ground && p.CarvePadAbove) into.Add(new(PartNone, -padReach, 0, top, ground, default, Look: CutLook.Opening));
 
@@ -302,22 +338,36 @@ internal sealed partial class PlannerMode
             into.Add(new(i, b.MinX, b.MaxX, b.MinY, b.MaxY, BoxKindColor(b.Kind), 0, CutLook.Water, Name: b.Name));
         }
 
+        var walkway = p.Walk is null ? 0 : CutWalk(into, p, top);
         if (p.Posts && p.HighestPart is { } highest)
-            into.Add(new(PartNone, -1, 2, top, lift + Math.Max(highest.MaxY, 2) + 1, default, Look: CutLook.Post));
+            into.Add(new(PartNone, -1, 2, top, lift + Math.Max(Math.Max(highest.MaxY, 2), p.WalkWall is null ? 0 : WalkGeometry.CapOf(p) + 1) + 1, default, Look: CutLook.Post));
         for (var i = 0; i < p.PerimeterBoxes.Count; i++)
         {
             var b = p.PerimeterBoxes[i];
             if (b.IsFluidOrAir) continue;
             if (b.FillToGround && b.MinY + lift > ground)
                 into.Add(new(i, b.MinX, b.MaxX, ground, b.MinY + lift, default, Look: CutLook.Support));
-            into.Add(new(i, b.MinX, b.MaxX, b.MinY + lift, b.MaxY + lift, BoxKindColor(b.Kind), p.EffectivePerimeterMaterial(b), Name: b.Name));
+            // What lies flat inside is in the garden behind the walk.
+            var behind = p.Walk is not null && PlotProfile.IsBehindWalk(b) ? WalkReach(p) : 0;
+            into.Add(new(i, b.MinX - behind, b.MaxX - behind, b.MinY + lift, b.MaxY + lift, BoxKindColor(b.Kind), p.EffectivePerimeterMaterial(b), Name: b.Name));
         }
 
         float stand = -5;
+        if (p.Pond is { } pond)
+        {
+            var from = into.Count;
+            float taken = InsideTaken(p), at = taken + pond.InsetCells;
+            CutPond(into, pond, padReach - at);
+            for (var i = from; i < into.Count; i++)
+                into[i] = into[i] with { Part = PartNone, X0 = into[i].X0 - at, X1 = into[i].X1 - at, Y0 = into[i].Y0 + lift, Y1 = into[i].Y1 + lift };
+            stand = -(taken + pond.RoomCells / 2f);
+        }
+        // Under the roof one sees how high it is.
+        if (p.Walk is not null) stand = walkway;
         var steps = StepCount(p);
         var inside = steps > 0 && p.StepsGoInside;
-        float outer = MathF.Max(p.MaxOuterCells, 0), inner = MathF.Max(-p.MinInnerCells, 0);
-        if (p.HasWater && p.GateWidthCells > 0 && outer > outerWall)
+        float outer = MathF.Max(p.MaxOuterCells, 0), inner = MathF.Max(-p.MinEdgeCells, 0);
+        if (p.HasMoat && p.GateWidthCells > 0 && outer > outerWall)
         {
             var deck = MathF.Max(inside ? ground : top, ground);
             var crossing = p.EffectiveFoundationMaterial >= 128 ? p.EffectiveFoundationMaterial : p.EffectiveStepMaterial;
@@ -339,9 +389,19 @@ internal sealed partial class PlannerMode
             into.Add(new(PartSteps, x0, x1, Math.Min(ground, height) - 1, height, ZoneStepFill, p.EffectiveStepMaterial,
                 Name: p.Steps == GateSteps.Ramp ? "Ramp" : "Stairs"));
         }
-        if (inside) stand = -(inner + steps * p.StepRun + 2.5f);
+        if (inside && p.Pond is null && p.Walk is null) stand = -(inner + steps * p.StepRun + 2.5f);
         return (stand, top);
     }
+
+    /// <summary>How thick a plot's foundation is in the picture. One that only fills the space down to the ground goes a little into it.</summary>
+    private static int FoundationShown(PlotProfile p) => p.FoundationCells > 0 ? p.FoundationCells
+        : p.FillPadToGround ? p.ElevationOffsetCells + 1 - Math.Max(1, p.PadThicknessCells) - Math.Min(-2, p.ElevationOffsetCells - 3) : 0;
+
+    /// <summary>How far a plot's parts and its stairs come in from its edge in the picture.</summary>
+    private static float InsideTaken(PlotProfile p) => p.Walk is not null ? MathF.Max(-p.MinInnerCells, WalkReach(p)) : MathF.Max(-p.MinInnerCells, 0) + (p.StepsGoInside ? StepCount(p) * p.StepRun : 0);
+
+    /// <summary>How much of the inside of a plot a picture shows: enough for the water of a pond that lies there.</summary>
+    private static float LeftEnd(PlotProfile? p) => p?.Pond is { } pond ? -(InsideTaken(p) + pond.InsetCells + pond.ShoreCells + 5) : p?.Walk is not null ? -(InsideTaken(p) + 5) : -10;
 
     /// <summary>A small picture of a style cut across, with a person for size. The parts have the same colours as on the
     /// Details pages, and show their block where there is room.</summary>
@@ -363,11 +423,12 @@ internal sealed partial class PlannerMode
             _cutBoxes.AddRange(parts);
         }
 
-        float x0 = plot is null ? stand.X - 1 : -10, x1 = stand.X + 1, y0 = -2, y1 = person ? stand.Y + 3.8f : 1;
+        var end = LeftEnd(plot);
+        float x0 = plot is null ? stand.X - 1 : end, x1 = stand.X + 1, y0 = -2, y1 = person ? stand.Y + 3.8f : 1;
         foreach (var b in _cutBoxes)
         {
             // Long stairs go on past the picture.
-            x0 = Math.Min(x0, plot is null ? b.X0 : Math.Max(b.X0, b.Part == PartSteps ? -16 : -10));
+            x0 = Math.Min(x0, plot is null ? b.X0 : Math.Max(b.X0, b.Part == PartSteps ? Math.Min(end, -16) : end));
             x1 = Math.Max(x1, b.Part == PartSteps ? Math.Min(b.X1, 14) : b.X1);
             y0 = Math.Min(y0, b.Y0);
             y1 = Math.Max(y1, b.Y1);

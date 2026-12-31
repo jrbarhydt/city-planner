@@ -143,7 +143,8 @@ internal static class TopoRenderer
         bool showHazards = true,
         Func<byte, SurfaceResourceKind>? classifyResource = null,
         float? elevRangeMin = null,
-        float? elevRangeMax = null)
+        float? elevRangeMax = null,
+        int? buildLevel = null)
     {
         var w = map.Width;
         var d = map.Depth;
@@ -324,6 +325,13 @@ internal static class TopoRenderer
                     }
                 }
 
+                if (buildLevel is { } level && IsOnLevelLine(map, level, wx, wz))
+                {
+                    r = Blend(r, LevelLine.R, 0.88f);
+                    g = Blend(g, LevelLine.G, 0.88f);
+                    b = Blend(b, LevelLine.B, 0.88f);
+                }
+
                 if (wx == bMinX || wx == bMaxX || wz == bMinZ || wz == bMaxZ)
                 {
                     r = Blend(r, 226, 0.75f);
@@ -339,6 +347,23 @@ internal static class TopoRenderer
         }
 
         return pixels;
+    }
+
+    /// <summary>The colour of the line along which the ground has the build level.</summary>
+    public static readonly Color LevelLine = new(255, 206, 40);
+
+    /// <summary>Whether the ground crosses the build level at a cell of the map: both cells beside the line count, so it is thicker
+    /// than a contour. Around buildings and over water there is none, as with contours.</summary>
+    public static bool IsOnLevelLine(DecodedMap map, int level, int x, int z)
+    {
+        const TopoFlags covered = TopoFlags.Building | TopoFlags.Water;
+        int w = map.Width, at = z * w + x;
+        if (map.HeightsQ[at] == 0 || (map.Flags[at] & covered) != 0) return false;
+        var from = (level - 1 - map.Snapshot.OriginCellY) * 4 + 1; // more than that is the build level, or above it
+        var above = map.HeightsQ[at] > from;
+        return (x > 0 && Differs(at - 1)) || (x < w - 1 && Differs(at + 1)) || (z > 0 && Differs(at - w)) || (z < map.Depth - 1 && Differs(at + w));
+
+        bool Differs(int there) => map.HeightsQ[there] is > 0 and var q && (map.Flags[there] & covered) == 0 && q > from != above;
     }
 
     /// <summary>Composites the optional planned-road footprint onto a copy of <paramref name="basePixels"/> and encodes PNG.</summary>

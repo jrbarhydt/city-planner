@@ -13,11 +13,34 @@ public readonly record struct PlotColumnEntry(
     int PadY = 0,       // the pad's top cell, which the wall's parts are measured from
     int GroundY = 0,    // the ground's top cell, which a moat is measured from
     int NaturalY = 0,   // a pond: the top cell of the ground that was there
-    bool AsItWas = false); // a pond: as high as that ground, so that nothing sticks out at its edge
+    bool AsItWas = false, // a pond: as high as that ground, so that nothing sticks out at its edge
+    bool Inner = false, // of the pond that lies in the plot, or of what is around that pond
+    Fill Lay = Fill.None, // from here on: what a layout makes of the floor
+    byte Piece = 0,     // which of its pieces, from 1
+    int Low = 0,        // the lowest cell that is made watertight
+    int Level = int.MinValue, // the water ends below this cell
+    OverPart[]? Over = null, // what stands over it, measured from the pad
+    byte Roof = 0,      // which of the pieces that is, from 1, or WalkRoof
+    int Shift = 0)      // how far inner parts of the edge have moved in here, behind a covered walk
+{
+    /// <summary>Instead of the number of a piece: what is over the covered walk.</summary>
+    public const byte WalkRoof = byte.MaxValue;
+
+    /// <summary>Whether the layout has water here.</summary>
+    public bool IsLaidWater => Lay == Fill.Water && PartTop + 1 < Level;
+
+    /// <summary>The highest cell under what stands over it, measured from the pad.</summary>
+    public int FloorTop => Part == PlotPart.Laid || (Over is not null && Part != PlotPart.Walk) ? PartTop - PadY : 0;
+
+    /// <summary>What this column is built by: its plot, or the pond in it.</summary>
+    public PlotProfile ProfileIn(IReadOnlyList<PlannedPlot> planned) => planned[PlotIndex].Profile is var p && Inner ? p.Pond ?? p : p;
+}
 
 /// <summary>Pond: a column inside a pond's outline. <see cref="PlotColumnEntry.PadY"/> is its highest cell of ground,
-/// PartTop the lowest one that is made watertight, and the water ends below GroundY.</summary>
-public enum PlotPart : byte { None = 0, Step = 1, StepWall = 2, Post = 3, Pond = 4 }
+/// PartTop the lowest one that is made watertight, and the water ends below GroundY. Laid: a part of the interior's layout,
+/// with PartTop as the highest cell of what is there. Walk: the covered walk behind the edge. What the edge itself has over it, such as
+/// the wall up to that roof, begins over PartTop.</summary>
+public enum PlotPart : byte { None = 0, Step = 1, StepWall = 2, Post = 3, Pond = 4, Laid = 5, Walk = 6 }
 
 /// <summary>
 /// Pure 2D/3D building plot geometry shared between client map preview and server builder.
@@ -42,6 +65,12 @@ internal static class PlotGeometry
     {
         /// <summary>What a plot has where a pond and what is around it go into it. The pond is built on top of that.</summary>
         public Dictionary<(int X, int Z), PlotColumnEntry>? UnderPonds { get; init; }
+
+        /// <summary>How the layouts came out, by the number of the plot.</summary>
+        internal Dictionary<int, InteriorPlan>? Interiors { get; init; }
+
+        /// <summary>How wide the covered walks are that didn't fit as they should be, by the number of the plot. 0: there is none.</summary>
+        internal Dictionary<int, int>? SmallerWalks { get; init; }
     }
 
     public static bool TryBoundsMulti(IReadOnlyList<PlannedPlot> planned, out int minX, out int maxX, out int minZ, out int maxZ)
@@ -56,7 +85,7 @@ internal static class PlotGeometry
         {
             var pp = planned[i];
             if (pp.Shape.Points.Count < 3) continue;
-            var margin = (int)MathF.Ceiling(pp.Profile.MaxOuterCells * (pp.Profile.SquareOutside ? FurthestCorner : 1f)) + 3 + StepReach(pp.Profile);
+            var margin = (int)MathF.Ceiling(pp.Profile.MaxOuterCells * (pp.Profile.SquareOutside ? FurthestCorner : 1f)) + 3 + StepReach(pp.Profile, pp.Level is not null);
             for (var j = 0; j < pp.Shape.Points.Count; j++)
             {
                 var p = pp.Shape.Points[j];
@@ -70,18 +99,23 @@ internal static class PlotGeometry
         return any;
     }
 
+    /// <param name="levels">The surface is that of the world, so what has an elevation of its own is built there. Else all of it is on
+    /// the surface that is given.</param>
     public static PlotFootprint RasterizeMulti(
         IReadOnlyList<PlannedPlot> planned,
-        Func<int, int, float?> sampleSurfaceY)
+        Func<int, int, float?> sampleSurfaceY,
+        bool levels = false)
     {
         var cols = new Dictionary<(int X, int Z), PlotColumnEntry>(512);
         var validPlots = 0;
         var totalArea = 0f;
         var totalPerim = 0f;
+        var profiles = new PlotProfile[planned.Count]; // with the covered walk that fits
+        var smaller = new Dictionary<int, int>();
 
         for (var pi = 0; pi < planned.Count; pi++)
         {
-            var profile = planned[pi].Profile;
+            var profile = profiles[pi] = planned[pi].Profile;
             var plot = planned[pi].Shape;
             var pts = plot.Points;
             var n = pts.Count;
@@ -92,6 +126,8 @@ internal static class PlotGeometry
 
             validPlots++;
             totalArea += areaCells * 0.25f;
+            profiles[pi] = profile = WalkGeometry.Fitted(plot, profile);
+            if (planned[pi].Profile.Walk is { } walk && walk.WidthCells != (profile.Walk?.WidthCells ?? 0)) smaller[pi] = profile.Walk?.WidthCells ?? 0;
 
             var outerMargin = MathF.Ceiling(profile.MaxOuterCells) + 1f;
             var square = profile.SquareOutside;
@@ -128,8 +164,13 @@ internal static class PlotGeometry
                 if (sampleSurfaceY((a.CellX + b.CellX) / 2, (a.CellZ + b.CellZ) / 2) is { } mh) samples.Add(mh);
             }
 
+            var level = levels ? planned[pi].Level : null;
             float baseGroundY;
-            if (samples.Count > 0)
+            if (level is { } own)
+            {
+                baseGroundY = own - 1;
+            }
+            else if (samples.Count > 0)
             {
                 samples.Sort();
                 baseGroundY = MathF.Floor(samples[samples.Count / 2]);
@@ -144,6 +185,7 @@ internal static class PlotGeometry
             var gates = GateSpots(plot, profile);
             var minPerimX = profile.MinInnerCells;
             var maxPerimX = profile.MaxOuterCells;
+            var shift = profile.WalkShift;
 
             var x0 = minX - outerCeil;
             var x1 = maxX + outerCeil;
@@ -156,7 +198,8 @@ internal static class PlotGeometry
                 {
                     var inside = PointInPolygon(cx, cz, pts);
                     var (dist, nearestEdge, projAlong, edgeLen) = NearestEdge(cx, cz, pts);
-                    if (!inside && square) dist = SquareDistance(cx, cz, pts);
+                    // A walk has square corners where the plot has one that points inwards.
+                    if (inside ? shift > 0 : square) dist = SquareDistance(cx, cz, pts);
                     if (!inside && dist > outerMargin) continue;
 
                     var signedDist = inside ? -dist : dist;
@@ -171,7 +214,7 @@ internal static class PlotGeometry
                     if (!inside && !hasPerimeter) continue;
 
                     var zone = hasPerimeter ? perimZone : RoadZone.PlotPad;
-                    var entry = new PlotColumnEntry(targetY, signedDist, inside, inGate, zone, PlotIndex: pi, PadY: padY, GroundY: groundY);
+                    var entry = new PlotColumnEntry(targetY, signedDist, inside, inGate, zone, PlotIndex: pi, PadY: padY, GroundY: groundY, Shift: shift);
 
                     var key = (cx, cz);
                     if (cols.TryGetValue(key, out var prev))
@@ -188,22 +231,45 @@ internal static class PlotGeometry
                     }
                 }
             }
-            AddSteps(cols, pi, plot, profile, gates, padY, groundY, sampleSurfaceY);
+            AddSteps(cols, pi, plot, profile, gates, padY, groundY, sampleSurfaceY, StepReach(profile, level is not null));
             if (profile.Posts) AddPosts(cols, pi, plot, profile, gates, padY, groundY);
+            WalkGeometry.Lay(cols, pi, plot, profile, gates, padY);
         }
+
+        var interiors = new Dictionary<int, InteriorPlan>();
+        for (var pi = 0; pi < planned.Count; pi++)
+            if (planned[pi] is { Profile.Layout: not null, Shape.Points.Count: >= 3 } plot && PolygonAreaCells(plot.Shape.Points) >= 1f &&
+                InteriorGeometry.Lay(cols, pi, plot.Shape, profiles[pi]) is { } laid) interiors[pi] = laid;
 
         var underPonds = new Dictionary<(int X, int Z), PlotColumnEntry>();
         for (var pi = 0; pi < planned.Count; pi++)
+            if (planned[pi] is { Profile.Pond: { } inside, Shape.Points.Count: >= 3 } around && PolygonAreaCells(around.Shape.Points) >= 1f)
+                PondGeometry.Rasterize(cols, underPonds, pi, around.Shape, inside, sampleSurfaceY, RoomTaken(cols, pi, profiles[pi]));
+        for (var pi = 0; pi < planned.Count; pi++)
         {
             if (planned[pi] is not { Profile.IsPond: true, Shape.Points.Count: >= 3 } pond || PolygonAreaCells(pond.Shape.Points) < 1f) continue;
-            var (area, around) = PondGeometry.Rasterize(cols, underPonds, pi, pond.Shape, pond.Profile, sampleSurfaceY);
+            var (area, around) = PondGeometry.Rasterize(cols, underPonds, pi, pond.Shape, pond.Profile, sampleSurfaceY, own: levels ? pond.Level : null);
             validPlots++;
             totalArea += area * 0.25f;
             totalPerim += around * 0.5f;
         }
 
-        return new PlotFootprint(cols, validPlots, totalArea, totalPerim) { UnderPonds = underPonds };
+        return new PlotFootprint(cols, validPlots, totalArea, totalPerim) { UnderPonds = underPonds, Interiors = interiors, SmallerWalks = smaller };
     }
+
+    /// <summary>How far the plot's own parts and its stairs come in from its edge, in cells: a pond in it starts after them.</summary>
+    private static int RoomTaken(Dictionary<(int X, int Z), PlotColumnEntry> cols, int plotIndex, PlotProfile profile)
+    {
+        var most = -profile.MinInnerCells;
+        if (profile.StepsGoInside && profile.Steps != GateSteps.None)
+            foreach (var col in cols.Values)
+                if (col.PlotIndex == plotIndex && col is { InsidePlot: true, Part: PlotPart.Step or PlotPart.StepWall }) most = MathF.Max(most, 1 - col.SignedEdgeDistCells);
+        return (int)MathF.Ceiling(MathF.Max(0f, most));
+    }
+
+    /// <summary>The columns of a plot that have water, or lie at it: what lies in it with water, and its moat.</summary>
+    public static IEnumerable<(int X, int Z)> AtWater(IReadOnlyList<PlannedPlot> planned, PlotFootprint of) =>
+        of.Columns is null ? [] : of.Columns.Where(c => planned[c.Value.PlotIndex].Profile is var p && (c.Value.Inner || p.IsPond || p.HasMoat || (c.Value.Part == PlotPart.Laid && p.Layout!.HasWater))).Select(c => c.Key);
 
     /// <summary>The line around everything that lies outside a plot or pond, to show while it's drawn.</summary>
     /// <param name="line">Its edge, either way around.</param>
@@ -274,21 +340,22 @@ internal static class PlotGeometry
     }
 
     /// <summary>The furthest that stairs or a ramp can reach from the plot.</summary>
-    private static int StepReach(PlotProfile profile) => profile.Steps == GateSteps.None || profile.GateWidthCells <= 0
+    /// <param name="own">The plot has an elevation of its own, and the ground can be anywhere.</param>
+    private static int StepReach(PlotProfile profile, bool own) => profile.Steps == GateSteps.None || profile.GateWidthCells <= 0
         ? 0
+        : own ? 48
         : Math.Min(48, (Math.Abs(profile.ElevationOffsetCells) + 8) * profile.StepRun);
 
     /// <summary>Stairs or a ramp at each gate, between the pad and the ground outside. Outside the plot they start at the pad;
     /// inside it the gate is level with the ground and they start behind it.</summary>
     private static void AddSteps(
         Dictionary<(int X, int Z), PlotColumnEntry> cols, int plotIndex, PlotShape plot, PlotProfile profile,
-        List<GateSpot> gates, int pad, int groundY, Func<int, int, float?> sampleSurfaceY)
+        List<GateSpot> gates, int pad, int groundY, Func<int, int, float?> sampleSurfaceY, int reach)
     {
-        var reach = StepReach(profile);
         if (reach == 0) return;
         var run = profile.StepRun;
         var ramp = profile.Steps == GateSteps.Ramp;
-        float outer = MathF.Max(profile.MaxOuterCells, 0f), inner = MathF.Max(-profile.MinInnerCells, 0f);
+        float outer = MathF.Max(profile.MaxOuterCells, 0f), inner = MathF.Max(-profile.MinEdgeCells, 0f);
         foreach (var gate in gates)
         {
             float nx = gate.Uz, nz = -gate.Ux;

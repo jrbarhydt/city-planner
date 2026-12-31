@@ -154,7 +154,7 @@ internal sealed partial class PlannerMode
 
     private bool ChosenHasMaterial(PlannerClientConfig s)
     {
-        var d = DraftOf(s, _tool);
+        var d = DraftOf(s, EditTool(s));
         return PartsOf(d).Any(p => IsChosen(p) && MaterialOfPart(d, p) is not null);
     }
 
@@ -170,11 +170,14 @@ internal sealed partial class PlannerMode
                 _g.WantFocus(last, _selectMode ? "L.select" : $"L.tool.{(int)_tool}");
                 break;
             case PadPanel.Left:
-                _g.WantFocus(last, "L.style", $"L.tool.{(int)_tool}");
+                _g.WantFocus(last, _tab == PlannerTab.Interior ? "L.interior" : "L.style", $"L.tool.{(int)_tool}");
+                break;
+            case PadPanel.Materials when _tab == PlannerTab.Interior && _showsOtherPlots:
+                _g.WantFocus(last, "I.other.0");
                 break;
             case PadPanel.Materials:
                 // The material that the part has now.
-                var d = DraftOf(s, _tool);
+                var d = DraftOf(s, EditTool(s));
                 var has = PartsOf(d).Where(IsChosen).Select(p => MaterialOfPart(d, p)).FirstOrDefault(m => m is not null);
                 _g.WantFocus($"D.material.{has}", $"D.tab.{(_filter == MaterialFilter.All ? 0 : _filter == MaterialFilter.Favorites ? 4 : (int)_filter + 1)}");
                 break;
@@ -182,10 +185,10 @@ internal sealed partial class PlannerMode
                 _g.WantFocus(last, _mapOptionsTab ? $"R.view.{Math.Clamp(s.MapInfoView, 0, 3)}" : "R.build");
                 break;
             case PadPanel.Right:
-                _g.WantFocus(last, $"D.part.{_part}");
+                _g.WantFocus(_tab == PlannerTab.Interior ? $"I.piece.{_piece}" : last, $"D.part.{_part}");
                 break;
             case PadPanel.Bar:
-                _g.WantFocus(last, onMap ? s.View3D ? "B.view.1" : "B.view.0" : "D.add.0");
+                _g.WantFocus(last, onMap ? s.View3D ? "B.view.1" : "B.view.0" : _tab == PlannerTab.Interior ? "I.add.0" : "D.add.0");
                 break;
             default:
                 _g.WantFocus();
@@ -256,7 +259,9 @@ internal sealed partial class PlannerMode
                     _padPanel = PadPanel.Middle;
                 })
                 : new("Map", "Back to the map", Icon.Map2d, GameLook.Trim, false, () => OpenTab(PlannerTab.Map)),
-            s.View3D ? new("2D Map", "The drawn map", Icon.Map2d, GameLook.Trim, false, onMap ? () => Set3DView(s, false) : null)
+            !onMap && _tool == PlannerTool.Plots ? _tab == PlannerTab.Interior ? new("Details", "Its edge and materials", Icon.Details, GameLook.Trim, false, () => OpenTab(PlannerTab.PlotDetails))
+                    : new("Interior", "What lies inside the plot", Icon.House, GameLook.Trim, false, () => OpenTab(PlannerTab.Interior))
+                : s.View3D ? new("2D Map", "The drawn map", Icon.Map2d, GameLook.Trim, false, onMap ? () => Set3DView(s, false) : null)
                 : new("3D View", "Your base from above", Icon.View3d, GameLook.Trim, false, onMap && BirdsEyeCamera.Available ? () => Set3DView(s, true) : null),
             new(_panelsHidden ? "Show Panels" : "Big Map", _panelsHidden ? "Brings the sides back" : "Hides the sides", Icon.Bigmap, GameLook.Trim, false, onMap ? () =>
             {
@@ -271,7 +276,7 @@ internal sealed partial class PlannerMode
         ];
     }
 
-    /// <summary>A tap of View goes to the other page, and holding it opens the wheel. True while View has the controller.</summary>
+    /// <summary>A tap of View goes to the next page, and holding it opens the wheel. True while View has the controller.</summary>
     private bool HandleView(PlannerClientConfig s, bool back)
     {
         var now = Environment.TickCount64;
@@ -301,7 +306,7 @@ internal sealed partial class PlannerMode
         if (off) return true;
         if (!open)
         {
-            OpenTab(_tab == PlannerTab.Map ? DetailsTabOf(_tool) : PlannerTab.Map);
+            OpenTab(NextTab);
         }
         else if (chosen >= 0)
         {
@@ -352,7 +357,7 @@ internal sealed partial class PlannerMode
     /// <summary>What to do, in the words for the device in use.</summary>
     private string Tell(string text) => !_g.Pad ? text : text
         .Replace("Right-click", "Press B").Replace("right-click", "press B")
-        .Replace("Click the map to", "Press A to").Replace("Click to", "Press A to").Replace("Click again for", "Press A for")
+        .Replace("Click the map to", "Press A to").Replace("Click to", "Press A to").Replace("Click again to", "Press A to")
         .Replace("Click where", "Press A where").Replace("click where", "press A where")
         .Replace("Click ", "Press A on ").Replace("click ", "press A on ")
         .Replace("Drag to", "Hold A to").Replace("Drag ", "Hold A to drag ");
@@ -467,12 +472,17 @@ internal sealed partial class PlannerMode
             return;
         }
         if (d.Plot is not { } plot) return;
-        var (inside, height, thick, shore) = (plot.StepsInside, plot.ElevationOffsetCells, plot.PadThicknessCells, plot.ShoreCells);
+        var was = (plot.StepsInside, plot.ElevationOffsetCells, plot.FoundationCells, plot.ShoreCells);
         if (_part == PartSteps && dx != 0 && plot.StepsGoInside != dx < 0) plot.StepsInside = dx < 0;
-        else if (_part == PartPad) plot.ElevationOffsetCells = plot.ClampOffset(height + dy);
-        else if (_part == PartFoundation && plot.IsPond) plot.ShoreCells = Math.Clamp(shore - dx, PlotProfile.MinShoreCells, PlotProfile.MaxShoreCells);
-        else if (_part == PartFoundation) plot.PadThicknessCells = Math.Clamp(thick - dy, 1, 4);
-        if ((plot.StepsInside, plot.ElevationOffsetCells, plot.PadThicknessCells, plot.ShoreCells) != (inside, height, thick, shore)) ApplyDraft(s, d, name: null);
+        else if (IsWalkPart(_part) && plot.Walk is { } walk)
+        {
+            if (ResizeWalk(walk, walk.Clone(), _part, dx, dy)) ApplyDraft(s, d);
+            return;
+        }
+        else if (_part == PartPad) plot.ElevationOffsetCells = plot.ClampOffset(plot.ElevationOffsetCells + dy);
+        else if (_part == PartFoundation && plot.IsPond) plot.ShoreCells = Math.Clamp(plot.ShoreCells - dx, PlotProfile.MinShoreCells, PlotProfile.MaxShoreCells);
+        else if (_part == PartFoundation && dy != 0) plot.FoundationCells = Math.Clamp(FoundationShown(plot) - dy, 1, PlotProfile.MaxFoundationCells);
+        if ((plot.StepsInside, plot.ElevationOffsetCells, plot.FoundationCells, plot.ShoreCells) != was) ApplyDraft(s, d, name: null);
     }
 
     // ---- hints ----
@@ -492,6 +502,7 @@ internal sealed partial class PlannerMode
         if (onMap && middle)
         {
             if (_padDragging) return [Pad(UiPadButton.LeftStick, "Move it", 0), Pad(UiPadButton.FaceBottom, "Let go to put it down", 0)];
+            if (_pickingLevel) return [Pad(UiPadButton.LeftStick, "Move", 1), Pad(UiPadButton.FaceBottom, "Take this elevation", 0), Pad(UiPadButton.FaceRight, "Stop", 0)];
             var drawing = _activeChain is not null || _activePlotPoints.Count > 0;
             var over = _hoverKind != DragKind.None || _hoverPlanEdgeKind != SelectedPlanKind.None || _hoverNetworkEntryId != 0;
             list.Add(Pad(UiPadButton.LeftStick, "Move", 5));
@@ -502,6 +513,14 @@ internal sealed partial class PlannerMode
             list.Add(Pad(UiPadButton.FaceLeft, _hoverKind == DragKind.PlotGate ? "Remove gate" : TotalWaypointCount() > 0 && !UndoesPart ? "Undo point" : _undoCount > 0 ? "Undo build" : "Refresh", 3));
             list.Add(IsChoosing ? Pad(UiPadButton.FaceTop, "List what is there", 1) : Pad(UiPadButton.FaceTop, "Grid", 8));
             if (BirdsEyeCamera.Available) list.Add(Pad(UiPadButton.RightStickPress, config.Value.View3D ? "2D map" : "3D view", 2));
+        }
+        else if (middle && _tab == PlannerTab.Interior)
+        {
+            list.Add(Pad(UiPadButton.LeftStick, "Choose a piece", 0));
+            list.Add(Pad(UiPadButton.Dpad, "Left and right change its size", 1));
+            list.Add(Pad(UiPadButton.FaceBottom, "Its options", 0));
+            list.Add(Pad(UiPadButton.FaceLeft, "Undo", 3));
+            list.Add(Pad(UiPadButton.FaceRight, "Back to the map", 4));
         }
         else if (middle)
         {
@@ -525,7 +544,7 @@ internal sealed partial class PlannerMode
             list.Add(Pad(UiPadButton.FaceRight, IsListOver ? "Close the list" : "Back to the map", 0));
         }
         list.Add(Pad(UiPadButton.ShoulderLeft, "Other panels", 0, UiPadButton.ShoulderRight));
-        list.Add(Pad(UiPadButton.View, onMap ? "Details, hold for tools" : "Map, hold for tools", 1));
+        list.Add(Pad(UiPadButton.View, NextTab switch { PlannerTab.Map => "Map, hold for tools", PlannerTab.Interior => "Interior, hold for tools", _ => "Details, hold for tools" }, 1));
         list.Add(Pad(UiPadButton.Menu, onMap ? "Build" : "Save", 0));
         return list;
     }

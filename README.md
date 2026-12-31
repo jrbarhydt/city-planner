@@ -10,13 +10,17 @@ It is still being made: there is no version to download yet.
 - **Top-down topographic map:** Shaded relief with toggleable 2 m / 10 m contour lines, existing roads, buildings, water, Flame Altar boundary, and your live position/heading.
 - **3D view:** Switch the map to a live bird's-eye camera over your base (`M`, or `3D View` above the map). Plan, drag and build in it just like on the 2D map.
 - **Map navigation & grid:** Zoom (`100%` fit-to-base up to `1200%`), pan with `WASD` or right/middle-drag, and snap to `0.5 m`, `1 m`, `2 m`, `4 m`, or `8 m` grids (`0.5 m` = 1 voxel block).
-- **Interactive road planning:** Place connected road chains (and intersecting branches), click-and-hold any waypoint node to drag it live, adjust width (`1–14 m`), and choose **Graded Slope** (smooth ramps with embankments and 3 m headroom cuts) or **Hug Terrain**.
-- **Select and lock:** The drawing tools always draw, also inside a plot or on a road. The Select tool changes what is there: click anywhere on a road, canal, bridge or plot to select the one on top, and click again for the one below it. A right-click lists all that is there. The padlock on something built locks it: clicks go through it, and it can't be changed, deleted or undone until you unlock it.
-- **Styles and variants:** A style is the shape: 13 roads, 9 canals, 10 bridges, 15 plots and 3 ponds, from a garden path to a royal way, with hedges, flower beds, glowing curbs and walls of roof tiles. A variant is what it's made of: every style has a few of its own, like Cobble or Brick, and one for each of the eight biomes. Pick each from its own list, or go through them with the arrows. The built-in roads, canals and bridges go from narrow to wide, and the plots from low to high, with the ponds last. In Survival they use the blocks you have learned.
+- **Interactive road planning:** Place connected road chains (and intersecting branches), click-and-hold any waypoint node to drag it live, adjust width (`1–14 m`), and choose how it lies on the ground: **Slope** (even between its points, with embankments and 3 m headroom cuts), **Contour** (along the ground) or **Flat** (one elevation over its whole length: the build level, or as high as where it starts).
+- **Select and lock:** The drawing tools always draw, also inside a plot or on a road. The Select tool changes what is there: click anywhere on a road, canal, bridge or plot to select the one on top, and click again for the one below it. A right-click lists all that is there. The pencil next to a name, there or at the left while you edit it, gives a piece your own name. The map shows it along the road, and leaves out names that have no room until you zoom in; the Names layer turns the names on and off. The padlock on something built locks it: clicks go through it, and it can't be changed, deleted or undone until you unlock it.
+- **Styles and variants:** A style is the shape: 13 roads, 9 canals, 10 bridges and 18 plots, from a garden path to a royal way, with hedges, flower beds, glowing curbs and walls of roof tiles. A variant is what it's made of: every style has a few of its own, like Cobble or Brick, and one for each of the eight biomes. Pick each from its own list, or go through them with the arrows. The built-in roads, canals and bridges go from narrow to wide, and the plots by what is around them: open ones, gardens, walls, cloisters, castles and temples. In Survival they use the blocks you have learned.
 - **Height:** Raise or lower a road, canal, bridge or plot in the main menu. Raised and sunken roads lead down or up to the ground at their ends by themselves, or stay level to go on from there, and roads that cross meet at the same height.
+- **Build level:** On hilly ground, build everything new at one elevation (`L`, or the button under the map): click the ground or a road, canal, bridge or plot to take its elevation, and change it by half metres. A gold line on the map shows where the ground has it. Hills are cut open and hollows are filled up to it, and Height counts from there. A road's ends lead to the ground, unless its Ground is Flat. In the Select tool a right-click brings one piece, or all your plans, to an elevation or back to the ground.
 - **Plots:** Level, raised or lowered building plots with walls, several gates, posts, a moat with rounded or square corners, and stairs or a ramp inside or outside.
+- **Cloisters:** Any plot can have a covered walk around the inside, open to the garden in the middle: add it on the Details page, or pick the style Cloister or Vine Cloister. It stands on posts or arches, under a sloped or a flat roof or under beams with leaves, as wide and high as you set.
+- **Interiors:** What lies inside a plot is a choice of its own, with its own variants: gardens, ponds and pools, a pagoda, a bathhouse, a covered market, a kitchen garden, a farmyard with a barn, a graveyard, a square with a fountain, or a plain floor. Every plot can have any of them, they fit themselves to its size and shape, and "Same as Style" gives it the materials of the plot around it. On the plot style "Plain", which has nothing around it, the interior is all there is.
 - **Arcades, pergolas and covered bridges:** Any part of a road, canal or bridge can be solid, stand on posts, or have arches, at the distance you set. There is always a post at the ends, at corners and beside crossings. On the Details page, "Arcade" puts arches and a roof over the sidewalk of any road or quay, and a small picture shows it from the side.
-- **Ponds:** Styles of the Plots tool. Draw a rectangle or any other shape, and it becomes a pond with rounded, sloping shores, or a pool with straight edges. Set how high the water stands, how deep it is, how wide its shore is, down to 0 for upright walls, and how uneven a rounded edge is, from a smooth pool to a wild pond. The details page shows it from above. A pool with straight edges or upright walls lies level all the way around, like a plot; around other ponds the edge follows the ground, and the lowest point of the shore sets the water level. It can also go inside a plot. A pond needs some ground between it and other ponds, canals and moats.
+- **Ponds:** Interiors of the Plots tool: a natural pond, a garden pond or a bathing pool. Draw a rectangle or any other shape in the style "Plain", and it becomes a pond with rounded, sloping shores, or a pool with straight edges. In any other plot style the pond lies inside the plot, with as much room around it as you set. Set how high the water stands, how deep it is (from 0.5 m), how wide its shore is, down to 0 for upright walls, and how uneven a rounded edge is, from a smooth pool to a wild pond. The details page shows it from above. A pool with straight edges or upright walls lies level all the way around, like a plot; around other ponds the edge follows the ground, and the lowest point of the shore sets the water level. You can also draw one inside a plot that is there already. A pond needs some ground between it and other ponds, canals and moats.
+- **Interior page:** Change what lies inside a plot, or make it from scratch, seen from above. It is made of pieces: paths, borders, beds, crop rows, water, graves, a plaza, covered buildings, a pergola over the paths, a place for a house. A covered building has a flat roof, a gable roof, a vault or the roofs of a pagoda, on posts, arches or walls, and other pieces can lie under it, like a pool. Click one to choose it, drag it to another side or drag its edge to make it larger, change its settings and materials on the right and below, and save it as an interior of your own. You see it on the plot that you are changing, or on plots of other sizes and shapes, and it says what found no room there.
 - **Details page:** Change the parts, sizes and materials of a road, canal, bridge or plot in a cross-section, and save it. When only materials are changed it becomes a variant of that style, otherwise a style of your own, which keeps the other variants of the style you made it from. The materials you used last and your favorites are one click away, also by right-clicking a part.
 - **Materials & crafting:** Supports both terrain road blocks and building blocks, with a search box and Survival recipe filtering (only learned recipes in Survival; all blocks in Creative). Automatically checks Bag → Base Magic Chests → other bases' Magic Chests (`OtherBases`), and can **Craft & Build** missing road blocks on the spot from raw ingredients.
 - **Shopping list:** In Survival, while you hold the Planner Hammer, a list on the screen shows which materials your plan still needs, how many you have, and what the missing blocks are crafted from. It goes with you when you leave the base to find them, and goes away once you have everything. Turn on **Pin Shopping List** under the plan's materials (or in the settings) to keep it on the screen without the hammer too.
@@ -34,7 +38,8 @@ It is still being made: there is no version to download yet.
   - Left-click a waypoint while drawing a line: connect the line to it
   - Left-click & hold on a waypoint: drag node (with the Plots tool, hold inside a planned plot to move all of it)
   - `T`: Select, and back to the drawing tool
-  - Select: left-click a road, canal, bridge or plot: select it, click again: what is below it · Right-click: list all that is there, to select one or lock it · Hold inside the selected plot to move it
+  - `L`: Build level, then click the ground or a piece to take its elevation; `L` again turns it off
+  - Select: left-click a road, canal, bridge or plot: select it, click again: what is below it · Right-click: list all that is there, to select, rename or lock it · Hold inside the selected plot to move it
   - `Alt` + Left-click: select while you draw
   - `Del`: delete what is selected · Padlock next to it: lock it, or unlock it
   - On a plot's outline: click `+` to add a gate, drag a gate along the wall or to another side, right-click it to remove it
@@ -43,7 +48,7 @@ It is still being made: there is no version to download yet.
   - `WASD` or Right/Middle-drag: pan map
   - Mouse wheel: zoom around cursor
   - `Z` / `Backspace`: undo last waypoint · `C`: clear plan (`Z` brings it back) · `Ctrl` + `Z`: the same, and with nothing left to take back, or right after a part of a plan was built, it undoes the last build · `G`: toggle grid · `R`: refresh map
-  - `H`: hide or show the side panels · `O`: Map Options · `E`: Details · `V`: straight or curved lines
+  - `H`: hide or show the side panels · `O`: Map Options · `E`: Details, with a plot on to its Interior, and back to the map · `V`: straight or curved lines
 - **Details page (keyboard & mouse):**
   - Drag a part, or its edge, to move or resize it · Right-drag: move the picture · Mouse wheel: zoom
   - Right-click a part: rename it with the pencil next to its name, give it a material of this style, a recent one or a favorite, duplicate or copy it, move it to the front or back, reset it to how the style had it, or delete it · Right-click an empty spot: add or paste a part there
@@ -52,7 +57,12 @@ It is still being made: there is no version to download yet.
   - `Shift` + Click: select several parts, to move, duplicate, reset, delete or give a material to all of them at once
   - Click the star on a style, variant or material, or press `F` with the mouse on it: make it a favorite (also in the Style and Variant lists)
   - Click the pencil next to one of your own in the Style or Variant list: give it another name
-  - `Del`: delete the selected parts · `Z` / `Backspace`: undo · `E`: back to the map
+  - `Del`: delete the selected parts · `Z` / `Backspace`: undo · `E`: on to the Interior of a plot, or back to the map
+- **Interior page (keyboard & mouse):**
+  - Click a piece in the picture or in the list to choose it, click the same spot again: what lies below it
+  - Drag a pond, a raised bed, a covered building or a building site to another side of the plot · Drag the edge of the chosen piece to change its size
+  - Click a diamond at the edge of the plot: with or without a gate there
+  - `Del`: delete the piece · `Z`: undo · `E`: back to the map
 - **3D view (keyboard & mouse):**
   - `M`: switch between 2D map and 3D view
   - `WASD` or Right-drag: pan · Mouse wheel: zoom
@@ -61,12 +71,13 @@ It is still being made: there is no version to download yet.
 - **Controller:**
   - `LT` (while holding Planner Hammer): open the menu
   - `LB` / `RB`: previous / next panel, the buttons above the map included. The D-pad and left stick stay in the panel with the gold frame · `B`: back to the map, or close · `Menu`: build, or save the style on the Details page
-  - `View` (the small button left of the middle): switch between the map and Details · Hold it and point a stick: choose a tool, Select, 3D View, Big Map or the grid size, then let go
+  - `View` (the small button left of the middle): from the map to Details, with a plot on to its Interior, and back · Hold it and point a stick: choose a tool, Select, 3D View, Big Map or the grid size, then let go
   - Map: Left stick / D-pad: move the cursor · Right stick: pan, press it for the 3D view or the 2D map · `LT` / `RT`: zoom · `Y`: toggle grid
   - Map: `A`: place a point; hold it to move a point, a gate or a plot · `B`: finish road / stop editing · `X`: undo, or remove the gate under the cursor
   - Map with Select: `A`: select what is on top, again: what is below it · `Y`: list all that is there, to select one or lock it
   - 3D view: Left stick / D-pad: pan · Right stick: turn and tilt · `A` works at the center of the view
   - Panels: D-pad or left stick: choose, left and right change a value · `A`: press · `Y`: make a style, variant or material a favorite, or open a part's menu · Right stick: scroll
+  - Interior page, on the picture: up and down choose a piece, left and right change its size, `A`: its settings
   - Names and the search: `A` opens letters on the screen
   - Cross-section: Left stick: choose a part · D-pad: move it · `A`: its menu, with materials and more · Right stick: move the picture · `LT` / `RT`: zoom · `Y`: fit · `X`: undo
 
@@ -79,3 +90,7 @@ It is still being made: there is no version to download yet.
 ## Requirements
 
 - [Kiln](https://github.com/frostdev-ops/kiln) 0.2.0-dev.33.7 or later.
+
+## Credits
+
+- The names on the map are drawn with letter shapes from [Alegreya Sans](https://github.com/huertatipografica/Alegreya-Sans), under the SIL Open Font License (`art/map-letters-OFL.txt`).

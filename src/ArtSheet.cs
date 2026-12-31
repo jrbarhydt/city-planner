@@ -117,4 +117,5 @@ internal static class Icon
     public static readonly ArtPiece Pin = new(484, 640, 48, 48);
     public static readonly ArtPiece Lock = new(536, 640, 48, 48);
     public static readonly ArtPiece Unlock = new(588, 640, 48, 48);
+    public static readonly ArtPiece Names = new(640, 640, 48, 48);
 }

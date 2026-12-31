@@ -13,8 +13,8 @@ internal sealed partial class PlannerMode
     {
         private readonly List<string> _boxes = [.. s.CurrentBoxes], _canalBoxes = [.. s.CurrentCanalBoxes], _bridgeBoxes = [.. s.CurrentBridgeBoxes];
         private string _road = s.ActivePreset, _canal = s.ActiveCanalPreset, _bridge = s.ActiveBridgePreset, _plot = s.ActivePlotPreset;
-        private readonly string _plotProfile = s.CurrentPlotProfile;
-        private readonly bool _hug = s.HugTerrain, _seal = s.SealCanalEnds, _levelEnds = s.RoadLevelEnds;
+        private string _plotProfile = s.CurrentPlotProfile;
+        private readonly bool _hug = s.HugTerrain, _seal = s.SealCanalEnds, _levelEnds = s.RoadLevelEnds, _flat = s.RoadFlat;
         private readonly int _roadHeight = s.RoadHeightCells, _canalHeight = s.CanalHeightCells;
         private readonly int _material = s.SelectedMaterial, _width = s.RoadWidthMetres;
         private readonly BridgeSpec _bridgeSpec = BridgeSpec.FromConfig(s);
@@ -32,6 +32,7 @@ internal sealed partial class PlannerMode
             s.HugTerrain = _hug;
             s.SealCanalEnds = _seal;
             s.RoadLevelEnds = _levelEnds;
+            s.RoadFlat = _flat;
             s.RoadHeightCells = _roadHeight;
             s.CanalHeightCells = _canalHeight;
             s.SelectedMaterial = _material;
@@ -45,6 +46,9 @@ internal sealed partial class PlannerMode
             _canal = now(PlannerTool.Canals, _canal);
             _bridge = now(PlannerTool.Bridges, _bridge);
             _plot = now(PlannerTool.Plots, _plot);
+            if (!PlotProfile.TryParseData(_plotProfile, 0, out var plot) || plot is null || now(PlannerTool.Interiors, plot.Interior) is not { } inside || inside == plot.Interior) return;
+            plot.Interior = inside;
+            _plotProfile = plot.FormatData();
         }
 
         private static void Fill(List<string> list, List<string> from)
@@ -84,14 +88,27 @@ internal sealed partial class PlannerMode
     /// <summary>A line that crosses water is several roads with bridges between them. They get a new style together.</summary>
     private void RestyleLine(PlannerClientConfig s)
     {
+        int? level = null;
+        var moved = false;
         foreach (var piece in _line)
         {
             if (!_chains.Contains(piece)) continue;
             if (ToolOf(piece.Profile) == _tool)
+            {
+                var (was, onGround) = (piece.Level, piece.FollowsGround);
+                if (s.RoadFlat && _tool == PlannerTool.Roads) piece.Level ??= level; // all of it as high as where it starts
                 GiveStyle(s, piece);
+                // As a new one would be.
+                if (onGround && !piece.FollowsGround) piece.Level ??= _buildLevel;
+                level ??= piece.Level;
+                moved |= piece.Level != was;
+            }
             else if (piece.Profile.IsBridge && _tool == PlannerTool.Roads && s.AutoBridgeMatchWidth)
                 piece.Profile = piece.Profile.WithAutoWidth(ActiveProfile(s).RoadwayHalfCells());
         }
+        if (!moved) return;
+        foreach (var piece in _line)
+            if (piece.Profile.IsBridge && _tool == PlannerTool.Roads) piece.Level = level;
     }
 
     private object? SelectedItem()
@@ -126,6 +143,7 @@ internal sealed partial class PlannerMode
         else HoldTool(ToolOf(item));
         if (!ReferenceEquals(item, _edited))
         {
+            if (_pieceNaming is { InPanel: true }) TakePieceName();
             if (_placing is { } own)
             {
                 own.PutBack(s);
@@ -147,7 +165,7 @@ internal sealed partial class PlannerMode
             return;
         }
 
-        if (!_styleEditedSinceSelect || _cutDragMode != CutDragMode.None) return;
+        if (!_styleEditedSinceSelect || _cutDragMode != CutDragMode.None || _pieceDrag is not null) return;
         _styleEditedSinceSelect = false;
         if (_edited is not null)
         {
@@ -186,12 +204,18 @@ internal sealed partial class PlannerMode
             default:
                 p.SaveToConfig(s);
                 s.ActivePreset = chain.StyleName;
-                s.HugTerrain = chain.HugTerrain;
                 s.RoadHeightCells = chain.HeightCells;
-                s.RoadLevelEnds = chain.LevelEnds;
+                LoadGround(s, chain);
                 break;
         }
         if (p.FallbackMaterial != 0) s.SelectedMaterial = p.FallbackMaterial;
+    }
+
+    private static void LoadGround(PlannerClientConfig s, PlannedChain road)
+    {
+        s.HugTerrain = road.HugTerrain;
+        s.RoadFlat = road.IsFlat;
+        s.RoadLevelEnds = road.LevelEnds && road.Level is null;
     }
 
     /// <summary>How far a new road or canal is above or below the ground, in cells. The other tools have it in their styles.</summary>
@@ -210,7 +234,7 @@ internal sealed partial class PlannerMode
     };
 
     /// <summary>Gives a planned road, canal or bridge the style in the settings.</summary>
-    private static void GiveStyle(PlannerClientConfig s, PlannedChain pc)
+    private void GiveStyle(PlannerClientConfig s, PlannedChain pc)
     {
         switch (ToolOf(pc.Profile))
         {
@@ -227,12 +251,26 @@ internal sealed partial class PlannerMode
                 break;
             default:
                 pc.Profile = RoadProfile.FromConfig(s);
-                pc.HugTerrain = s.HugTerrain && !pc.Profile.HasDetails;
                 pc.HeightCells = HeightFor(s, PlannerTool.Roads);
-                pc.LevelEnds = s.RoadLevelEnds;
+                GiveGround(s, pc);
                 pc.StyleName = StyleLabel(s, PlannerTool.Roads);
                 break;
         }
+    }
+
+    /// <summary>How a road goes over the ground: a slope between its points, along the ground, or flat. A slope keeps the elevation
+    /// that it has.</summary>
+    private void GiveGround(PlannerClientConfig s, PlannedChain road)
+    {
+        road.HugTerrain = s.HugTerrain && !s.RoadFlat && !road.Profile.HasDetails;
+        if (s.RoadFlat)
+        {
+            road.Level ??= _buildLevel ?? FloorAtStart(road);
+            road.LevelEnds = true;
+            return;
+        }
+        if ((road.HugTerrain && road.HeightCells == 0) || (road.IsFlat && _buildLevel is null)) road.Level = null;
+        road.LevelEnds = s.RoadLevelEnds && road.Level is null;
     }
 
     private void RestyleSelectedPlanItem(PlannerClientConfig s)
@@ -264,7 +302,7 @@ internal sealed partial class PlannerMode
     }
 
     /// <summary>"Road 2": built ones are counted first, in the order they were built, then the planned ones.</summary>
-    private string ItemName(object item)
+    private string NumberName(object item)
     {
         var tool = ToolOf(item);
         var replacing = ReplacingId(item);
@@ -324,6 +362,7 @@ internal sealed partial class PlannerMode
         PlannerTool.Canals => "Canal",
         PlannerTool.Bridges => "Bridge",
         PlannerTool.Plots => "Plot",
+        PlannerTool.Interiors => "Interior",
         _ => "Road",
     };
 
@@ -334,6 +373,7 @@ internal sealed partial class PlannerMode
             PlannerTool.Canals => s.ActiveCanalPreset,
             PlannerTool.Bridges => s.ActiveBridgePreset,
             PlannerTool.Plots => s.ActivePlotPreset,
+            PlannerTool.Interiors => ActiveName(s, tool),
             _ => s.ActivePreset,
         };
         return string.IsNullOrWhiteSpace(name) ? $"Custom {ToolNoun(tool)}" : name;

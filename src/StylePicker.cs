@@ -5,7 +5,7 @@ namespace CityPlanner;
 /// <summary>Choosing a style and its variant: two fields that look and work the same, and the list that each of them opens.</summary>
 internal sealed partial class PlannerMode
 {
-    private enum Picker : byte { None, Style, Variant, BridgeStyle, BridgeVariant }
+    private enum Picker : byte { None, Style, Variant, BridgeStyle, BridgeVariant, Interior, InteriorVariant }
 
     /// <param name="Section">The heading above it, for the first one of each kind.</param>
     private readonly record struct PickerRow(StyleChoice Choice, string Section, int InSection, bool Favorite);
@@ -17,9 +17,18 @@ internal sealed partial class PlannerMode
     private bool _pickerOpened;                                // just now: the list starts at the one in hand
     private string _trashAsked = "";                           // whose bin was clicked once
 
-    private PlannerTool PickerTool => _picker is Picker.BridgeStyle or Picker.BridgeVariant ? PlannerTool.Bridges : _tool;
+    private PlannerTool PickerTool => ToolOf(_picker);
 
-    private bool PicksStyle => _picker is Picker.Style or Picker.BridgeStyle;
+    private bool PicksStyle => IsForStyle(_picker);
+
+    private PlannerTool ToolOf(Picker which) => which switch
+    {
+        Picker.BridgeStyle or Picker.BridgeVariant => PlannerTool.Bridges,
+        Picker.Interior or Picker.InteriorVariant => PlannerTool.Interiors,
+        _ => _tool,
+    };
+
+    private static bool IsForStyle(Picker which) => which is Picker.Style or Picker.BridgeStyle or Picker.Interior;
 
     private void OpenPicker(Picker which)
     {
@@ -35,17 +44,23 @@ internal sealed partial class PlannerMode
     private void DrawPicker(PlannerClientConfig s, Picker which, StyleChoice? from, float x, float y, float w, string note, bool gold)
     {
         var g = _g;
-        var style = which == Picker.Style;
-        var label = g.Text(style ? "STYLE" : "VARIANT", x, y + 9, 15.5f, GameLook.Caption, bold: true);
+        var (name, id) = which switch
+        {
+            Picker.Style => ("STYLE", "L.style"),
+            Picker.Interior => ("INTERIOR", "L.interior"),
+            Picker.InteriorVariant => ("INTERIOR VARIANT", "L.insidevariant"),
+            _ => ("VARIANT", "L.variant"),
+        };
+        var label = g.Text(name, x, y + 9, 15.5f, GameLook.Caption, bold: true);
         g.Text(note, x + w, y + 9, 15.5f, gold ? GameLook.Gold : GameLook.Sub, align: 1, maxW: w - label - 14);
-        DrawPickerField(s, which, style ? "L.style" : "L.variant", from, x, y + 19, w, 37);
+        DrawPickerField(s, which, id, from, x, y + 19, w, 37);
     }
 
     private void DrawPickerField(PlannerClientConfig s, Picker which, string id, StyleChoice? from, float x, float y, float w, float h)
     {
         var g = _g;
-        var style = which is Picker.Style or Picker.BridgeStyle;
-        var tool = which is Picker.BridgeStyle or Picker.BridgeVariant ? PlannerTool.Bridges : _tool;
+        var style = IsForStyle(which);
+        var tool = ToolOf(which);
         var value = from is null ? style ? StyleLabel(s, tool) : "Your own" : style ? from.Name : from.Variant.Name;
         if (_picker == which) _pickerField = (x, y, w, h);
         var did = g.Picker(id, x, y, w, h, value, open: _picker == which, enabled: style || from is not null);
@@ -73,8 +88,10 @@ internal sealed partial class PlannerMode
         {
             var styles = StylesFor(s, tool);
             Add("Favorites", styles.Where(o => o.Favorite), favorite: true);
-            Add("Your styles", styles.Where(o => o is { Favorite: false, Saved: true }));
-            Add("Built in", styles.Where(o => o is { Favorite: false, Saved: false }));
+            Add(tool == PlannerTool.Interiors ? "Your interiors" : "Your styles", styles.Where(o => o is { Favorite: false, Saved: true }));
+            var builtIn = styles.Where(o => o is { Favorite: false, Saved: false });
+            if (tool is not (PlannerTool.Plots or PlannerTool.Interiors)) Add("Built in", builtIn);
+            else foreach (var group in Enum.GetValues<PlotGroup>()) Add(GroupName(group), builtIn.Where(o => o.Style is PlotStyle style && style.Group == group));
         }
         else if (from is not null)
         {
@@ -83,8 +100,10 @@ internal sealed partial class PlannerMode
             variants.RemoveAll(marked.Contains);
             Add("Favorites", marked, favorite: true);
             var own = from.Style as PlayerStyle;
+            Add("From the plot", variants.Where(o => o.Variant.IsSame));
             if (own is not null) Add("As you saved it", variants.Where(o => o.Variant == own.Variants[0]));
-            Add(own?.Parent is { } parent ? $"From {parent.Name}" : "Made for this style", variants.Where(o => o.Variant is { Own: null, IsBiome: false }));
+            Add(own?.Parent is { } parent ? $"From {parent.Name}" : $"Made for this {(tool == PlannerTool.Interiors ? "interior" : "style")}",
+                variants.Where(o => o.Variant is { Own: null, IsBiome: false, IsSame: false }));
             Add("Your variants", variants.Where(o => o.Variant.Own is not null && o.Variant != own?.Variants[0]));
             Add("Biomes", variants.Where(o => o.Variant.IsBiome));
         }
@@ -171,12 +190,13 @@ internal sealed partial class PlannerMode
                 var right = rx + hitW - (own ? 4 : 12);
                 if (styles)
                 {
-                    DrawCutaway(rx + 8, at + 6, 84, 44, choice.Road, choice.Plot, person: false);
+                    if (tool == PlannerTool.Interiors) DrawThumb(s, choice.Plot!, rx + 8, at + 6, 84, 44);
+                    else DrawCutaway(rx + 8, at + 6, 84, 44, choice.Road, choice.Plot, person: false);
                     g.Outline(rx + 8, at + 6, 84, 44, GameLook.Divider);
                     DrawStar(rx + 8, starY, favorite, hit.Hovered || hit.Focused);
                     if (on && !asked && naming is null) g.Icon(Icon.Check, right - 9, at + 19, 18, GameLook.Trim);
                     if (naming is null) g.Text(choice.Name, rx + 104, at + 18, 18, GameLook.Ink, bold: true, maxW: right - 26 - rx - 104);
-                    if (naming is null) g.Text(AcrossText(choice.Road, choice.Plot), rx + 104, at + 39, 15.5f, GameLook.Sub, maxW: right - rx - 104);
+                    if (naming is null) g.Text(tool == PlannerTool.Interiors ? InsideText(choice.Plot!) : AcrossText(choice.Road, choice.Plot), rx + 104, at + 39, 15.5f, GameLook.Sub, maxW: right - rx - 104);
                 }
                 else if (naming is null)
                 {
@@ -296,7 +316,7 @@ internal sealed partial class PlannerMode
         var x = card.X;
         var y = Math.Clamp(card.Y - 8, PanelTop + 8, Math.Max(PanelTop + 8, _bottom - h - 8));
         g.Place(g.Px(x), g.Px(y));
-        g.Ui.BeginChild("V", g.Px(w), g.Px(h), UiChildFlags.None, UiWindowFlags.NoScrollbar | UiWindowFlags.NoScrollWithMouse);
+        g.Ui.BeginChild("V", g.Px(w) + 2, g.Px(h) + 2, UiChildFlags.None, UiWindowFlags.NoScrollbar | UiWindowFlags.NoScrollWithMouse);
         g.Note(x, y, w, h);
         g.Heading("Made of", x + 14, y + 22, w - 28);
         var row = y + 42;

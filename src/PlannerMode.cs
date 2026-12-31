@@ -1,9 +1,11 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using Kiln;
 
 namespace CityPlanner;
 
-internal enum PlannerTool : byte { Roads = 0, Canals = 1, Bridges = 2, Plots = 3 }
+/// <summary>What there are styles of. Interiors, which lie in plots, have no tab of their own: they go with <see cref="Plots"/>.</summary>
+internal enum PlannerTool : byte { Roads = 0, Canals = 1, Bridges = 2, Plots = 3, Interiors = 4 }
 
 /// <summary>
 /// Client half of City Planner: tracks the held item, claims Tab / LT while the Planner Hammer is held, captures
@@ -20,6 +22,7 @@ internal sealed partial class PlannerMode(
     Action<RoadUndoRequest> requestUndo,
     Action<ShoppingPin> requestPin,
     Action<NetworkLockRequest> requestLock,
+    Action<NetworkRenameRequest> requestRename,
     Action<Action> onTick) : IDisposable
 {
     private const int PanBitW = 1 << 0;
@@ -44,7 +47,8 @@ internal sealed partial class PlannerMode(
     private readonly PlannerIcons _icons = new();
     private readonly BirdsEyeCamera _cam3D = new(log);
     private sealed record CellCoord(int X, int Z);
-    private volatile BirdsEyeCamera.BlueprintQuad3D[] _blueprintQuads3D = [];
+    private volatile BirdsEyeCamera.BlueprintQuad3D[] _blueprintQuads3D = []; // the plan's, and the line of the build level
+    private BirdsEyeCamera.BlueprintQuad3D[] _levelQuads3D = [];
     private volatile SurfaceResourceKind[]? _resourceClassLookup;
     private volatile CellCoord? _cursor3D;
     private volatile bool _cursor3DCardinal;
@@ -103,7 +107,8 @@ internal sealed partial class PlannerMode(
     private KeyListener? _inputListener;
     private UiScreen? _menu;
     private long _openedAt;
-    private int _wheelNotches;
+    private int _wheelNotches;          // turned since the last frame
+    private int _wheel;                 // in this frame, for the page that is there
     private int _panKeys;
     private volatile bool _deleteKeyPressed;
     private volatile bool _buildKeyPressed;
@@ -157,7 +162,7 @@ internal sealed partial class PlannerMode(
                 {
                     if (!p.Down)
                         Interlocked.And(ref _panKeys, ~panBit);
-                    else if (p.Captured && !p.TextInput && _menu is { IsOpen: true })
+                    else if (p.Captured && !p.TextInput && !_behind && _menu is { IsOpen: true })
                         Interlocked.Or(ref _panKeys, panBit);
                     return false;
                 }
@@ -170,13 +175,13 @@ internal sealed partial class PlannerMode(
                         return false;
                     }
                     if (p.Repeat) return _escHeld;
-                    if (!p.Captured || p.TextInput || _menu is not { IsOpen: true }) return false;
+                    if (!p.Captured || p.TextInput || _behind || _menu is not { IsOpen: true }) return false;
                     _escHeld = true;
                     _escPressed = true;
                     return true;
                 }
 
-                if (!p.Down || !p.Captured || _menu is not { IsOpen: true }) return false;
+                if (!p.Down || !p.Captured || _behind || _menu is not { IsOpen: true }) return false;
                 if (p.VirtualKey == 0x2E && !p.Repeat && !p.TextInput)
                 {
                     _deleteKeyPressed = true;
@@ -221,6 +226,8 @@ internal sealed partial class PlannerMode(
         _mapImage?.Dispose();
         _mapImage = null;
         _icons.Dispose();
+        _pictures.Dispose();
+        _namePictures.Dispose();
         _g.Dispose();
         while (_retiredImages.Count > 0)
             _retiredImages.Dequeue().Image.Dispose();
@@ -264,7 +271,7 @@ internal sealed partial class PlannerMode(
     /// of built-in styles are the new ones.</summary>
     private static bool WidenKeptStyles(PlannerClientConfig s)
     {
-        const int current = 5;
+        const int current = 6;
         if (s.StyleSizes >= current) return false;
         var before = s.StyleSizes;
         s.StyleSizes = current;
@@ -282,8 +289,41 @@ internal sealed partial class PlannerMode(
             road.SaveToConfig(s);
         if (s.CurrentBridgeBoxes.Count > 0 && RoadProfile.BridgeFromConfig(s) is var bridge && RoadPreset.WidenKeptStyle(bridge, before))
             bridge.SaveToConfig(s);
+        MovePonds(s);
         UseNewStyleNames(s);
         return true;
+    }
+
+    /// <summary>Ponds were styles of plots before they were something that lies in a plot. Those that the player saved, their variants
+    /// and favorites, and the one in hand move along.</summary>
+    private static void MovePonds(PlannerClientConfig s)
+    {
+        const string plots = "Plots", interiors = "Interiors";
+        foreach (var raw in s.CustomPlotPresets.ToList())
+        {
+            if (!PlotPreset.TryParse(raw, 0, out var saved) || saved is not { Profile.IsPond: true }) continue;
+            s.CustomPlotPresets.Remove(raw);
+            s.CustomInteriors.Add(raw);
+        }
+        List<string> ponds = [.. s.CustomInteriors.Select(SavedName)];
+        bool IsPond(string name) => IsOwnName(s, PlannerTool.Interiors, name, 1)
+            || ponds.Exists(o => PlanStyle.Starts(name, o)) || (PlanStyle.Named(PlotPreset.BuiltInInteriors, name)?.Style is PlotStyle { IsPond: true } && !IsOwnName(s, PlannerTool.Plots, name, 1));
+
+        // From the newest: what a pond was called before is a name of it too.
+        for (var i = s.RenamedStyles.Count - 1; i >= 0; i--)
+        {
+            if (s.RenamedStyles[i].Split("::") is not [plots, var was, var name] || !IsPond(name)) continue;
+            ponds.Add(was);
+            s.RenamedStyles[i] = $"{interiors}::{was}::{name}";
+        }
+        foreach (var list in (List<string>[])[s.CustomVariants, s.StyleOrigins])
+            Replace(list, kept => kept.Split("::") is [plots, var style, ..] && IsPond(style), kept => interiors + kept[plots.Length..]);
+        foreach (var list in (List<string>[])[s.FavoriteStyles, s.FavoriteVariants, s.StyleVariants])
+            Replace(list, kept => kept.StartsWith($"{plots}: ", StringComparison.Ordinal) && IsPond(kept[(plots.Length + 2)..]), kept => interiors + kept[plots.Length..]);
+
+        if (!PlotProfile.TryParseData(s.CurrentPlotProfile, 0, out var now) || now is null) return;
+        s.ActivePlotPreset = now.TakeInteriorFrom(s.ActivePlotPreset);
+        now.SaveToConfig(s);
     }
 
     private void EnsureSelectedMaterialAllowed()
@@ -429,6 +469,32 @@ internal sealed partial class PlannerMode(
                 plotProfile.StepMaterial = 0;
                 plotChanged = true;
             }
+            if (plotProfile.Pond is { } pond)
+            {
+                byte Allowed(byte material) => material == 0 || IsMaterialAllowed(material) ? material : (byte)0;
+                var bed = Allowed(pond.PadMaterial);
+                var next = pond.With(pond.FallbackMaterial, bed == 0 ? (byte)Math.Clamp(s.SelectedMaterial, 0, 255) : bed, Allowed(pond.PadFoundationMaterial), 0,
+                    [.. pond.PerimeterBoxes.Select(b => b with { MaterialId = Allowed(b.MaterialId) })], null, null);
+                if (!next.ContentEquals(pond))
+                {
+                    plotProfile.Pond = next;
+                    plotChanged = true;
+                }
+            }
+            if (plotProfile.Layout is { } layout)
+                foreach (var fill in InteriorLayout.WithBlocks)
+                    if (layout[fill] != 0 && !IsMaterialAllowed(layout[fill]))
+                    {
+                        layout[fill] = 0;
+                        plotChanged = true;
+                    }
+            if (plotProfile.Walk is { } walk)
+                foreach (var fill in CoveredWalk.WithBlocks)
+                    if (walk[fill] != 0 && !IsMaterialAllowed(walk[fill]))
+                    {
+                        walk[fill] = 0;
+                        plotChanged = true;
+                    }
             if (plotChanged)
             {
                 plotProfile.SaveToConfig(s);
@@ -480,6 +546,7 @@ internal sealed partial class PlannerMode(
             _planToTake = null;
             _clearPlanOnNextFrame = true;
             ResetViewToMap(decoded);
+            RecallLevel(decoded);
         }
         _awaitingOpenScan = false;
 
@@ -500,10 +567,12 @@ internal sealed partial class PlannerMode(
             cfg.ShowHazards,
             m => resLookup[m],
             elevMin,
-            elevMax);
+            elevMax,
+            _buildLevel);
+        _levelQuads3D = _buildLevel is { } level ? BirdsEyeCamera.BuildLevelLine(decoded, level) : [];
         var overlayCols = sameBase && !_clearPlanOnNextFrame ? CurrentOverlayColumns() : null;
         DrawMapPicture(decoded, overlayCols, logTiming: true);
-        _blueprintQuads3D = BirdsEyeCamera.BuildBlueprintQuads(decoded, overlayCols);
+        _blueprintQuads3D = Quads3D(decoded, overlayCols);
         if (sameBase && !_clearPlanOnNextFrame && HasAnyActivePlan())
             SchedulePreview(immediate: true);
     }
@@ -678,7 +747,7 @@ internal sealed partial class PlannerMode(
         if (_menu is not { } menu) return;
         if (menu.IsOpen)
         {
-            if (Environment.TickCount64 - Interlocked.Read(ref _openedAt) > 250)
+            if (!_behind && Environment.TickCount64 - Interlocked.Read(ref _openedAt) > 250)
                 _closeRequested = true;
             return;
         }
@@ -726,7 +795,9 @@ internal sealed partial class PlannerMode(
             cfg.ShowHazards,
             m => resLookup[m],
             elevMin,
-            elevMax);
+            elevMax,
+            _buildLevel);
+        _levelQuads3D = _buildLevel is { } level ? BirdsEyeCamera.BuildLevelLine(map, level) : [];
         RecomputeFootprintAndComposite(map, logTiming: true);
     }
 
@@ -978,7 +1049,7 @@ internal sealed partial class PlannerMode(
         else if (_selPlanKind == SelectedPlanKind.Plot && _selPlanIdx >= 0 && _selPlanIdx < _plots.Count && _plots[_selPlanIdx].ReplacingEntryId != 0)
         {
             entryId = _plots[_selPlanIdx].ReplacingEntryId;
-            name = _plots[_selPlanIdx].StyleName;
+            name = _plots[_selPlanIdx].Label;
             _plots.RemoveAt(_selPlanIdx);
         }
 
@@ -1153,8 +1224,8 @@ internal sealed partial class PlannerMode(
             var chain = new RoadChain();
             chain.Points.Add(pt);
             var prof = ActiveProfile(s).Clone();
-            var hug = _tool == PlannerTool.Roads && s.HugTerrain && !prof.HasDetails;
-            _activeChain = new PlannedChain(prof, hug, chain, StyleLabel(s, _tool), heightCells: HeightFor(s, _tool), levelEnds: _tool == PlannerTool.Roads && s.RoadLevelEnds);
+            _activeChain = new PlannedChain(prof, false, chain, StyleLabel(s, _tool), heightCells: HeightFor(s, _tool), level: _buildLevel);
+            if (_tool == PlannerTool.Roads) GiveGround(s, _activeChain);
             _chains.Add(_activeChain);
             _line.Clear();
             _line.Add(_activeChain);
@@ -1189,14 +1260,14 @@ internal sealed partial class PlannerMode(
         {
             var tail = active.Points[^1];
             var pieces = BridgeAutoSplit.Analyze(
-                tail, segControl, pt, map, RoadSurface(map), _footprint,
+                tail, segControl, pt, map, RoadLine(map, _activeChain), _footprint,
                 s.AutoBridgeEnabled, s.AutoBridgeRavines, s.AutoBridgeRavineDepthMetres,
                 roadHalfWidthCells: (int)MathF.Ceiling(_activeChain.Profile.MaxOuterCells));
 
             if (pieces.Count > 1 || (pieces.Count == 1 && pieces[0].IsBridge))
             {
                 var roadProf = _activeChain.Profile;
-                var (roadHug, roadHeight, roadLevelEnds) = (_activeChain.HugTerrain, _activeChain.HeightCells, _activeChain.LevelEnds);
+                var (roadHug, roadHeight, roadLevelEnds, roadLevel) = (_activeChain.HugTerrain, _activeChain.HeightCells, _activeChain.LevelEnds, _activeChain.Level);
                 var roadStyle = _activeChain.StyleName;
                 var bridgeProfBase = RoadProfile.BridgeFromConfig(s);
                 if (s.AutoBridgeMatchWidth)
@@ -1218,7 +1289,7 @@ internal sealed partial class PlannerMode(
                         else if (_chains.Count < RoadWire.MaxChains)
                         {
                             var rc = new RoadChain([piece.A, piece.B], [piece.Control]);
-                            currentRoad = new PlannedChain(roadProf.Clone(), roadHug, rc, roadStyle, heightCells: roadHeight, levelEnds: roadLevelEnds);
+                            currentRoad = new PlannedChain(roadProf.Clone(), roadHug, rc, roadStyle, heightCells: roadHeight, levelEnds: roadLevelEnds, level: roadLevel);
                             _chains.Add(currentRoad);
                             _line.Add(currentRoad);
                         }
@@ -1233,7 +1304,7 @@ internal sealed partial class PlannerMode(
                         if (_chains.Count < RoadWire.MaxChains)
                         {
                             var bc = new RoadChain([piece.A, piece.B], [piece.Control]);
-                            var bridgeChain = new PlannedChain(bridgeProfBase.Clone(), hugTerrain: false, bc, bridgeStyle);
+                            var bridgeChain = new PlannedChain(bridgeProfBase.Clone(), hugTerrain: false, bc, bridgeStyle, level: roadLevel);
                             _chains.Add(bridgeChain);
                             _line.Add(bridgeChain);
                         }
@@ -1293,7 +1364,7 @@ internal sealed partial class PlannerMode(
                 return;
 
             var styleName = StyleLabel(s, PlannerTool.Plots);
-            _plots.Add(new PlannedPlot(PlotProfile.FromConfig(s).Clone(), PlotShape.FromRectangle(a, pt), styleName));
+            _plots.Add(new PlannedPlot(PlotProfile.FromConfig(s).Clone(), PlotShape.FromRectangle(a, pt), styleName, level: _buildLevel));
             _activePlotPoints.Clear();
             EditJustDrawn();
             OnPlanEdited(immediatePreview: true);
@@ -1326,7 +1397,7 @@ internal sealed partial class PlannerMode(
             {
                 var s = config.Value;
                 var styleName = StyleLabel(s, PlannerTool.Plots);
-                _plots.Add(new PlannedPlot(PlotProfile.FromConfig(s).Clone(), poly, styleName));
+                _plots.Add(new PlannedPlot(PlotProfile.FromConfig(s).Clone(), poly, styleName, level: _buildLevel));
                 if (edit) EditJustDrawn();
                 OnPlanEdited(immediatePreview: true);
             }
@@ -1470,15 +1541,18 @@ internal sealed partial class PlannerMode(
         _previewDueMs = 0;
         Interlocked.Increment(ref _previewSeq);
         if (rerender && _map is { } map) DrawMapPicture(map, null);
-        _blueprintQuads3D = [];
+        _blueprintQuads3D = _levelQuads3D;
     }
+
+    private BirdsEyeCamera.BlueprintQuad3D[] Quads3D(DecodedMap map, IReadOnlyDictionary<(int X, int Z), RoadCell>? overlay) =>
+        [.. BirdsEyeCamera.BuildBlueprintQuads(map, overlay), .. _levelQuads3D];
 
     private void RebuildCombinedFootprint(DecodedMap map)
     {
         _builtItemsChanged = false;
         CompareWithBuilt();
         var surface = SurfaceWithoutEdited(map);
-        _plotFootprint = _plots.Count > 0 ? PlotGeometry.RasterizeMulti(_plots, surface) : default;
+        _plotFootprint = _plots.Count > 0 ? PlotGeometry.RasterizeMulti(_plots, surface, levels: true) : default;
         Func<RoadPoint, bool>? isOpenCanalEnd = null;
         if (_chains.Count > 0 && _chains.Any(c => c.Profile.HasWater || c.Profile.LevelElevation))
         {
@@ -1506,7 +1580,7 @@ internal sealed partial class PlannerMode(
             foreach (var item in _networkItems)
                 if (item.Chain is { } road && RoadGeometry.IsPlainRoad(road.Profile) && !IsEntryBeingEdited(item.EntryId))
                     roads.Add(road);
-            _footprint = RoadGeometry.RasterizeMulti(_chains, surface, isOpenCanalEnd: isOpenCanalEnd, meet: roads);
+            _footprint = RoadGeometry.RasterizeMulti(_chains, surface, isOpenCanalEnd: isOpenCanalEnd, meet: roads, levels: true, plots: _plots);
             _footprint = RoadGeometry.JoinBuiltRoads(_footprint, _chains, roads, surface);
         }
 
@@ -1553,8 +1627,8 @@ internal sealed partial class PlannerMode(
             }
             if (item.Chain is { HeightCells: not 0 } chain && RoadGeometry.RasterizeMulti([chain], (_, _) => 0f).Columns is { } road)
                 foreach (var (key, col) in road) lift[key] = col.Primary.SurfaceY;
-            if (item.Plot is { Profile.ElevationOffsetCells: not 0 } plot && PlotGeometry.RasterizeMulti([plot], (_, _) => 0f).Columns is { } pad)
-                foreach (var (key, col) in pad) lift[key] = plot.Profile.IsPond ? col.SurfaceY : plot.Profile.ElevationOffsetCells;
+            if (item.Plot is { Profile: { ElevationOffsetCells: not 0 } or { Pond: not null } or { Layout: not null } or { Walk: not null } } plot && PlotGeometry.RasterizeMulti([plot], (_, _) => 0f).Columns is { } pad)
+                foreach (var (key, col) in pad) lift[key] = col.Over is { } over ? col.PadY + over[^1].To + 1 : plot.Profile.IsPond || col.Inner || col.Part == PlotPart.Laid ? col.SurfaceY : plot.Profile.ElevationOffsetCells;
         }
         return Lowered(map, lift);
     }
@@ -1562,13 +1636,27 @@ internal sealed partial class PlannerMode(
     private static Func<int, int, float?> Lowered(DecodedMap map, Dictionary<(int X, int Z), float> by) =>
         by.Count == 0 ? map.SampleWorldSurfaceCellY : (x, z) => map.SampleWorldSurfaceCellY(x, z) - by.GetValueOrDefault((x, z));
 
-    /// <summary>Adds how high the posts, arches and roof of a built road stand above the road itself.</summary>
-    private static void AddRoof(Dictionary<(int X, int Z), float> lift, BuiltNetworkItem item)
+    private readonly ConditionalWeakTable<object, Dictionary<(int X, int Z), float>> _roofsOfBuilt = [];
+
+    /// <summary>Adds how high the posts, arches and roof of a built road stand above the road itself, and those in a plot above its floor.
+    /// Kept for each, as every change to the plan asks for all of them.</summary>
+    private void AddRoof(Dictionary<(int X, int Z), float> lift, BuiltNetworkItem item)
     {
+        if (item.Plot is not { Profile.HasRoofs: true } && !(item.Chain is { } road && road.Profile.Boxes.Exists(road.Profile.StandsOnRoad))) return;
+        foreach (var (key, above) in _roofsOfBuilt.GetValue((object?)item.Plot ?? item.Chain!, _ => RoofOf(item))) lift[key] = above;
+    }
+
+    private static Dictionary<(int X, int Z), float> RoofOf(BuiltNetworkItem item)
+    {
+        var lift = new Dictionary<(int X, int Z), float>();
+        if (item.Plot is { Profile.HasRoofs: true } plot && PlotGeometry.RasterizeMulti([plot], (_, _) => 0f).Columns is { } floor)
+            foreach (var (key, at) in floor)
+                if (at.Over is { } over) lift[key] = over[^1].To - at.FloorTop;
         if (item.Chain is not { } road || !road.Profile.Boxes.Exists(road.Profile.StandsOnRoad) ||
-            PartSpans.Lay(RoadGeometry.RasterizeMulti([road], (_, _) => 0f), [road]).Columns is not { } columns) return;
+            PartSpans.Lay(RoadGeometry.RasterizeMulti([road], (_, _) => 0f), [road]).Columns is not { } columns) return lift;
         foreach (var (key, col) in columns)
             if (PartSpans.RoofOver(road.Profile, col.Primary) is > 0 and var above) lift[key] = above;
+        return lift;
     }
 
     private (DecodedMap Map, object Items, Func<int, int, float?> At)? _roadSurface;
@@ -1585,6 +1673,9 @@ internal sealed partial class PlannerMode(
         _roadSurface = (map, items, surface);
         return surface;
     }
+
+    /// <summary>How high a road's ends are, for the bridges on it.</summary>
+    private Func<int, int, float?> RoadLine(DecodedMap map, PlannedChain road) => road.Level is { } level ? (_, _) => level : RoadSurface(map);
 
     private HashSet<(int X, int Z)> _builtColumns = [];
     private object? _builtColumnsFor;
@@ -1603,8 +1694,8 @@ internal sealed partial class PlannerMode(
             if (item.Chain is { } chain) chains.Add(chain);
             if (item.Plot is { } plot) plots.Add(plot);
         }
-        if (chains.Count > 0 && RoadGeometry.RasterizeMulti(chains, map.SampleWorldSurfaceCellY).Columns is { } a) _builtColumns.UnionWith(a.Keys);
-        if (plots.Count > 0 && PlotGeometry.RasterizeMulti(plots, map.SampleWorldSurfaceCellY).Columns is { } b) _builtColumns.UnionWith(b.Keys);
+        if (chains.Count > 0 && RoadGeometry.RasterizeMulti(chains, map.SampleWorldSurfaceCellY, levels: true).Columns is { } a) _builtColumns.UnionWith(a.Keys);
+        if (plots.Count > 0 && PlotGeometry.RasterizeMulti(plots, map.SampleWorldSurfaceCellY, levels: true).Columns is { } b) _builtColumns.UnionWith(b.Keys);
         return _builtColumns;
     }
 
@@ -1617,7 +1708,7 @@ internal sealed partial class PlannerMode(
         {
             RebuildCombinedFootprint(map);
             if (recompositePng) DrawMapPicture(map, _combinedOverlay);
-            _blueprintQuads3D = BirdsEyeCamera.BuildBlueprintQuads(map, _combinedOverlay);
+            _blueprintQuads3D = Quads3D(map, _combinedOverlay);
         }
 
         if (HasAnyActivePlan())
@@ -1652,7 +1743,7 @@ internal sealed partial class PlannerMode(
     {
         RebuildCombinedFootprint(map);
         DrawMapPicture(map, _combinedOverlay, logTiming);
-        _blueprintQuads3D = BirdsEyeCamera.BuildBlueprintQuads(map, _combinedOverlay);
+        _blueprintQuads3D = Quads3D(map, _combinedOverlay);
     }
 
     /// <summary>Makes the map's picture with the plan on it. Without a plan the one that is there stays.</summary>

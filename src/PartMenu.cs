@@ -38,7 +38,7 @@ internal sealed partial class PlannerMode
         _partMenu = new PartMenu(part != PartNone, spot, cellX, opener);
         _partMenuBox = default;
         // At the materials, not at the name above them.
-        if (part != PartNone && MaterialsInStyle(DraftOf(config.Value, _tool)) is [var first, ..]) _g.WantFocus($"P.use.{first}", "P.copy", "P.clip");
+        if (part != PartNone && MaterialsInStyle(DraftOf(config.Value, EditTool(config.Value))) is [var first, ..]) _g.WantFocus($"P.use.{first}", "P.copy", "P.clip");
         else _g.WantFocus();
     }
 
@@ -58,7 +58,7 @@ internal sealed partial class PlannerMode
     /// <summary>A right-click beside the menu closes it, and may open it anew.</summary>
     private void CloseMenuAt(UiDraw ui, float k)
     {
-        if (!IsMenuOver || ui.Pointer is not { } p) return;
+        if (!IsMenuOver || PointerOf(ui) is not { } p) return;
         float x = p.X / k, y = p.Y / k;
         if (_layerMenu is not null)
         {
@@ -68,7 +68,7 @@ internal sealed partial class PlannerMode
             return;
         }
         if (x >= _partMenuBox.X && x <= _partMenuBox.Z && y >= _partMenuBox.Y && y <= _partMenuBox.W) return;
-        TakeName(config.Value, DraftOf(config.Value, _tool));
+        TakeName(config.Value, DraftOf(config.Value, EditTool(config.Value)));
         _partMenu = null;
     }
 
@@ -101,7 +101,7 @@ internal sealed partial class PlannerMode
         if (_partMenu is not { } menu) return;
         var g = _g;
         var ui = g.Ui;
-        var d = DraftOf(s, _tool);
+        var d = DraftOf(s, EditTool(s));
         const float w = 372, pad = 16, iw = w - pad * 2, tile = 42, rowH = 37;
         const int across = 7;
 
@@ -143,18 +143,18 @@ internal sealed partial class PlannerMode
             if (g.Pad) AddPasteRow(s, d, rows, null);
             if (!several) AddOrderRows(s, d, rows);
             if (WithPartsReset(s, d) is { } reset) rows.Add(new("reset", ResetText(d), Icon.Refresh, GameLook.Caption, "", () => ResetParts(s, reset)));
-            var goes = several ? "Delete These Parts" : _part is PartSteps or PartPiers ? $"Remove {PartName(d, _part)}" : "Delete";
-            if (several || _part is PartSteps or PartPiers || (_part >= 0 && (d.Plot is not null || d.Parts.Count > 1)))
+            var goes = several ? "Delete These Parts" : IsWalkPart(_part) ? "Remove Covered Walk" : _part is PartSteps or PartPiers ? $"Remove {PartName(d, _part)}" : "Delete";
+            if (several || _part is PartSteps or PartPiers || IsWalkPart(_part) || (_part >= 0 && (d.Plot is not null || d.Parts.Count > 1)))
                 rows.Add(new("delete", goes, Icon.Trash, GameLook.DangerInk, g.Pad ? "" : "Del", () => DeletePart(s, d), Danger: true));
         }
         else
         {
             AddPasteRow(s, d, rows, menu.CellX);
             var i = 0;
-            foreach (var (label, kind) in AddableParts(_tool))
+            foreach (var part in AddableParts(d.Tool))
             {
-                if (CanAdd(d, kind))
-                    rows.Add(new($"add{i}", label, null, AddColor(d, kind), "", () => AddPart(s, d, kind, menu.CellX)));
+                if (CanAdd(d, part))
+                    rows.Add(new($"add{i}", part.Label, null, AddColor(d, part), "", () => AddPart(s, d, part, menu.CellX)));
                 i++;
             }
             rows.Add(new("fit", "Fit the Picture", Icon.Fit, GameLook.Caption, "", FitCrossSection));
@@ -254,7 +254,7 @@ internal sealed partial class PlannerMode
     /// <summary>What can be done with one part, but for its material.</summary>
     private void AddPartRows(PlannerClientConfig s, Draft d, List<MenuRow> rows)
     {
-        if (_part == PartSteps && d.Plot is { } plot)
+        if (_part == PartSteps && d.Plot is { Walk: null } plot)
         {
             rows.Add(new("inside", plot.StepsGoInside ? "Put Them Outside" : "Put Them Inside", Icon.Stairs, GameLook.Caption, "", () =>
             {
@@ -327,6 +327,7 @@ internal sealed partial class PlannerMode
         if (material == 0) return;
         _search = "";
         if (_materials?.FirstOrDefault(m => m.MaterialId == material) is { } found && !IsOnTab(s, found, _filter)) _filter = MaterialFilter.All;
+        if (BiomeShown(s) is { Length: > 0 } biome && BiomeRank(material, biome) == 2) _biome = EveryBiome;
         _shownMaterial = material;
         _showMaterial = true;
         _shownAt = Environment.TickCount64;

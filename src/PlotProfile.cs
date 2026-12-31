@@ -62,15 +62,27 @@ public sealed class PlotShape
 }
 
 /// <summary>One planned building plot paired with its own profile snapshot so mixed plot styles can coexist in one blueprint.</summary>
-public sealed class PlannedPlot(PlotProfile profile, PlotShape shape, string styleName = "", long replacingEntryId = 0)
+public sealed class PlannedPlot(PlotProfile profile, PlotShape shape, string styleName = "", long replacingEntryId = 0, int? level = null)
 {
     public PlotProfile Profile { get; set; } = profile;
     public PlotShape Shape { get; } = shape;
-    public string StyleName { get; set; } = styleName;
+    /// <summary>The style of its edge. What lies inside is in the profile.</summary>
+    public string StyleName { get; set; } = profile.TakeInteriorFrom(styleName);
+
+    /// <summary>The name that a player gave it, or nothing.</summary>
+    public string Name { get; set; } = "";
+
+    /// <summary>What it is called in lists: a pond by itself, a plot by its style and by what is special inside it.</summary>
+    public string Label => Profile.IsPond ? Profile.Interior : Profile.Pond is null && Profile.Layout is null ? StyleName : $"{StyleName}, with {Profile.Interior.Replace($", {StyleVariant.SameName}", "")}";
+
     /// <summary>When non-zero, building this plot updates/replaces an existing built Network entry cleanly.</summary>
     public long ReplacingEntryId { get; set; } = replacingEntryId;
 
-    public PlannedPlot Clone() => new(Profile.Clone(), Shape.Clone(), StyleName, ReplacingEntryId);
+    /// <summary>The elevation it is built at, as if the ground were flat there: the cell over that ground. Its height counts from
+    /// there. Null: it follows the ground.</summary>
+    public int? Level { get; set; } = level;
+
+    public PlannedPlot Clone() => new(Profile.Clone(), Shape.Clone(), StyleName, ReplacingEntryId, Level) { Name = Name };
 }
 
 /// <summary>
@@ -83,20 +95,42 @@ public sealed class PlotProfile
     public const int MinOffsetCells = -12;
     public const int MaxOffsetCells = 16;
     public const int MaxGateCells = 12;
+    public const int MaxFoundationCells = 12;
     public const int NoPond = -1; // instead of the width of a shore
     public const int MinShoreCells = 0; // straight down at the edge
     public const int MaxShoreCells = 16;
-    public const int MinPondCells = 2; // how deep its water is
+    public const int MinPondCells = 1; // how deep its water is
     public const int MinWaterCells = -1; // up to the brim
     public const int MaxWaterCells = 8;
     public const int MostUneven = 10;
     public const int UsualUneven = 5;
+    public const int NoRoom = -1; // a pond that fills its plot
+    public const int MinRoomCells = 2; // between the edge of the plot and what lies in it
+    public const int MaxRoomCells = 30;
+    public const int UsualRoomCells = 4;
+
+    /// <summary>The style without an edge, and the interior that is only a floor.</summary>
+    public const string Plain = "Plain";
+    public const string FlowerBorder = "Flower Border";
+
+    private byte _padMaterial;
 
     public byte FallbackMaterial { get; }
-    public byte PadMaterial { get; set; }
+    /// <summary>With a layout it is that of its floor.</summary>
+    public byte PadMaterial
+    {
+        get => Layout is { } layout && layout[layout.Floor] is not 0 and var floor ? floor : _padMaterial;
+        set
+        {
+            _padMaterial = value;
+            if (Layout is { } layout) layout[layout.Floor] = value;
+        }
+    }
     public byte PadFoundationMaterial { get; set; }
     public int PadThicknessCells { get; set; }
     public bool FillPadToGround { get; set; }
+    /// <summary>How thick the foundation under the pad is, also in the ground. 0: there is only what <see cref="FillPadToGround"/> needs.</summary>
+    public int FoundationCells { get; set; }
     public bool CarvePadAbove { get; set; }
     public int ElevationOffsetCells { get; set; }
     public int GateWidthCells { get; set; }
@@ -117,6 +151,16 @@ public sealed class PlotProfile
     public int Uneven { get; set; }
     /// <summary>A pond's edge runs straight from corner to corner, as it was drawn. Around a moat the corners are square.</summary>
     public bool Straight { get; set; }
+    /// <summary>What lies inside, by name: "Flower Border", "Natural Pond, Mossy". Without a variant it has the materials of the style.</summary>
+    public string Interior { get; set; }
+    /// <summary>The pond that lies in the plot. On a plot without an edge the plot is the pond itself.</summary>
+    public PlotProfile? Pond { get; set; }
+    /// <summary>What is laid out on the floor: paths, beds, water. A plot has this or a pond.</summary>
+    public InteriorLayout? Layout { get; set; }
+    /// <summary>A pond that lies in a plot: how much room there is around it, up to the edge of the plot. Else <see cref="NoRoom"/>.</summary>
+    public int RoomCells { get; set; }
+    /// <summary>The covered walk behind the plot's edge. A pond has none.</summary>
+    public CoveredWalk? Walk { get; set; }
     public List<CrossSectionBox> PerimeterBoxes { get; }
 
     public PlotProfile(
@@ -136,13 +180,20 @@ public sealed class PlotProfile
         int shoreCells = NoPond,
         int waterDownCells = 0,
         int uneven = UsualUneven,
-        bool straight = false)
+        bool straight = false,
+        string interior = "",
+        PlotProfile? pond = null,
+        int roomCells = NoRoom,
+        InteriorLayout? layout = null,
+        CoveredWalk? walk = null,
+        int foundationCells = 0)
     {
         FallbackMaterial = fallbackMaterial;
-        PadMaterial = padMaterial;
+        _padMaterial = padMaterial;
         PadFoundationMaterial = padFoundationMaterial;
         PadThicknessCells = Math.Clamp(padThicknessCells, 1, 4);
         FillPadToGround = fillPadToGround;
+        FoundationCells = shoreCells < 0 ? Math.Clamp(foundationCells, 0, MaxFoundationCells) : 0;
         CarvePadAbove = carvePadAbove;
         ElevationOffsetCells = Math.Clamp(elevationOffsetCells, MinOffsetCells, MaxOffsetCells);
         GateWidthCells = Math.Clamp(gateWidthCells, 0, MaxGateCells);
@@ -155,15 +206,45 @@ public sealed class PlotProfile
         WaterDownCells = IsPond ? Math.Clamp(waterDownCells, MinWaterCells, MaxWaterCells) : 0;
         Uneven = IsPond ? Math.Clamp(uneven, 0, MostUneven) : 0;
         Straight = straight;
+        Layout = IsPond ? null : layout;
+        Walk = IsPond ? null : walk;
+        Pond = IsPond || Layout is not null || pond is not { IsPond: true } ? null : pond;
+        if (Pond is { RoomCells: < MinRoomCells }) Pond.RoomCells = UsualRoomCells;
+        RoomCells = IsPond && roomCells >= 0 ? Math.Clamp(roomCells, MinRoomCells, MaxRoomCells) : NoRoom;
+        // Before there were interiors, a pond was a style, and its name is the plot's.
+        Interior = interior.Length > 0 || IsPond ? interior : $"{(perimeterBoxes.Exists(IsFlowerBed) ? FlowerBorder : Plain)}, {StyleVariant.SameName}";
+    }
+
+    private static bool IsFlowerBed(CrossSectionBox b) => b is { Kind: RoadBoxKind.Custom, Name: "Flower Bed", MaxX: <= 0 };
+
+    /// <summary>A pond from before there were interiors: the name of its style is that of what lies inside, and the plot has no edge.</summary>
+    /// <returns>The name of the plot's style.</returns>
+    public string TakeInteriorFrom(string styleName)
+    {
+        if (!IsPond || Interior.Length > 0) return styleName;
+        Interior = styleName;
+        return Plain;
     }
 
     public bool IsPond => ShoreCells >= 0;
+    /// <summary>How far a pond's outline lies inside the line that was drawn: what lies around it has to fit in too.</summary>
+    public int InsetCells => RoomCells < 0 ? 0 : RoomCells + (int)MathF.Ceiling(OutsideCells);
+    private float OutsideCells
+    {
+        get
+        {
+            var most = 0f;
+            foreach (var b in PerimeterBoxes)
+                if (!b.IsFluidOrAir) most = MathF.Max(most, b.MaxX);
+            return most;
+        }
+    }
     /// <summary>How uneven a pond gets built: a straight edge has no bays.</summary>
     public int EdgeUneven => Straight ? 0 : Uneven;
     /// <summary>A pool, straight or with upright walls, has one level all the way around, as a plot does. Else a pond's edge follows the ground.</summary>
     public bool IsLevelPool => IsPond && (Straight || ShoreCells == 0);
     /// <summary>What lies around the plot has square corners, instead of ones that are as far from the plot everywhere.</summary>
-    public bool SquareOutside => Straight && HasWater;
+    public bool SquareOutside => Straight && (IsPond || HasMoat);
     public int PondDepthCells => Math.Clamp(-ElevationOffsetCells, MinPondCells, -MinOffsetCells);
     public string WaterLevelText => $"{-(WaterDownCells + 1) * 0.5f:0.#} m";
     /// <summary>Raises or lowers a pond's water. Its bed stays where it is, unless the water would get too shallow or too deep.</summary>
@@ -179,6 +260,7 @@ public sealed class PlotProfile
     public byte EffectivePadMaterial => PadMaterial != 0 ? PadMaterial : FallbackMaterial;
     public byte EffectiveFoundationMaterial => PadFoundationMaterial != 0 ? PadFoundationMaterial : EffectivePadMaterial;
     public byte EffectivePerimeterMaterial(CrossSectionBox box) => box.MaterialId != 0 ? box.MaterialId : EffectiveFoundationMaterial;
+    public byte EffectiveWalkMaterial(Fill fill) => Walk?[fill] is > 0 and var own ? own : EffectiveFoundationMaterial;
 
     /// <summary>Stairs are made of blocks and ramps of ground, which can slope, where the plot has them.</summary>
     public byte EffectiveStepMaterial
@@ -196,8 +278,8 @@ public sealed class PlotProfile
         }
     }
 
-    /// <summary>Outside a lowered plot, stairs would have to come up through the moat.</summary>
-    public bool StepsGoInside => StepsInside || (HasWater && !IsPond && ElevationOffsetCells < 0);
+    /// <summary>Outside a lowered plot, stairs would have to come up through the moat. Else a covered walk leaves no room for them inside.</summary>
+    public bool StepsGoInside => (StepsInside && Walk is null) || (HasMoat && ElevationOffsetCells < 0);
 
     /// <summary>Cells from one step to the next.</summary>
     public int StepRun => Steps == GateSteps.Ramp ? 3 : 2;
@@ -224,11 +306,70 @@ public sealed class PlotProfile
         }
     }
 
-    public bool HasWater
+    // ---- the covered walk: its rows count from the edge to the garden ----
+
+    /// <summary>The wall that a walk's roof comes down from. Without one it stands on posts at both sides, as a pergola always does.</summary>
+    public CrossSectionBox? WalkWall
     {
         get
         {
-            if (IsPond) return true;
+            CrossSectionBox? wall = null;
+            if (Walk is not null and not { Roof: WalkRoof.Beams })
+                foreach (var b in PerimeterBoxes)
+                    if (b is { Kind: RoadBoxKind.Wall, MaxY: >= LeastWallCells } && b.OwnsLateral(0) && (wall is null || b.MaxY > wall.MaxY)) wall = b;
+            return wall;
+        }
+    }
+
+    /// <summary>A lower one is only a fence beside a walk.</summary>
+    private const int LeastWallCells = 4;
+
+    /// <summary>What lies flat inside the edge, such as a flower border, is in the garden.</summary>
+    internal static bool IsBehindWalk(CrossSectionBox b) => b.MaxX <= 0 && (b.IsFluidOrAir || b.MaxY <= 1);
+
+    /// <summary>Its first row: behind all that belongs to the edge.</summary>
+    public int WalkFrom
+    {
+        get
+        {
+            var from = 0;
+            foreach (var b in PerimeterBoxes)
+                if (b.MinX <= 0 && !IsBehindWalk(b)) from = Math.Max(from, 1 - b.MinX);
+            return from;
+        }
+    }
+
+    /// <summary>The row of its posts at the garden. One more is under the eave.</summary>
+    public int WalkPosts => Walk is null ? 0 : WalkFrom + Walk.WidthCells + (WalkWall is null ? 2 : 0);
+
+    /// <summary>How far that has moved in which lies behind the walk: its last row. 0: there is no walk.</summary>
+    public int WalkShift => Walk is null ? 0 : WalkPosts + 1;
+
+    public bool HasRoofs => Walk is not null || Layout is { HasRoofs: true };
+
+    /// <summary>Whether a part is what a column of the edge has.</summary>
+    /// <param name="shift">See <see cref="PlotColumnEntry.Shift"/>.</param>
+    public static bool Owns(CrossSectionBox b, float signedEdgeDistCells, int shift) =>
+        b.OwnsLateral(shift > 0 && IsBehindWalk(b) ? signedEdgeDistCells + shift : signedEdgeDistCells);
+
+    public static bool IsLining(CrossSectionBox b, float signedEdgeDistCells, int shift) =>
+        b.IsLining(shift > 0 && IsBehindWalk(b) ? signedEdgeDistCells + shift : signedEdgeDistCells);
+
+    /// <summary>The row of a column behind the edge. A place on it is in row 0.</summary>
+    public static int RowOf(float signedEdgeDistCells) => (int)MathF.Ceiling(-signedEdgeDistCells - 0.01f);
+
+    public bool IsWalkRow(float signedEdgeDistCells) => Walk is not null && IsWalkRow(signedEdgeDistCells, WalkShift);
+
+    private bool IsWalkRow(float signedEdgeDistCells, int last) => signedEdgeDistCells < 0.01f && RowOf(signedEdgeDistCells) is var row && row <= last && row >= WalkFrom;
+
+    public bool HasWater => IsPond || Pond is not null || HasMoat || Layout is { HasWater: true };
+
+    /// <summary>Water around the plot.</summary>
+    public bool HasMoat
+    {
+        get
+        {
+            if (IsPond) return false;
             for (var i = 0; i < PerimeterBoxes.Count; i++)
                 if (PerimeterBoxes[i].Kind == RoadBoxKind.Water) return true;
             return false;
@@ -246,15 +387,18 @@ public sealed class PlotProfile
         }
     }
 
-    public float MinInnerCells
+    public float MinInnerCells => MathF.Min(-WalkShift, MinWithoutWalk(WalkShift));
+
+    /// <summary>How far the parts come in that a walk lies behind.</summary>
+    public float MinEdgeCells => Walk is null ? MinInnerCells : MinWithoutWalk(0, behind: false);
+
+    private float MinWithoutWalk(int shift, bool behind = true)
     {
-        get
-        {
-            var min = 0f;
-            foreach (var b in PerimeterBoxes)
-                min = MathF.Min(min, b.Kind == RoadBoxKind.Water && b.MinX <= 0 ? b.MinX - 1 : b.MinX);
-            return min;
-        }
+        var min = 0f;
+        foreach (var b in PerimeterBoxes)
+            if (behind || !IsBehindWalk(b))
+                min = MathF.Min(min, (b.Kind == RoadBoxKind.Water && b.MinX <= 0 ? b.MinX - 1 : b.MinX) - (IsBehindWalk(b) ? shift : 0));
+        return min;
     }
 
     public float ElevationOffsetMetres => ElevationOffsetCells * 0.5f;
@@ -265,17 +409,23 @@ public sealed class PlotProfile
         var found = false;
         var bestZone = RoadZone.Foundation;
         var bestTop = int.MinValue;
+        var shift = WalkShift;
+        if (shift > 0 && IsWalkRow(signedEdgeDistCells, shift))
+        {
+            zone = inGate ? RoadZone.PlotGate : RoadZone.Sidewalk;
+            return true;
+        }
 
         for (var i = 0; i < PerimeterBoxes.Count; i++)
         {
             var b = PerimeterBoxes[i];
-            if (b.IsLining(signedEdgeDistCells))
+            if (IsLining(b, signedEdgeDistCells, shift))
             {
                 if (!found) bestZone = RoadZone.Foundation;
                 found = true;
                 continue;
             }
-            if (!b.OwnsLateral(signedEdgeDistCells)) continue;
+            if (!Owns(b, signedEdgeDistCells, shift)) continue;
             if (inGate && !b.IsFluidOrAir && b.MaxY > 1) continue;
 
             var z = b.ToPreviewZone();
@@ -300,19 +450,16 @@ public sealed class PlotProfile
     public bool ContentEquals(PlotProfile other) =>
         FallbackMaterial == other.FallbackMaterial && FormatData() == other.FormatData();
 
-    public PlotProfile Clone() => new(
-        FallbackMaterial,
-        PadMaterial,
-        PadFoundationMaterial,
-        PadThicknessCells,
-        FillPadToGround,
-        CarvePadAbove,
-        ElevationOffsetCells,
-        GateWidthCells,
-        PerimeterBoxes.Select(b => b with { }).ToList(),
-        Steps, StepMaterial, Posts, StepsInside, ShoreCells, WaterDownCells, Uneven, Straight);
+    /// <summary>The same plot with other parts and materials.</summary>
+    public PlotProfile With(byte fallback, byte pad, byte foundation, byte steps, List<CrossSectionBox> parts, PlotProfile? pond, InteriorLayout? layout) => new(
+        fallback, pad, foundation, PadThicknessCells, FillPadToGround, CarvePadAbove, ElevationOffsetCells, GateWidthCells, parts,
+        Steps, steps, Posts, StepsInside, ShoreCells, WaterDownCells, Uneven, Straight, Interior, pond, RoomCells, layout, Walk?.Clone(), FoundationCells);
 
-    public string FormatData()
+    public PlotProfile Clone() =>
+        With(FallbackMaterial, PadMaterial, PadFoundationMaterial, StepMaterial, PerimeterBoxes.Select(b => b with { }).ToList(), Pond?.Clone(), Layout?.Clone());
+
+    /// <param name="named">With the name of what lies inside. Without it, two plots that get built the same have the same text.</param>
+    public string FormatData(bool named = true)
     {
         var header = string.Join(",",
             PadMaterial.ToString(CultureInfo.InvariantCulture),
@@ -329,7 +476,14 @@ public sealed class PlotProfile
             ShoreCells.ToString(CultureInfo.InvariantCulture),
             WaterDownCells.ToString(CultureInfo.InvariantCulture),
             Uneven.ToString(CultureInfo.InvariantCulture),
-            Straight ? "1" : "0");
+            Straight ? "1" : "0",
+            // In signs that nothing else here is divided by.
+            named ? Uri.EscapeDataString(Interior) : "",
+            Pond is null ? "" : Uri.EscapeDataString($"{Pond.FallbackMaterial.ToString(CultureInfo.InvariantCulture)}/{Pond.FormatData(named)}"),
+            RoomCells.ToString(CultureInfo.InvariantCulture),
+            Layout is null ? "" : Uri.EscapeDataString(Layout.Format())) +
+            (Walk is null && FoundationCells == 0 ? "" : $",{Uri.EscapeDataString(Walk?.Format() ?? "")}") +
+            (FoundationCells == 0 ? "" : $",{FoundationCells.ToString(CultureInfo.InvariantCulture)}");
         var boxes = string.Join(";", PerimeterBoxes.Take(MaxPerimeterBoxes).Select(b => b.Clamped().Format()));
         return $"{header}##{boxes}";
     }
@@ -369,13 +523,23 @@ public sealed class PlotProfile
                     boxes.Add(b with { Mirror = false });
         }
 
+        PlotProfile? pond = null;
+        if (h.Length >= 17 && Uri.UnescapeDataString(h[16]) is { Length: > 0 } inner && inner.IndexOf('/') is > 0 and var end &&
+            byte.TryParse(inner.AsSpan(0, end), CultureInfo.InvariantCulture, out var its)) TryParseData(inner[(end + 1)..], its, out pond);
+
         // Before a shore could be 0 wide, 0 stood for no pond.
         var shore = h.Length >= 12 && int.TryParse(h[11], CultureInfo.InvariantCulture, out var wide) && (wide > 0 || h.Length >= 15) ? wide : NoPond;
         profile = new PlotProfile(fallbackMaterial, padMat, foundMat, padThick, fillGround, carveAbove, elevOff, gateW, boxes, steps, stepMat, h.Length >= 10 && h[9] == "1",
             h.Length >= 11 && h[10] == "1", shore,
             h.Length >= 13 && int.TryParse(h[12], CultureInfo.InvariantCulture, out var down) ? down : 0,
             h.Length >= 14 && int.TryParse(h[13], CultureInfo.InvariantCulture, out var uneven) ? uneven : UsualUneven,
-            h.Length >= 15 && h[14] == "1");
+            h.Length >= 15 && h[14] == "1",
+            h.Length >= 16 ? Uri.UnescapeDataString(h[15]) : "",
+            pond,
+            h.Length >= 18 && int.TryParse(h[17], CultureInfo.InvariantCulture, out var room) ? room : NoRoom,
+            h.Length >= 19 && h[18].Length > 0 ? InteriorLayout.Parse(Uri.UnescapeDataString(h[18])) : null,
+            h.Length >= 20 && h[19].Length > 0 ? CoveredWalk.Parse(Uri.UnescapeDataString(h[19])) : null,
+            h.Length >= 21 && int.TryParse(h[20], CultureInfo.InvariantCulture, out var under) ? under : 0);
         return true;
     }
 

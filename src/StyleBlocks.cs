@@ -12,12 +12,14 @@ internal static class StyleBlocks
     public static string[] Instead(Use use) => use switch
     {
         Use.Road => ["Smooth Stone Road Block", "Rocky Stone Road Block", "Dirt Road Block"],
-        Use.Wood or Use.Beam or Use.Rail => ["Refined Wood Block", "Rough Wood Block", "Wood Block"],
-        Use.Roof => ["Roof Tiles Block", "Stone Shingle Roof Block", "Tarred Shingle Roof Block", "Plant Fiber Roof Block", "Roof Block"],
+        Use.Wood or Use.Beam or Use.Rail or Use.Ridge or Use.Slab =>
+            ["Tarred Wood Block", "Shroud Wood Block", "Refined Wood Block", "Rough Wood Block", "Wood Block"],
+        Use.Roof or Use.Eaves => ["Roof Tiles Block", "Stone Shingle Roof Block", "Tarred Shingle Roof Block", "Plant Fiber Roof Block", "Roof Block"],
         Use.Soil => ["Springlands Dirt", "Farm Soil", "Dirt"],
         Use.Field => ["Farm Soil", "Springlands Dirt", "Dirt"],
         Use.Flowers => ["Flower Soil", "Farm Soil", "Fertile Springlands Dirt", "Springlands Dirt"],
         Use.Grass => ["Fertile Springlands Dirt", "Fertile Revelwood Dirt", "Springlands Dirt", "Dirt"],
+        Use.Moss => ["Moss", "Fertile Revelwood Dirt", "Fertile Springlands Dirt", "Springlands Dirt", "Dirt"],
         // Gravel and stones, so that the bed looks different from the shore.
         Use.Bed => ["Springlands Rubble", "Rubble", "Field Stones", "Dirt Road Block", .. Stones],
         Use.Hedge => ["Foliage", "Moss", "Rough Wood Block", .. Stones],

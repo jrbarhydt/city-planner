@@ -9,6 +9,12 @@ internal static class Names
     // In bytes. Letters outside English take two or three each.
     public const int MaxPartSent = 160, MaxStyleSent = 400, MaxTextSent = 1200;
 
+    /// <summary>The most letters in the name of one road, canal, bridge or plot.</summary>
+    public const int MaxForPiece = 32;
+
+    /// <summary>The name of one of them as it is kept. Nothing: it goes by its number.</summary>
+    public static string OfPiece(string typed) => Cut(Clean(typed), MaxForPiece);
+
     /// <summary>A name as it can be kept: "::" divides what is kept, so no two colons in a row and none at the ends.</summary>
     public static string Clean(string name)
     {

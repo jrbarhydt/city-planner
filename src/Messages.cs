@@ -522,7 +522,9 @@ internal static class PlotWire
 
     public static void WriteProfile(NetWriter w, PlotProfile p)
     {
-        byte flags = (byte)((p.FillPadToGround ? 1 : 0) | (p.CarvePadAbove ? 2 : 0) | (p.Posts ? 4 : 0) | (p.StepsInside ? 8 : 0) | (p.Straight ? 16 : 0));
+        const int hasPond = 32, hasLayout = 64, hasWalk = 128;
+        byte flags = (byte)((p.FillPadToGround ? 1 : 0) | (p.CarvePadAbove ? 2 : 0) | (p.Posts ? 4 : 0) | (p.StepsInside ? 8 : 0) | (p.Straight ? 16 : 0) |
+            (p.Pond is null ? 0 : hasPond) | (p.Layout is null ? 0 : hasLayout) | (p.Walk is null ? 0 : hasWalk));
         w.Byte(p.FallbackMaterial)
          .Byte(p.PadMaterial)
          .Byte(p.PadFoundationMaterial)
@@ -534,7 +536,10 @@ internal static class PlotWire
          .Byte(p.StepMaterial)
          .Byte((byte)(p.ShoreCells - PlotProfile.NoPond))
          .Byte((byte)(p.WaterDownCells - PlotProfile.MinWaterCells))
-         .Byte((byte)Math.Clamp(p.Uneven, 0, PlotProfile.MostUneven));
+         .Byte((byte)Math.Clamp(p.Uneven, 0, PlotProfile.MostUneven))
+         .Byte((byte)(p.RoomCells - PlotProfile.NoRoom))
+         .Byte((byte)Math.Clamp(p.FoundationCells, 0, PlotProfile.MaxFoundationCells))
+         .Text(p.Interior, Names.MaxStyleSent);
 
         var count = Math.Min(p.PerimeterBoxes.Count, PlotProfile.MaxPerimeterBoxes);
         w.Byte((byte)count);
@@ -551,9 +556,13 @@ internal static class PlotWire
              .Byte(b.MaterialId)
              .Byte(bf);
         }
+        if (p.Pond is { } pond) WriteProfile(w, pond);
+        if (p.Layout is { } layout) w.Text(layout.Format(), InteriorLayout.MaxLength);
+        if (p.Walk is { } walk) w.Text(walk.Format(), CoveredWalk.MaxLength);
     }
 
-    public static PlotProfile ReadProfile(ref NetReader r)
+    /// <param name="isInside">It is the pond of another plot, and can't have one in it.</param>
+    public static PlotProfile ReadProfile(ref NetReader r, bool isInside = false)
     {
         var fallback = r.Byte();
         var padMat = r.Byte();
@@ -567,6 +576,9 @@ internal static class PlotWire
         var shore = r.Byte() + PlotProfile.NoPond;
         var down = r.Byte() + PlotProfile.MinWaterCells;
         var uneven = (int)r.Byte();
+        var room = r.Byte() + PlotProfile.NoRoom;
+        var under = (int)r.Byte();
+        var interior = r.String(Names.MaxStyleSent);
         var count = Math.Min((int)r.Byte(), PlotProfile.MaxPerimeterBoxes);
         var boxes = new List<CrossSectionBox>(count);
         for (var i = 0; i < count; i++)
@@ -585,12 +597,19 @@ internal static class PlotWire
                 FillToGround: (bf & 2) != 0,
                 CarveAbove: (bf & 4) != 0).Clamped());
         }
-        return new PlotProfile(fallback, padMat, foundMat, padThick, (flags & 1) != 0, (flags & 2) != 0, elevOff, gateW, boxes, steps, stepMat, (flags & 4) != 0, (flags & 8) != 0, shore, down, uneven, (flags & 16) != 0);
+        var pond = (flags & 32) != 0 && !isInside ? ReadProfile(ref r, isInside: true) : null;
+        return new PlotProfile(fallback, padMat, foundMat, padThick, (flags & 1) != 0, (flags & 2) != 0, elevOff, gateW, boxes, steps, stepMat, (flags & 4) != 0, (flags & 8) != 0, shore, down, uneven, (flags & 16) != 0,
+            interior, pond, room, (flags & 64) != 0 ? InteriorLayout.Parse(r.String(InteriorLayout.MaxLength)) : null,
+            (flags & 128) != 0 ? CoveredWalk.Parse(r.String(CoveredWalk.MaxLength)) : null, under);
     }
 }
 
 internal static class BlueprintWire
 {
+    private const int NoLevel = -1;
+
+    private static int? ReadLevel(ref NetReader r) => r.Int32() is >= 0 and var level ? Math.Min(level, 8191) : null;
+
     public static void WritePlannedChains(NetWriter w, List<PlannedChain> list)
     {
         var count = Math.Min(list.Count, RoadWire.MaxChains);
@@ -599,7 +618,7 @@ internal static class BlueprintWire
         {
             var pc = list[i];
             RoadWire.WriteProfile(w, pc.Profile);
-            w.Bool(pc.HugTerrain).Text(pc.StyleName, Names.MaxStyleSent).Int64(pc.ReplacingEntryId).Int32(pc.HeightCells).Bool(pc.LevelEnds).Int32(pc.Reach);
+            w.Bool(pc.HugTerrain).Text(pc.StyleName, Names.MaxStyleSent).Int64(pc.ReplacingEntryId).Int32(pc.HeightCells).Bool(pc.LevelEnds).Int32(pc.Reach).Int32(pc.Level ?? NoLevel).Text(pc.Name, Names.MaxPartSent);
             var ptCount = Math.Min(pc.Chain.Points.Count, RoadWire.MaxPointsPerChain);
             w.UInt16((ushort)ptCount);
             for (var j = 0; j < ptCount; j++)
@@ -628,6 +647,8 @@ internal static class BlueprintWire
             var height = r.Int32();
             var levelEnds = r.Bool();
             var reach = Math.Max(PlannedChain.NotYet, r.Int32());
+            var level = ReadLevel(ref r);
+            var name = Names.OfPiece(r.String(Names.MaxPartSent));
             var ptCount = Math.Min((int)r.UInt16(), RoadWire.MaxPointsPerChain);
             var pts = new List<RoadPoint>(ptCount);
             for (var j = 0; j < ptCount; j++)
@@ -636,7 +657,7 @@ internal static class BlueprintWire
             var ctrls = new List<RoadPoint?>(segCount);
             for (var j = 0; j < segCount; j++)
                 ctrls.Add(r.Bool() ? new RoadPoint(r.Int32(), r.Int32()) : null);
-            list.Add(new PlannedChain(prof, hug, new RoadChain(pts, ctrls), style, replacingId, prof.IsBridge ? 0 : height, levelEnds) { Reach = reach });
+            list.Add(new PlannedChain(prof, hug, new RoadChain(pts, ctrls), style, replacingId, prof.IsBridge ? 0 : height, levelEnds, level) { Reach = reach, Name = name });
         }
         return list;
     }
@@ -649,7 +670,7 @@ internal static class BlueprintWire
         {
             var pp = list[i];
             PlotWire.WriteProfile(w, pp.Profile);
-            w.Text(pp.StyleName, Names.MaxStyleSent).Int64(pp.ReplacingEntryId).Bool(pp.Shape.IsRectangle).String(pp.Shape.FormatGates());
+            w.Text(pp.StyleName, Names.MaxStyleSent).Int64(pp.ReplacingEntryId).Bool(pp.Shape.IsRectangle).String(pp.Shape.FormatGates()).Int32(pp.Level ?? NoLevel).Text(pp.Name, Names.MaxPartSent);
             var ptCount = Math.Min(pp.Shape.Points.Count, PlotWire.MaxPointsPerPlot);
             w.UInt16((ushort)ptCount);
             for (var j = 0; j < ptCount; j++)
@@ -668,11 +689,13 @@ internal static class BlueprintWire
             var replacingId = r.Int64();
             var isRect = r.Bool();
             var gates = PlotShape.ParseGates(r.String(200));
+            var level = ReadLevel(ref r);
+            var name = Names.OfPiece(r.String(Names.MaxPartSent));
             var ptCount = Math.Min((int)r.UInt16(), PlotWire.MaxPointsPerPlot);
             var pts = new List<RoadPoint>(ptCount);
             for (var j = 0; j < ptCount; j++)
                 pts.Add(new RoadPoint(r.Int32(), r.Int32()));
-            list.Add(new PlannedPlot(prof, new PlotShape(isRect, pts, gates), style, replacingId));
+            list.Add(new PlannedPlot(prof, new PlotShape(isRect, pts, gates), style, replacingId, level) { Name = name });
         }
         return list;
     }
@@ -785,7 +808,7 @@ public sealed record BuiltNetworkItem(
     bool Locked = false)
 {
     public bool IsPlot => Plot is not null;
-    public string StyleName => Plot?.StyleName ?? Chain?.StyleName ?? "Built";
+    public string StyleName => Plot?.Label ?? Chain?.StyleName ?? "Built";
 }
 
 /// <summary>Server to player: the items built in the base the player is in, the lowest first, some in each message.</summary>
@@ -862,6 +885,13 @@ public sealed record NetworkLockRequest(long EntryId, bool Locked) : INetMessage
 {
     public void Encode(NetWriter w) => w.Int64(EntryId).Bool(Locked);
     public static NetworkLockRequest Decode(ref NetReader r) => new(r.Int64(), r.Bool());
+}
+
+/// <summary>Player to server: another name for a built item. Nothing: it goes by its number again.</summary>
+public sealed record NetworkRenameRequest(long EntryId, string Name) : INetMessage<NetworkRenameRequest>
+{
+    public void Encode(NetWriter w) => w.Int64(EntryId).Text(Name, Names.MaxPartSent);
+    public static NetworkRenameRequest Decode(ref NetReader r) => new(r.Int64(), Names.OfPiece(r.String(Names.MaxPartSent)));
 }
 
 /// <summary>Server to player: a short message for the menu or toast.</summary>

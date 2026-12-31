@@ -374,6 +374,30 @@ internal sealed class BirdsEyeCamera : IDisposable
         return [.. quads];
     }
 
+    /// <summary>The line of the build level, on the ground.</summary>
+    public static BlueprintQuad3D[] BuildLevelLine(DecodedMap map, int level)
+    {
+        var snap = map.Snapshot;
+        var byRow = new Dictionary<int, List<(int X, RoadCell Cell, Color Color, double Y)>>();
+        for (var z = 0; z < map.Depth; z++)
+            for (var x = 0; x < map.Width; x++)
+            {
+                if (!TopoRenderer.IsOnLevelLine(map, level, x, z)) continue;
+                int cx = x + snap.OriginCellX, cz = z + snap.OriginCellZ;
+                if (!byRow.TryGetValue(cz, out var row)) byRow[cz] = row = [];
+                row.Add((cx, default, TopoRenderer.LevelLine.WithAlpha(215), (map.SampleWorldSurfaceMetres(cx, cz) ?? 0) + 0.1));
+            }
+        // On rough ground it is long and winding: coarser there, so that it doesn't cost frames.
+        const int maxQuads = 1500;
+        List<BlueprintQuad3D> quads = [];
+        foreach (var (maxCells, maxStep) in new[] { (4, 0.25), (8, 0.5), (16, 1.0), (64, 3.0) })
+        {
+            quads = MergeQuads(byRow, maxCells, maxStep, snap.GridOriginX, snap.GridOriginZ, snap.CellSize);
+            if (quads.Count <= maxQuads) break;
+        }
+        return [.. quads];
+    }
+
     // Merges cells of one colour and nearly one height into rectangles of at most maxCells x maxCells: runs along each
     // row, then runs with the same ends in the rows after it.
     private static List<BlueprintQuad3D> MergeQuads(

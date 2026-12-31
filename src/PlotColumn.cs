@@ -18,26 +18,41 @@ internal sealed class PlotColumn
     /// <summary>Where a building of the player's would be in the way.</summary>
     public int CheckLo, CheckHi;
 
-    private int _minY, _maxY;
+    private int _minY, _maxY, _deepest;
+    private bool _hangs;
     private Func<int, bool> _solid = null!;
 
     /// <param name="solid">Whether a cell between <paramref name="minY"/> and <paramref name="maxY"/> has ground or a building in it now.</param>
-    public void Build(PlotColumnEntry col, PlotProfile p, int minY, int maxY, Func<int, bool> solid)
+    /// <param name="deepest">How far down the space under it gets filled.</param>
+    /// <param name="hangs">A pond in a plot that isn't filled down to the ground.</param>
+    public void Build(PlotColumnEntry col, PlotProfile p, int minY, int maxY, Func<int, bool> solid, int deepest = RoadGeometry.MaxEmbankmentCells, bool hangs = false)
     {
         Cells.Clear();
         CarveLo = WaterLo = CheckLo = int.MaxValue;
         CarveHi = WaterHi = CheckHi = int.MinValue;
-        (_minY, _maxY, _solid) = (minY, maxY, solid);
+        (_minY, _maxY, _solid, _deepest, _hangs) = (minY, maxY, solid, deepest, hangs);
 
         if (col.Part == PlotPart.Pond)
         {
             Pond(col, p);
             return;
         }
+        if (col.Part == PlotPart.Laid && p.Layout is { } layout)
+        {
+            Laid(col, p, layout);
+            return;
+        }
+        if (col.Part == PlotPart.Walk && p.Walk is { } walk)
+        {
+            Pad(col.PadY, p);
+            Put(col.PadY, walk[Fill.Tiles]);
+            Over(col, p);
+            return;
+        }
         if (col.InsidePlot && col.Part != PlotPart.Step) Pad(col.PadY, p);
         foreach (var box in p.PerimeterBoxes)
         {
-            if (!box.OwnsLateral(col.SignedEdgeDistCells) || (p.IsPond && box.IsFluidOrAir)) continue;
+            if (!PlotProfile.Owns(box, col.SignedEdgeDistCells, col.Shift) || (p.IsPond && box.IsFluidOrAir)) continue;
             if (box.IsFluidOrAir ? col.Part is PlotPart.Post or PlotPart.StepWall : col.Part == PlotPart.Step || (col.InGate && box.MaxY > 1)) continue;
             Part(col, p, box);
             // A pool on a slope is cut into the higher ground, all the way up.
@@ -77,6 +92,7 @@ internal sealed class PlotColumn
                 if (overMoat) Put(Math.Max(y, col.GroundY), crossing);
                 break;
         }
+        Over(col, p);
     }
 
     /// <summary>The bed goes up to the waterline, and the shore is above it.</summary>
@@ -108,11 +124,63 @@ internal sealed class PlotColumn
         if (p.CarvePadAbove && col.NaturalY > top) Clear(top + 1, col.NaturalY);
     }
 
+    /// <summary>What a layout has here: another block in the floor, something on it, or water in it.</summary>
+    private void Laid(PlotColumnEntry col, PlotProfile p, InteriorLayout layout)
+    {
+        int pad = col.PadY, top = col.PartTop;
+        byte Block(Fill fill) => layout[fill] is not 0 and var own ? own : p.EffectivePadMaterial;
+        if (col.Lay is Fill.Water or Fill.Shore)
+        {
+            byte MaterialAt(int y) => Block(y >= col.Level ? Fill.Shore : Fill.PondBed);
+            for (var y = col.Low; y <= top; y++)
+            {
+                // As in a pond: how full the highest cell is makes the slope smooth.
+                var full = y < top || MaterialAt(y - 1) >= 128;
+                Put(y, MaterialAt(y), full ? (byte)255 : (byte)Math.Clamp((int)MathF.Round(136f + (col.SurfaceY + 1 - top) * 119f), 136, 255));
+            }
+            if (p.FillPadToGround) FillDown(col.Low - 1, Block(Fill.PondBed));
+            else
+                for (var y = col.Low - 1; y >= PadBottom(pad, p) - p.FoundationCells; y--) Put(y, p.EffectiveFoundationMaterial);
+            for (var y = top + 1; y <= pad || y < col.Level; y++) Set(y, 0, 0);
+            if (col.IsLaidWater) (WaterLo, WaterHi) = (Math.Max(_minY, top + 1), Math.Min(_maxY + 1, col.Level));
+            if (p.CarvePadAbove) Clear(pad + 1, pad + PlotGeometry.HeadroomCells(p));
+            Over(col, p);
+            return;
+        }
+        for (var y = col.Low; y < pad; y++) Put(y, p.EffectiveFoundationMaterial);
+        Pad(pad, p);
+        // A hedge grows out of the ground, and a gravestone stands on the floor.
+        Put(pad, Block(col.Lay switch { Fill.Hedge => Fill.Soil, Fill.Stone => layout.Floor, _ => col.Lay }));
+        for (var y = pad + 1; y <= top; y++) Put(y, Block(col.Lay));
+        Over(col, p);
+    }
+
+    /// <summary>What stands over a column is of the layout or of the covered walk. For no fill it is the plot's own wall.</summary>
+    public static byte MaterialOver(PlotColumnEntry col, PlotProfile p, Fill fill)
+    {
+        if (col.Part != PlotPart.Laid && fill != Fill.None) return p.EffectiveWalkMaterial(fill);
+        var own = col.Part == PlotPart.Laid ? p.Layout?[fill] ?? 0 : p.WalkWall is { } wall ? p.EffectivePerimeterMaterial(wall) : (byte)0;
+        return own != 0 ? own : p.EffectiveFoundationMaterial;
+    }
+
+    /// <summary>Posts, walls and roofs. Whatever ground is between them goes, however high they are.</summary>
+    private void Over(PlotColumnEntry col, PlotProfile p)
+    {
+        if (col.Over is not { Length: > 0 } parts) return;
+        foreach (var part in parts)
+            for (var y = part.From; y <= part.To; y++) Put(col.PadY + y, MaterialOver(col, p, part.Fill));
+        Clear(Math.Max(col.PadY, col.PartTop) + 1, col.PadY + parts[^1].To + 1);
+    }
+
+    private static int PadBottom(int top, PlotProfile p) => top - Math.Clamp(p.PadThicknessCells, 1, 4) + 1;
+
     private void Pad(int top, PlotProfile p)
     {
-        var bottom = top - Math.Clamp(p.PadThicknessCells, 1, 4) + 1;
+        var bottom = PadBottom(top, p);
         for (var y = bottom; y <= top; y++) Put(y, p.EffectivePadMaterial);
-        if (p.FillPadToGround) FillDown(bottom - 1, p.EffectiveFoundationMaterial);
+        var under = bottom - p.FoundationCells;
+        for (var y = under; y < bottom; y++) Put(y, p.EffectiveFoundationMaterial);
+        if (p.FillPadToGround) FillDown(under - 1, p.EffectiveFoundationMaterial);
         if (p.CarvePadAbove) Clear(top + 1, top + PlotGeometry.HeadroomCells(p));
     }
 
@@ -149,7 +217,7 @@ internal sealed class PlotColumn
             var bed = col.GroundY + b.MinY - 1;
             var rim = Math.Max(col.GroundY + b.MaxY - 1, col.GroundY);
             var material = p.LiningMaterial(b);
-            if (b.OwnsLateral(col.SignedEdgeDistCells))
+            if (PlotProfile.Owns(b, col.SignedEdgeDistCells, col.Shift))
             {
                 over = true;
                 // A post stands on the bed.
@@ -157,7 +225,7 @@ internal sealed class PlotColumn
                 for (var y = bed; y <= top; y++) PutIfFree(y, material);
                 FillDown(bed - 1, material);
             }
-            else if (b.IsLining(col.SignedEdgeDistCells))
+            else if (PlotProfile.IsLining(b, col.SignedEdgeDistCells, col.Shift))
             {
                 over = true;
                 for (var y = bed; y <= rim; y++) PutIfFree(y, material);
@@ -199,7 +267,8 @@ internal sealed class PlotColumn
     /// <summary>From here down to the ground.</summary>
     private void FillDown(int y, byte material)
     {
-        for (var end = Math.Max(_minY, y - RoadGeometry.MaxEmbankmentCells + 1); y >= end; y--)
+        if (_hangs) return;
+        for (var end = Math.Max(_minY, y - _deepest + 1); y >= end; y--)
         {
             if (y > _maxY || Cells.ContainsKey(y)) continue;
             if (_solid(y)) break;
