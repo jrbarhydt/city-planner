@@ -7,6 +7,8 @@ internal enum TerrainTool : byte
     Level = 1,
     Smooth = 2,
     Restore = 3,
+    Slope = 4,
+    Area = 5,
 }
 
 /// <summary>How the brush falls off towards its rim.</summary>
@@ -49,10 +51,10 @@ internal readonly record struct TerrainBrush(TerrainTool Tool, float Radius, Bru
 internal sealed record TerrainStep(TerrainTool Tool, string Name, int[] Columns, float[] Before, string Note = "");
 
 /// <summary>
-/// The heights that the ground of a base will have, planned with a brush before anything is built. Heights are in world cells:
+/// The heights that the ground of a base will have, planned before anything is built. Heights are in world cells:
 /// 40.5 is the middle of cell 40. Knows nothing of the game or the screen; the render thread changes it.
 /// </summary>
-internal sealed class TerrainPlan
+internal sealed partial class TerrainPlan
 {
     /// <summary>A smaller difference than this isn't a change.</summary>
     public const float Least = 1f / 64;
@@ -173,9 +175,14 @@ internal sealed class TerrainPlan
     {
         if (!InStroke) return;
         InStroke = false;
+        TakeBack();
+        Count();
+    }
+
+    private void TakeBack()
+    {
         foreach (var i in _touched) (Now[i], _mask[i]) = (_from[i], 0);
         _touched.Clear();
-        Count();
     }
 
     public bool Undo()

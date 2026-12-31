@@ -123,12 +123,16 @@ internal static class Icon
     public static readonly ArtPiece Level = new(796, 640, 48, 48);
     public static readonly ArtPiece Smooth = new(848, 640, 48, 48);
     public static readonly ArtPiece Restore = new(900, 640, 48, 48);
-    public static readonly ArtPiece Height = new(952, 640, 48, 48);
-    public static readonly ArtPiece Pick = new(172, 692, 48, 48);
-    public static readonly ArtPiece Strength = new(224, 692, 48, 48);
-    public static readonly ArtPiece Size = new(276, 692, 48, 48);
-    public static readonly ArtPiece Edge = new(328, 692, 48, 48);
-    public static readonly ArtPiece Shape = new(380, 692, 48, 48);
-    public static readonly ArtPiece Fullscreen = new(432, 692, 48, 48);
-    public static readonly ArtPiece Shrink = new(484, 692, 48, 48);
+    public static readonly ArtPiece Ramp = new(952, 640, 48, 48);
+    public static readonly ArtPiece Area = new(172, 692, 48, 48);
+    public static readonly ArtPiece Bank = new(224, 692, 48, 48);
+    public static readonly ArtPiece Balance = new(276, 692, 48, 48);
+    public static readonly ArtPiece Height = new(328, 692, 48, 48);
+    public static readonly ArtPiece Pick = new(380, 692, 48, 48);
+    public static readonly ArtPiece Strength = new(432, 692, 48, 48);
+    public static readonly ArtPiece Size = new(484, 692, 48, 48);
+    public static readonly ArtPiece Edge = new(536, 692, 48, 48);
+    public static readonly ArtPiece Shape = new(588, 692, 48, 48);
+    public static readonly ArtPiece Fullscreen = new(640, 692, 48, 48);
+    public static readonly ArtPiece Shrink = new(692, 692, 48, 48);
 }

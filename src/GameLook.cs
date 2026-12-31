@@ -445,13 +445,25 @@ internal sealed partial class GameLook : IDisposable
 
     /// <summary>Minus, a value, plus. Returns -1, 0 or 1.</summary>
     /// <param name="arrows">For a choice out of a list: left and right.</param>
-    public int Stepper(string id, float x, float y, float w, float h, string value, bool canLess, bool canMore, bool arrows = false, string tip = "")
+    /// <param name="types">The value itself can be clicked: <see cref="ValuePressed"/>.</param>
+    public int Stepper(string id, float x, float y, float w, float h, string value, bool canLess, bool canMore, bool arrows = false, string tip = "", bool types = false)
     {
         var result = TakeNudge(id);
-        if (TakePress(id)) result = 1;
+        ValuePressed = false;
+        if (TakePress(id))
+        {
+            if (types) ValuePressed = true;
+            else result = 1;
+        }
         if (result < 0 ? !canLess : !canMore) result = 0;
         if (IconButton($"{id}.less", x, y, 36, h, arrows ? CityPlanner.Icon.Left : CityPlanner.Icon.Minus, enabled: canLess, size: arrows ? 16 : 20)) result = -1;
-        Rect(x + 36, y, w - 72, h, Field);
+        var lit = false;
+        if (types && Hit($"{id}.value", x + 36, y, w - 72, h) is var middle)
+        {
+            ValuePressed |= middle.Clicked;
+            lit = middle.Hovered;
+        }
+        Rect(x + 36, y, w - 72, h, lit ? Hover : Field);
         Line(x + 36, y, w - 72, FieldEdge);
         Line(x + 36, y + h - 1, w - 72, FieldEdge);
         Text(value, x + w / 2, y + h / 2 - 1, 18, Ink, align: 0.5f, maxW: w - 76);
@@ -459,6 +471,9 @@ internal sealed partial class GameLook : IDisposable
         if (tip.Length > 0) TipArea(id, x, y, w, h, tip);
         return result;
     }
+
+    /// <summary>Whether the value of the stepper drawn last was clicked, to type it.</summary>
+    public bool ValuePressed { get; private set; }
 
     /// <summary>A bar to drag, with its value beside it. Returns the value it has then.</summary>
     public int Slider(string id, float x, float y, float w, float h, int value, int most, string text)

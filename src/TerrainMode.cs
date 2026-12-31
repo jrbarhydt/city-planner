@@ -39,12 +39,12 @@ internal sealed partial class PlannerMode
     /// <summary>Clicks on the map shape the ground.</summary>
     private bool ShapesGround => _terrainMode && !_pickingLevel;
 
-    private bool InStroke => _terrain is { InStroke: true };
+    private bool InStroke => _terrain is { InStroke: true } && !IsPlacing;
 
     /// <summary>The tool's options lie on the map, and there is no panel on the left.</summary>
     private bool TerrainBarShown => _terrainMode && (config.Value.TerrainBar || _panelsHidden);
 
-    private TerrainTool Brush => (TerrainTool)Math.Clamp(config.Value.TerrainTool, 0, 3);
+    private TerrainTool Brush => (TerrainTool)Math.Clamp(config.Value.TerrainTool, 0, 5);
 
     private void TakeTerrain(PlannerClientConfig s)
     {
@@ -62,40 +62,36 @@ internal sealed partial class PlannerMode
     private void LeaveTerrain()
     {
         EndStroke();
+        if (IsPlacing) CancelStroke();
         _pickingHeight = false;
+        _valueTyping = null;
         _terrainMode = false;
     }
 
     private void TakeBrush(PlannerClientConfig s, TerrainTool brush)
     {
         EndStroke();
+        TakeTyped();
+        if (IsPlacing && Brush != brush) CancelStroke();
         _pickingHeight = false;
         if (Brush == brush) return;
         s.TerrainTool = (int)brush;
         SaveConfigLater();
     }
 
-    private static int NearestOf(float[] steps, float value)
-    {
-        var at = 0;
-        for (var i = 1; i < steps.Length; i++)
-            if (MathF.Abs(steps[i] - value) < MathF.Abs(steps[at] - value)) at = i;
-        return at;
-    }
-
     private void StepBrushSize(PlannerClientConfig s, int by)
     {
-        s.TerrainSizeMetres = BrushSizes[Math.Clamp(NearestOf(BrushSizes, s.TerrainSizeMetres) + by, 0, BrushSizes.Length - 1)];
+        s.TerrainSizeMetres = NextOf(BrushSizes, s.TerrainSizeMetres, by);
         SaveConfigLater();
     }
 
     private void StepStroke(PlannerClientConfig s, int by)
     {
-        s.TerrainStrokeMetres = StrokeSteps[Math.Clamp(NearestOf(StrokeSteps, s.TerrainStrokeMetres) + by, 0, StrokeSteps.Length - 1)];
+        s.TerrainStrokeMetres = NextOf(StrokeSteps, s.TerrainStrokeMetres, by);
         SaveConfigLater();
     }
 
-    // ---- Level's height ----
+    // ---- the height of Level and Area ----
 
     /// <summary>The one that was set, or else the build level.</summary>
     private float? LevelHeight => _levelTo ?? _buildLevel;
@@ -107,9 +103,17 @@ internal sealed partial class PlannerMode
     /// <summary>To the next half metre, where blocks begin and end.</summary>
     private void StepLevelHeight(int by)
     {
+        if (Brush == TerrainTool.Area) SetBalanced(config.Value, false);
         if (LevelHeight is not { } height || _terrain is not { } plan) return;
         var next = by > 0 ? MathF.Floor(height + 0.01f) + 1 : MathF.Ceiling(height - 0.01f) - 1;
         _levelTo = Math.Clamp(next, plan.Lowest, plan.Highest);
+    }
+
+    private void TypeLevelHeight(double metres)
+    {
+        if (_terrain is not { } plan || _map is not { } map) return;
+        if (Brush == TerrainTool.Area) SetBalanced(config.Value, false);
+        _levelTo = Math.Clamp((float)((metres - map.Snapshot.GridOriginY) / map.Snapshot.CellSize), plan.Lowest, plan.Highest);
     }
 
     /// <summary>Takes the height at the pointer: the ground as planned, or what stands there.</summary>
@@ -120,7 +124,9 @@ internal sealed partial class PlannerMode
         if (i < 0 || map.HeightsQ[i] == 0) return false;
         _pickingHeight = false;
         // As it is shown, in tenths of a metre.
-        _levelTo = MathF.Round(plan.Now[i] * map.Snapshot.CellSize * 10) / 10 / map.Snapshot.CellSize;
+        var height = plan.HeightBefore(at) ?? plan.Now[i];
+        if (Brush == TerrainTool.Area) SetBalanced(config.Value, false);
+        _levelTo = MathF.Round(height * map.Snapshot.CellSize * 10) / 10 / map.Snapshot.CellSize;
         return true;
     }
 
@@ -130,7 +136,7 @@ internal sealed partial class PlannerMode
     private void ShapeGround(UiDraw ui, PlannerClientConfig s, MapClickAction action)
     {
         if (_terrain is not { } plan) return;
-        if (plan.InStroke)
+        if (InStroke)
         {
             if (!(_strokeByPad ? _pad.IsDown(PadButtons.A) : IsHeld(ui, UiMouseButton.Left)))
             {
@@ -152,7 +158,15 @@ internal sealed partial class PlannerMode
         if (action == MapClickAction.FinishChain)
         {
             if (_pickingHeight) _pickingHeight = false;
+            else if (PlacesPoints) PlacePoints(ui, s, plan, action);
             else if (Brush == TerrainTool.Level) TakeHeight();
+            return;
+        }
+        // This click only ends the typing.
+        if (_valueTyping is { Typing: true } && action == MapClickAction.Shape) action = MapClickAction.None;
+        if (PlacesPoints && !_pickingHeight)
+        {
+            PlacePoints(ui, s, plan, action);
             return;
         }
         if (action != MapClickAction.Shape || _brushAt is not { } at || _building || _terrainBuiltAt != 0) return;
@@ -179,7 +193,7 @@ internal sealed partial class PlannerMode
     {
         if (_strokeByPad) _padDragging = false;
         _strokeByPad = false;
-        if (_terrain is not { InStroke: true } plan) return;
+        if (IsPlacing || _terrain is not { InStroke: true } plan) return;
         var s = config.Value;
         var (name, note) = Brush switch
         {
@@ -196,18 +210,25 @@ internal sealed partial class PlannerMode
     private void CancelStroke()
     {
         if (_strokeByPad) _padDragging = false;
-        _strokeByPad = false;
+        _strokeByPad = _spotHeld = false;
+        _spots.Clear();
+        _laid = default;
         _terrain?.Cancel();
     }
 
     // ---- undo, clear, build ----
 
     private int TerrainSteps => _terrain?.Steps.Count ?? 0;
-    private bool CanUndoTerrain => TerrainSteps > 0 || _clearedTerrain is not null;
+    private bool CanUndoTerrain => IsPlacing || TerrainSteps > 0 || _clearedTerrain is not null;
 
     private void UndoTerrain()
     {
         if (_building || _terrainBuiltAt != 0 || InStroke) return;
+        if (IsPlacing)
+        {
+            TakePointBack();
+            return;
+        }
         if (TerrainSteps == 0 && _clearedTerrain is { } was)
         {
             _terrain = was;
@@ -219,6 +240,11 @@ internal sealed partial class PlannerMode
 
     private void ClearTerrain()
     {
+        if (IsPlacing)
+        {
+            CancelStroke();
+            return;
+        }
         if (_building || _terrainBuiltAt != 0 || InStroke || TerrainSteps == 0 || _terrain is not { } plan) return;
         _clearedTerrain = plan;
         _terrain = new TerrainPlan(plan.OriginX, plan.OriginY, plan.OriginZ, plan.Width, plan.Depth, plan.Ground, plan.Keep);
@@ -281,7 +307,11 @@ internal sealed partial class PlannerMode
         {
             var next = PlanFor(map);
             if (_terrain is { } old && old.IsOf(next)) next.TakeOver(old);
-            else _serverHasGround = false; // that was another base's
+            else
+            {
+                _serverHasGround = false; // that was another base's
+                CancelStroke();
+            }
             (_terrain, _clearedTerrain, _terrainOf) = (next, null, (map, items));
             if (BaseKey(map) is var key && key != _levelToOf) (_levelTo, _levelToOf) = (null, key);
         }

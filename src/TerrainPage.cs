@@ -8,9 +8,10 @@ namespace CityPlanner;
 internal sealed partial class PlannerMode
 {
     private static readonly Color TerrainColor = new(222, 196, 142);
-    private static readonly string[] BrushNames = ["Raise", "Level", "Smooth", "Restore"];
-    private static readonly ArtPiece[] BrushIcons = [Icon.Raise, Icon.Level, Icon.Smooth, Icon.Restore];
-    private static readonly string[] BrushTips = ["Raise or lower the ground", "Bring the ground to one height", "Even out bumps and steps", "Take back what is planned where you brush"];
+    private static readonly string[] BrushNames = ["Raise", "Level", "Smooth", "Restore", "Slope", "Area"];
+    private static readonly ArtPiece[] BrushIcons = [Icon.Raise, Icon.Level, Icon.Smooth, Icon.Restore, Icon.Ramp, Icon.Area];
+    private static readonly TerrainTool[] BrushOrder = [TerrainTool.Raise, TerrainTool.Level, TerrainTool.Smooth, TerrainTool.Slope, TerrainTool.Area, TerrainTool.Restore];
+    private static readonly string[] BrushTips = ["Raise or lower the ground", "Bring the ground to one height", "Even out bumps and steps", "Take back what is planned where you brush", "An even slope between two points", "Bring a whole area to one height"];
     private static readonly string[] Smoothings = ["Light", "Medium", "Strong"];
 
     /// <summary>One setting of the brush: a few choices, or a value to step.</summary>
@@ -25,6 +26,9 @@ internal sealed partial class PlannerMode
         public bool More { get; init; } = true;
         public string Tip { get; init; } = "";
         public bool Picks { get; init; }
+        public bool Balances { get; init; }
+        /// <summary>Takes a value that was typed, in metres.</summary>
+        public Action<double>? Type { get; init; }
     }
 
     private List<TerrainOption> BrushOptions(PlannerClientConfig s)
@@ -42,17 +46,28 @@ internal sealed partial class PlannerMode
                 list.Add(new("T.way", s.TerrainLowers ? Icon.Lower : Icon.Raise, "Direction", i => Set(() => s.TerrainLowers = i == 1))
                     { Choices = ["Raise", "Lower"], Each = ["Adds ground", "Takes ground away"], Chosen = s.TerrainLowers ? 1 : 0 });
                 list.Add(new("T.stroke", Icon.Height, "Each stroke", i => StepStroke(s, i))
-                    { Value = $"{s.TerrainStrokeMetres:0.##} m", Less = s.TerrainStrokeMetres > StrokeSteps[0], More = s.TerrainStrokeMetres < StrokeSteps[^1], Tip = "How far one stroke goes" });
+                    { Value = $"{s.TerrainStrokeMetres:0.##} m", Less = s.TerrainStrokeMetres > StrokeSteps[0], More = s.TerrainStrokeMetres < StrokeSteps[^1], Tip = "How far one stroke goes",
+                        Type = v => ChangeBrush(() => s.TerrainStrokeMetres = Math.Clamp((float)v, StrokeSteps[0], StrokeSteps[^1])) });
                 break;
             case TerrainTool.Level:
-                var height = LevelHeight;
-                list.Add(new("T.height", Icon.Height, "Height", StepLevelHeight)
-                {
-                    Value = height is { } h ? HeightText(h) : "-", Less = height > _terrain?.Lowest, More = height < _terrain?.Highest, Picks = true,
-                    Tip = height is null ? "Not set yet: it is the height where you begin" : _levelTo is null ? "The build level, until you set another" : "What the ground comes to",
-                });
-                list.Add(new("T.change", Icon.Ground, "Change", i => Set(() => s.TerrainLevelChange = i))
-                    { Choices = ["Both", "Only dig", "Only fill"], Each = ["Digs and fills", "Only takes ground away", "Only adds ground"], Chosen = Math.Clamp(s.TerrainLevelChange, 0, 2) });
+                Height();
+                Change();
+                break;
+            case TerrainTool.Slope:
+                list.Add(new("T.width", Icon.Width, "Width", i => SetSlopeWidth(s, NextOf(BrushSizes, s.TerrainSlopeMetres, i)))
+                    { Value = $"{s.TerrainSlopeMetres:0.##} m", Less = s.TerrainSlopeMetres > BrushSizes[0], More = s.TerrainSlopeMetres < BrushSizes[^1], Tip = "How wide the slope is", Type = v => SetSlopeWidth(s, (float)v) });
+                Bank();
+                break;
+            case TerrainTool.Area:
+                list.Add(new("T.corners", Icon.Area, "Shape", i => Set(() =>
+                    {
+                        if (IsPlacing) CancelStroke();
+                        s.TerrainPolygon = i == 1;
+                    }))
+                    { Choices = ["Rectangle", "Polygon"], Each = ["From corner to corner", "As many corners as you click"], Chosen = s.TerrainPolygon ? 1 : 0 });
+                Height();
+                if (!s.TerrainBalanced) Change();
+                Bank();
                 break;
             case TerrainTool.Smooth:
                 list.Add(new("T.strength", Icon.Strength, "Strength", i => Set(() => s.TerrainSmoothing = i))
@@ -60,12 +75,31 @@ internal sealed partial class PlannerMode
                 break;
         }
         return list;
+
+        void Height()
+        {
+            var height = LevelHeight;
+            var balanced = Balances(s);
+            list.Add(new("T.height", Icon.Height, "Height", StepLevelHeight)
+            {
+                Value = balanced ? "Balanced" : height is { } h ? HeightText(h) : "-", Less = balanced || height > _terrain?.Lowest, More = balanced || height < _terrain?.Highest,
+                Picks = true, Balances = Brush == TerrainTool.Area, Type = TypeLevelHeight,
+                Tip = balanced ? "As much is dug as filled" : height is null ? "Not set yet: it is the height where you begin" : _levelTo is null ? "The build level, until you set another" : "What the ground comes to",
+            });
+        }
+        void Change() =>
+            list.Add(new("T.change", Icon.Ground, "Change", i => Set(() => s.TerrainLevelChange = i))
+                { Choices = ["Both", "Only dig", "Only fill"], Each = ["Digs and fills", "Only takes ground away", "Only adds ground"], Chosen = Math.Clamp(s.TerrainLevelChange, 0, 2) });
+        void Bank() =>
+            list.Add(new("T.bank", Icon.Bank, "Bank", i => SetBank(s, NextOf(BankSizes, s.TerrainBankMetres, i)))
+                { Value = s.TerrainBankMetres == 0 ? "None" : $"{s.TerrainBankMetres:0.##} m", Less = s.TerrainBankMetres > 0, More = s.TerrainBankMetres < BankSizes[^1], Tip = "How far the ground around it slopes to meet it", Type = v => SetBank(s, (float)v) });
     }
 
-    private List<TerrainOption> BrushShape(PlannerClientConfig s) =>
+    private List<TerrainOption> BrushShape(PlannerClientConfig s) => PlacesPoints ? [] :
     [
         new("T.size", Icon.Size, "Size", i => StepBrushSize(s, i))
-            { Value = $"{s.TerrainSizeMetres:0.#} m", Less = s.TerrainSizeMetres > BrushSizes[0], More = s.TerrainSizeMetres < BrushSizes[^1], Tip = _g.Pad ? "Left and right on the D-pad change it on the map" : "Ctrl and the mouse wheel change it on the map" },
+            { Value = $"{s.TerrainSizeMetres:0.#} m", Less = s.TerrainSizeMetres > BrushSizes[0], More = s.TerrainSizeMetres < BrushSizes[^1], Tip = _g.Pad ? "Left and right on the D-pad change it on the map" : "Ctrl and the mouse wheel change it on the map",
+                Type = v => ChangeBrush(() => s.TerrainSizeMetres = Math.Clamp((float)v, BrushSizes[0], BrushSizes[^1])) },
         new("T.edge", Icon.Edge, "Edge", i => ChangeBrush(() => s.TerrainEdge = i))
             { Choices = ["Hard", "Medium", "Soft"], Each = ["Runs out at the rim", "Runs out halfway", "Runs out from the middle"], Chosen = Math.Clamp(s.TerrainEdge, 0, 2) },
         new("T.shape", Icon.Shape, "Shape", i => ChangeBrush(() => s.TerrainSquare = i == 1))
@@ -123,13 +157,15 @@ internal sealed partial class PlannerMode
     private void DrawTerrainSide(PlannerClientConfig s, float last)
     {
         var g = _g;
-        const float each = (LeftW - 18) / 4;
+        const float each = (LeftW - 12) / 3;
         var y = 204f;
         g.Heading("Shape the ground", LeftX, y, LeftW);
         y += 17;
-        for (var i = 0; i < 4; i++)
+        for (var at = 0; at < BrushOrder.Length; at++)
         {
-            var x = LeftX + i * (each + 6);
+            var i = (int)BrushOrder[at];
+            var x = LeftX + at % 3 * (each + 6);
+            if (at == 3) y += 72 + 6;
             var on = (int)Brush == i;
             var hit = g.Hit($"T.tool.{i}", x, y, each, 72);
             g.Tooltip(BrushTips[i], title: BrushNames[i]);
@@ -149,9 +185,19 @@ internal sealed partial class PlannerMode
             foreach (var option in own) DrawTerrainRow(s, option, ref y);
             y += 24;
         }
-        g.Heading("Brush", LeftX, y, LeftW);
-        y += 13;
-        foreach (var option in BrushShape(s)) DrawTerrainRow(s, option, ref y);
+        if (BrushShape(s) is { Count: > 0 } brush)
+        {
+            g.Heading("Brush", LeftX, y, LeftW);
+            y += 13;
+            foreach (var option in brush) DrawTerrainRow(s, option, ref y);
+            y += 24;
+        }
+        if (s.ShowGroundCut && last - y > 13 + 80 + 16)
+        {
+            g.Heading("Cross-section", LeftX, y, LeftW);
+            y += 15;
+            DrawGroundCut(s, LeftX, y, LeftW, Math.Min(150, last - y - 16));
+        }
 
         if (g.Button("T.layout", LeftX, last, LeftW, 44, "Large Map View", icon: Icon.Fullscreen)) SwitchOptions(s, MapSize.Large);
         g.Tooltip("Moves these options onto the map");
@@ -164,17 +210,21 @@ internal sealed partial class PlannerMode
             if (ChoiceRow(o.Id, LeftX, ref y, LeftW, o.Icon, o.Label, o.Choices, o.Chosen, o.Each) is >= 0 and var picked) o.Do(picked);
             return;
         }
-        if (!o.Picks)
-        {
-            if (StepRow(o.Id, LeftX, ref y, LeftW, o.Icon, o.Label, o.Value, o.Less, o.More, o.Tip) is not 0 and var by) o.Do(by);
-            return;
-        }
+        const float right = LeftX + LeftW - 8;
+        var wide = o.Balances ? 156 : 146;
         _g.Row(o.Id, LeftX, y, LeftW, o.Icon, o.Label);
-        DrawPickButton(s, LeftX + LeftW - 8 - 146 - 42, y + 5, 36);
-        var step = _g.Stepper(o.Id, LeftX + LeftW - 8 - 146, y + 5, 146, 36, o.Value, o.Less, o.More);
-        _g.RowTip(o.Id, LeftX, y, LeftW, o.Label, o.Tip);
+        if (o.Balances) DrawBalanceButton(s, right - wide - 42 - 42, y + 5, 36);
+        if (o.Picks) DrawPickButton(s, right - wide - 42, y + 5, 36);
+        var (at, less, more) = (y, o.Less, o.More);
         y += GameLook.RowHeight;
-        if (step != 0) o.Do(step);
+        DrawTypedStepper(o, right - wide, at + 5, wide, 36);
+        _g.RowTip(o.Id, LeftX, at, LeftW, o.Label, o.Tip, !more ? "This is the most" : !less ? "This is the least" : _g.Pad ? "" : "Click the value to type it");
+    }
+
+    private void DrawBalanceButton(PlannerClientConfig s, float x, float y, float h)
+    {
+        if (_g.Toggle("T.balance", x, y, 36, h, Icon.Balance, "", s.TerrainBalanced)) SetBalanced(s, !s.TerrainBalanced);
+        _g.Tooltip("Balanced: as much is dug as filled");
     }
 
     private void DrawPickButton(PlannerClientConfig s, float x, float y, float h)
@@ -190,25 +240,32 @@ internal sealed partial class PlannerMode
         var g = _g;
         g.Group = (int)PadPanel.Left;
         var lit = g.Pad && _padPanel == PadPanel.Left;
-        const float high = 54, each = 112, pad = 8, gap = 22;
+        const float high = 54, pad = 8;
+        var each = mapW < 1000 ? 98 : 112;
         var middle = mapX + RulerLeft + (mapW - RulerLeft) / 2;
 
-        const float toolsW = pad * 2 + each * 4 + 6 * 4 + 40;
+        var toolsW = pad * 2 + (each + 6) * BrushOrder.Length + 40;
         float x = middle - toolsW / 2, y = _bottom - 46 - 12 - high;
         CoverMap(x, y, toolsW, high);
         g.Box(x, y, toolsW, high, GameLook.Tip.WithAlpha(244), lit ? GameLook.Gold : GameLook.TipEdge);
         x += pad;
-        for (var i = 0; i < 4; i++, x += each + 6)
+        foreach (var tool in BrushOrder)
         {
+            var i = (int)tool;
             if (g.Toggle($"T.tool.{i}", x, y + pad, each, high - pad * 2, BrushIcons[i], BrushNames[i], (int)Brush == i)) TakeBrush(s, (TerrainTool)i);
             g.Tooltip(BrushTips[i]);
+            x += each + 6;
         }
         if (g.IconButton("T.layout", x, y + pad, 40, high - pad * 2, Icon.Shrink)) SwitchOptions(s, MapSize.Default);
         g.Tooltip("Default View");
 
         List<TerrainOption> options = [.. BrushOptions(s), .. BrushShape(s)];
-        float WidthOf(TerrainOption o) => g.Measure(o.Label, 16.5f) + 8 + (o.Choices.Length > 0 ? g.SegmentWidth(o.Choices) : 140 + (o.Picks ? 42 : 0));
-        var wide = pad * 2 + 12 + options.Sum(WidthOf) + gap * (options.Count - 1);
+        float WidthOf(TerrainOption o) => g.Measure(o.Label, 16.5f) + 8 + (o.Choices.Length > 0 ? g.SegmentWidth(o.Choices) : (o.Balances ? 150 : 140) + (o.Picks ? 42 : 0) + (o.Balances ? 42 : 0));
+        if (options.Count == 0) return;
+        var own = pad * 2 + 12 + options.Sum(WidthOf);
+        // Closer together where the map is narrow.
+        var gap = options.Count < 2 ? 0 : Math.Clamp((mapW - RulerLeft - 16 - own) / (options.Count - 1), 8, 22);
+        var wide = own + gap * (options.Count - 1);
         x = middle - wide / 2;
         y -= high + 6;
         CoverMap(x, y, wide, high);
@@ -218,6 +275,11 @@ internal sealed partial class PlannerMode
         {
             var end = x + WidthOf(o);
             x += g.Text(o.Label, x, y + high / 2 - 1, 16.5f, GameLook.Sub) + 8;
+            if (o.Balances)
+            {
+                DrawBalanceButton(s, x, y + pad, high - pad * 2);
+                x += 42;
+            }
             if (o.Picks)
             {
                 DrawPickButton(s, x, y + pad, high - pad * 2);
@@ -227,9 +289,9 @@ internal sealed partial class PlannerMode
             {
                 if (g.Segment(o.Id, x, y + pad, high - pad * 2, o.Choices, o.Chosen) is >= 0 and var picked) o.Do(picked);
             }
-            else if (g.Stepper(o.Id, x, y + pad, 140, high - pad * 2, o.Value, o.Less, o.More, tip: o.Tip) is not 0 and var by)
+            else
             {
-                o.Do(by);
+                DrawTypedStepper(o, x, y + pad, o.Balances ? 150 : 140, high - pad * 2, o.Tip);
             }
             x = end + gap;
         }
@@ -257,12 +319,23 @@ internal sealed partial class PlannerMode
 
     private void DrawBrush(UiDraw ui, PlannerClientConfig s, DecodedMap map, in MapFrame f)
     {
-        if (_brushAt is not { } at || _building) return;
+        if (_building) return;
+        if (_brushAt is not { } at)
+        {
+            if (IsPlacing) DrawPlacing(ui, s, _spots[^1]);
+            return;
+        }
         var ink = new Color(255, 246, 214, 235);
         var rim = new Color(12, 14, 20, 150);
         if (_pickingHeight)
         {
             if (ScreenOf(map, f, at) is { } spot) Cross(spot, 9);
+            return;
+        }
+        if (PlacesPoints)
+        {
+            DrawPlacing(ui, s, at);
+            if (ScreenOf(map, f, at) is { } on) Cross(on, 9);
             return;
         }
         var radius = s.TerrainSizeMetres; // in cells: half of it, and two cells to a metre
@@ -351,13 +424,15 @@ internal sealed partial class PlannerMode
         var changed = MathF.Abs(by) > TopoRenderer.ShownChange;
         var text = HeightText(now);
         var note = _pickingHeight ? "" : stays ? "stays" : changed ? ByMetres(by) : "";
+        var placing = IsPlacing && !_pickingHeight && PlacingTag(config.Value) is { Text.Length: > 0 };
+        if (placing) (text, note) = PlacingTag(config.Value);
         var tw = g.Measure(text, size);
         var wide = tw + 22 + (note.Length > 0 ? g.Measure(note, size) + 10 : 0);
         var bx = Math.Clamp(p.X / g.K + 16, x + 6, Math.Max(x + 6, x + w - wide - 6));
         var top = Math.Clamp(p.Y / g.K - high - 14, y + 6, y + h - high - 6);
         g.Box(bx, top, wide, high, GameLook.Tip.WithAlpha(240), GameLook.TipEdge);
         g.Text(text, bx + 11, top + high / 2, size, GameLook.Ink);
-        g.Text(note, bx + 21 + tw, top + high / 2, size, stays ? GameLook.Muted : by < 0 ? TopoRenderer.Dug : TopoRenderer.Filled);
+        g.Text(note, bx + 21 + tw, top + high / 2, size, placing ? GameLook.Sub : stays ? GameLook.Muted : by < 0 ? TopoRenderer.Dug : TopoRenderer.Filled);
     }
 
     // ---- the plan on the right ----
@@ -372,12 +447,12 @@ internal sealed partial class PlannerMode
 
         var row = _bottom - 125;
         var undoClear = steps.Count == 0 && _clearedTerrain is not null;
-        if (g.Button("R.undo", x, row, 123, 39, undoClear ? "Undo Clear" : "Undo Step", key: "Z", pad: UiPadButton.FaceLeft, enabled: idle && CanUndoTerrain, size: 15.5f)) UndoTerrain();
-        g.Tooltip(undoClear ? "Brings back the plan you cleared" : "Takes back your last stroke");
+        if (g.Button("R.undo", x, row, 123, 39, IsPlacing ? "Undo Point" : undoClear ? "Undo Clear" : "Undo Step", key: "Z", pad: UiPadButton.FaceLeft, enabled: idle && CanUndoTerrain, size: 15.5f)) UndoTerrain();
+        g.Tooltip(IsPlacing ? "Takes back the point you placed last" : undoClear ? "Brings back the plan you cleared" : "Takes back your last step");
         var undos = _undoCount;
         if (g.Button("R.unbuild", x + 129, row, 175, 39, undos > 0 ? $"Undo Build ({undos})" : "Undo Build", key: "Ctrl+Z", enabled: idle && undos > 0, size: 15.5f)) TriggerUndoBuild();
         g.Tooltip("Puts the world back to before the last build");
-        if (g.Button("R.clear", x + 310, row, 82, 39, "Clear", key: "C", enabled: idle && steps.Count > 0, size: 15.5f)) ClearTerrain();
+        if (g.Button("R.clear", x + 310, row, 82, 39, "Clear", key: "C", enabled: idle && (IsPlacing || steps.Count > 0), size: 15.5f)) ClearTerrain();
         g.Tooltip("Empties the plan. What is built stays");
         var label = _building ? "Working..." : free || _terrainPreview?.AnyNeedsCraft != true || !_terrainPreview.AllAffordable ? "Build Terrain" : "Craft & Build Terrain";
         if (g.Button("R.build", x, _bottom - 75, RightW, 52, label, GameLook.Look.Main, Icon.Hammer, "Space", UiPadButton.Menu, CanBuildTerrain)) TriggerBuildTerrain();
@@ -386,7 +461,7 @@ internal sealed partial class PlannerMode
         if (plan is null || (steps.Count == 0 && plan.IsEmpty))
         {
             g.Text("Nothing planned yet", x, 191, 19, GameLook.Ink);
-            var h = g.Wrapped("Brush over the map. What it takes shows here before anything is built.", x, 208, RightW, 17, GameLook.Sub);
+            var h = g.Wrapped(PlacesPoints ? Tell("Click the map. What it takes shows here before anything is built.") : "Brush over the map. What it takes shows here before anything is built.", x, 208, RightW, 17, GameLook.Sub);
             DrawLastBuild(x, 208 + h + 30);
             return;
         }
@@ -463,6 +538,10 @@ internal sealed partial class PlannerMode
     private string TerrainDoing(PlannerClientConfig s)
     {
         if (_pickingHeight) return "Click the map to take the height there";
+        if (Brush == TerrainTool.Slope) return Tell(IsPlacing ? "Click where the slope ends" : "Click where the slope begins");
+        if (Brush == TerrainTool.Area && s.TerrainPolygon)
+            return !IsPlacing ? Tell("Click each corner of the area") : _spots.Count < 3 ? Tell("Click the next corner") : Tell("Click the first corner again, or right-click, to close it");
+        if (Brush == TerrainTool.Area) return Tell(IsPlacing ? "Click the opposite corner" : "Click one corner of the area");
         var hold = _g.Pad ? "Hold A and move" : "Hold and move";
         return Brush switch
         {
@@ -481,6 +560,7 @@ internal sealed partial class PlannerMode
         Hint Mouse(UiImage? icon, string label, int rank) => new(icon, icon is null ? ["Mouse"] : [], null, label, rank);
         if (_pickingHeight) return [Mouse(_icons.MouseLeft, "Take this height", 0), Mouse(_icons.MouseRight, "Stop, drag to pan", 1), Key("Esc", "Stop", 0)];
         if (InStroke) return [Key("Esc", "Give this stroke up", 0)];
+        if (PlacesPoints) return PlacingKeyHints(s, in3D);
         var list = new List<Hint>
         {
             Mouse(_icons.MouseLeft, Brush == TerrainTool.Raise && s.TerrainLowers ? "Lower" : BrushNames[(int)Brush], 0),
@@ -498,11 +578,50 @@ internal sealed partial class PlannerMode
         return list;
     }
 
+    private List<Hint> PlacingKeyHints(PlannerClientConfig s, bool in3D)
+    {
+        static Hint Key(string key, string label, int rank) => new(null, [key], null, label, rank);
+        Hint Mouse(UiImage? icon, string label, int rank) => new(icon, icon is null ? ["Mouse"] : [], null, label, rank);
+        var slope = Brush == TerrainTool.Slope;
+        var closes = DrawsPolygon(s) && _spots.Count >= 3;
+        var list = new List<Hint>
+        {
+            Mouse(_icons.MouseLeft, slope ? IsPlacing ? "End" : "Start" : "Corner", 0),
+            Mouse(_icons.MouseRight, closes ? "Finish, drag to pan" : IsPlacing ? "Give it up, drag to pan" : slope || s.TerrainBalanced ? "Drag to pan" : "Take a height, drag to pan", 2),
+        };
+        if (IsPlacing) list.Add(Key("Shift", slope || s.TerrainPolygon ? "Straight" : "Square", 1));
+        list.Add(new Hint(null, ["Ctrl", "Wheel"], null, slope ? "Width" : "Bank", 3));
+        list.Add(Mouse(_icons.MouseWheel, in3D ? "Zoom, hold to turn" : "Zoom", 4));
+        if (CanUndoTerrain) list.Add(Key("Z", IsPlacing ? "Undo point" : TerrainSteps > 0 ? "Undo step" : "Undo clear", 2));
+        if (IsPlacing)
+        {
+            list.Add(Key("Esc", "Give it up", 0));
+            return list;
+        }
+        list.Add(new Hint(null, ["W", "A", "S", "D"], null, "Pan", 8));
+        list.Add(Key("M", in3D ? "2D" : "3D", 5));
+        list.Add(SizeHint(6));
+        list.Add(Key("Space", "Build", 1));
+        list.Add(CloseHint());
+        return list;
+    }
+
     private void TerrainPadHints(PlannerClientConfig s, List<Hint> list)
     {
         static Hint Pad(UiPadButton button, string label, int rank, UiPadButton? also = null) => new(null, [], button, label, rank, also);
         list.Add(Pad(UiPadButton.LeftStick, "Move", 6));
         list.Add(Pad(UiPadButton.TriggerLeft, "Zoom", 7, UiPadButton.TriggerRight));
+        if (PlacesPoints && !_pickingHeight)
+        {
+            var slope = Brush == TerrainTool.Slope;
+            list.Add(Pad(UiPadButton.FaceBottom, slope ? IsPlacing ? "End" : "Start" : "Corner", 0));
+            list.Add(Pad(UiPadButton.DpadHorizontal, slope ? "Width" : "Bank", 1));
+            list.Add(Pad(UiPadButton.DpadVertical, slope ? "Bank" : "Height", 2));
+            if (!slope) list.Add(Pad(UiPadButton.FaceTop, "Take the height", 3));
+            if (CanUndoTerrain) list.Add(Pad(UiPadButton.FaceLeft, IsPlacing ? "Undo point" : TerrainSteps > 0 ? "Undo step" : "Undo clear", 3));
+            list.Add(Pad(UiPadButton.FaceRight, !IsPlacing ? "Close" : DrawsPolygon(s) && _spots.Count >= 3 ? "Finish" : "Give it up", 0));
+            return;
+        }
         list.Add(Pad(UiPadButton.FaceBottom, _pickingHeight ? "Take this height" : Brush == TerrainTool.Raise && s.TerrainLowers ? "Lower" : BrushNames[(int)Brush], 0));
         list.Add(Pad(UiPadButton.DpadHorizontal, "Brush size", 1));
         if (Brush == TerrainTool.Raise) list.Add(Pad(UiPadButton.FaceTop, s.TerrainLowers ? "Raise instead" : "Lower instead", 2));
@@ -516,8 +635,15 @@ internal sealed partial class PlannerMode
     // ---- keys ----
 
     /// <summary>Esc and B while the tool is in the middle of something.</summary>
-    private bool StopTerrain()
+    private bool StopTerrain(bool pad)
     {
+        if (IsPlacing && !_pickingHeight)
+        {
+            // B closes a polygon, as it does for plots.
+            if (pad && _terrain is { } plan) FinishOrGiveUp(config.Value, plan);
+            else CancelStroke();
+            return true;
+        }
         if (InStroke)
         {
             CancelStroke();
@@ -531,6 +657,16 @@ internal sealed partial class PlannerMode
     /// <summary>On the map: Y turns the brush or takes a height, and the D-pad changes its size and how far it goes.</summary>
     private void BrushWithPad(PlannerClientConfig s, bool padY)
     {
+        if (PlacesPoints)
+        {
+            var slope = Brush == TerrainTool.Slope;
+            if (padY && !slope) TakeHeight();
+            if (_dpad.X != 0 && slope) SetSlopeWidth(s, NextOf(BrushSizes, s.TerrainSlopeMetres, _dpad.X));
+            if ((slope ? _dpad.Y : _dpad.X) is not 0 and var bank) SetBank(s, NextOf(BankSizes, s.TerrainBankMetres, bank));
+            if (_dpad.Y != 0 && !slope) StepLevelHeight(_dpad.Y);
+            _dpad = default;
+            return;
+        }
         if (padY && Brush == TerrainTool.Raise) Flip(s.TerrainLowers, v => s.TerrainLowers = v);
         else if (padY && Brush == TerrainTool.Level) TakeHeight();
         if (_dpad.X != 0) StepBrushSize(s, _dpad.X);

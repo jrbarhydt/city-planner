@@ -122,6 +122,7 @@ internal sealed partial class PlannerMode
             _viewMenuOpen = false;
             _partMenu = null;
             _pieceNaming = null;
+            _valueTyping = null;
             CloseLayerMenu();
             _selectMode = _altDown = _layersWanted = false;
             _typing = null;
@@ -222,7 +223,10 @@ internal sealed partial class PlannerMode
         // The wheel is the brush's while Ctrl is down.
         if (ShapesGround && _wheel != 0 && ui.HeldMods.HasFlag(KeyMods.Ctrl))
         {
-            StepBrushSize(s, Math.Sign(_wheel));
+            var by = Math.Sign(_wheel);
+            if (Brush == TerrainTool.Slope) SetSlopeWidth(s, NextOf(BrushSizes, s.TerrainSlopeMetres, by));
+            else if (Brush == TerrainTool.Area) SetBank(s, NextOf(BankSizes, s.TerrainBankMetres, by));
+            else StepBrushSize(s, by);
             _wheel = 0;
         }
 

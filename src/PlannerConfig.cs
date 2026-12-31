@@ -164,7 +164,7 @@ public sealed class PlannerClientConfig
     [Comment("The Terrain tool's Large Map View: its options are in a bar on the map instead of the panel on the left.")]
     public bool TerrainBar { get; set; }
 
-    [Comment("The Terrain tool's brush used last: 0 = Raise, 1 = Level, 2 = Smooth, 3 = Restore.")]
+    [Comment("The Terrain tool's brush used last: 0 = Raise, 1 = Level, 2 = Smooth, 3 = Restore, 4 = Slope, 5 = Area.")]
     public int TerrainTool { get; set; }
 
     [Comment("How wide the Terrain tool's brush is, in metres (1 to 40).")]
@@ -185,8 +185,23 @@ public sealed class PlannerClientConfig
     [Comment("How strongly the Terrain tool smooths: 0 = Light, 1 = Medium, 2 = Strong.")]
     public int TerrainSmoothing { get; set; } = 1;
 
-    [Comment("What the Terrain tool's Level does: 0 = digs and fills, 1 = only digs, 2 = only fills.")]
+    [Comment("What the Terrain tool's Level and Area do: 0 = digs and fills, 1 = only digs, 2 = only fills.")]
     public int TerrainLevelChange { get; set; }
+
+    [Comment("How wide the Terrain tool's Slope is, in metres (1 to 40).")]
+    public float TerrainSlopeMetres { get; set; } = 4f;
+
+    [Comment("How far the ground around the Terrain tool's Slope or Area runs out to meet it, in metres (0 to 20).")]
+    public float TerrainBankMetres { get; set; } = 3f;
+
+    [Comment("The Terrain tool's Area has as many corners as you click. Off: it is a rectangle.")]
+    public bool TerrainPolygon { get; set; }
+
+    [Comment("The Terrain tool's Area comes to the height where as much is dug as filled. Off: to the height that is set.")]
+    public bool TerrainBalanced { get; set; } = true;
+
+    [Comment("Show the ground cut through at the pointer while the Terrain tool is in hand.")]
+    public bool ShowGroundCut { get; set; } = true;
 
     [Comment("Return reclaimed and undone materials to the base's Magic chests before your bag.")]
     public bool GiveBackToChests { get; set; }

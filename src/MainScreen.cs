@@ -248,6 +248,11 @@ internal sealed partial class PlannerMode
             _pieceNaming = null;
             return true;
         }
+        if (esc && _valueTyping is { Typing: true })
+        {
+            _valueTyping = null; // and the value
+            return true;
+        }
         if (!canClose || typing) return true;
         if (close)
         {
@@ -304,7 +309,7 @@ internal sealed partial class PlannerMode
             _dpad = default;
             return true;
         }
-        if (_terrainMode && (esc || padB) && StopTerrain()) return true;
+        if (_terrainMode && (esc || padB) && StopTerrain(pad: padB)) return true;
         if (_pickingLevel && (esc || padB))
         {
             _pickingLevel = false;
@@ -1532,6 +1537,13 @@ internal sealed partial class PlannerMode
             y += GameLook.RowHeight;
         }
 
+        if (_terrainMode)
+        {
+            if (g.SwitchRow("R.cut", x, y, RightW, Icon.Edge, "Cross-section", s.ShowGroundCut, dimOff: true)) Flip(s.ShowGroundCut, v => s.ShowGroundCut = v);
+            g.Tooltip("The ground cut through at the pointer, as it is and as planned", title: "Cross-section");
+            y += GameLook.RowHeight;
+        }
+
         var foot = _bottom - 67;
         if (s.ShowLandmarks && y + 118 < foot)
         {
@@ -1757,6 +1769,14 @@ internal sealed partial class PlannerMode
             if (g.Segment("M.tilt", x + 22, y + 22, 36, tilts, top ? 0 : 1, icons, tip: g.Pad ? "The right stick turns the camera" : "Switch between the two. Hold the mouse wheel to turn the camera.", tipKey: "Q") >= 0) _cam3D.ToggleTopDownTilt();
             g.Text(info, x + 22 + tw + 14, y + 39, 17, GameLook.Ink);
             noteLeft += bw + 12;
+        }
+
+        if (TerrainBarShown && s.ShowGroundCut)
+        {
+            float top = y + (view3D ? 78 : 14), wide = Math.Min(330, w * 0.32f);
+            CoverMap(x + 14, top, wide, 124);
+            DrawGroundCut(s, x + 14, top, wide, 124);
+            if (!view3D) noteLeft += wide + 12;
         }
 
         if (_actionFeedback is { Length: > 0 } message && (_building || Environment.TickCount64 < _actionFeedbackUntilMs))
