@@ -84,7 +84,8 @@ An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what t
 - **Auto-staircase for steep roads:** Option to automatically convert steep road segments above walkable slope into stepped grand staircases with side curbs/balustrades.
 - **Dry retaining walls (terraced hillside quays):** Single-sided stone retaining walls along hillside edges (separate from water canals) to support tiered hillside terraces cleanly.
 - **Unified popup/toast style across all mods:** Settle on one cohesive visual style for notifications and popups and apply it consistently across every mod.
-- **Optional outside-base building:** Build roads/canals/plots outside Flame Altar zones via Kiln save regions.
+- **Build anywhere:** An option to build roads, canals, bridges and plots anywhere in the world, not only inside a Flame Altar's zone. It is possible, but may need other things first.
+  - *To find out:* how Kiln handles a mod that does this (Kiln's save regions may be the way), whether it needs Creative Mode, and what else has to be in place.
 
 ### Added 24 December 2026
 - **Worn and mixed materials:** Give a part two or three materials that are scattered through it, such as cobble with some mossy or cracked stones, with a slider for how much of each. Also as variants of the built-in styles ("Old Cobble").
