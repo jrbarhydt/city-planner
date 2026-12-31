@@ -52,7 +52,7 @@ public sealed class CityPlannerMod : Mod
         if (Ui.Available)
         {
             _clientConfig = Config.Register<PlannerClientConfig>(ConfigKind.Client);
-            _mode = new PlannerMode(Log, _clientConfig, SendToServer, SendToServer, SendToServer, SendToServer, SendToServer, SendToServer, SendToServer, SendToServer, Context.Scheduler.Post);
+            _mode = new PlannerMode(Log, _clientConfig, SendToServer, SendToServer, SendToServer, SendToServer, SendToServer, SendToServer, SendToServer, SendToServer, SendToServer, Context.Scheduler.Post);
         }
 
         // Register in the same order on both sides; raise the version whenever a message changes.

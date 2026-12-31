@@ -23,6 +23,7 @@ internal sealed partial class PlannerMode(
     Action<ShoppingPin> requestPin,
     Action<NetworkLockRequest> requestLock,
     Action<NetworkRenameRequest> requestRename,
+    Action<TerrainRequest> requestTerrain,
     Action<Action> onTick) : IDisposable
 {
     private const int PanBitW = 1 << 0;
@@ -49,6 +50,7 @@ internal sealed partial class PlannerMode(
     private sealed record CellCoord(int X, int Z);
     private volatile BirdsEyeCamera.BlueprintQuad3D[] _blueprintQuads3D = []; // the plan's, and the line of the build level
     private BirdsEyeCamera.BlueprintQuad3D[] _levelQuads3D = [];
+    private BirdsEyeCamera.BlueprintQuad3D[] _terrainQuads3D = [];
     private volatile SurfaceResourceKind[]? _resourceClassLookup;
     private volatile CellCoord? _cursor3D;
     private volatile bool _cursor3DCardinal;
@@ -242,6 +244,7 @@ internal sealed partial class PlannerMode(
         if (creativeChanged)
         {
             EnsureSelectedMaterialAllowed();
+            _askTerrainAgain = true;
             if (HasAnyActivePlan())
                 SchedulePreview(immediate: true);
         }
@@ -557,18 +560,9 @@ internal sealed partial class PlannerMode(
             cfg.ElevationRangeAuto = true;
         }
         _renderedContours = cfg.ShowContours;
-        var resLookup = BuildResourceClassLookup();
-        _resourceClassLookup = resLookup;
-        var (elevMin, elevMax) = ActiveElevationRange(decoded, cfg);
-        _basePixels = TopoRenderer.RenderBasePixels(
-            decoded,
-            cfg.ShowContours,
-            (MapInfoView)Math.Clamp(cfg.MapInfoView, 0, 3),
-            cfg.ShowHazards,
-            m => resLookup[m],
-            elevMin,
-            elevMax,
-            _buildLevel);
+        // What was just built is in this map, and no longer planned.
+        if (_terrainBuiltAt != 0) _planned = null;
+        _basePixels = RenderBase(decoded, _planned, _resourceClassLookup = BuildResourceClassLookup());
         _levelQuads3D = _buildLevel is { } level ? BirdsEyeCamera.BuildLevelLine(decoded, level) : [];
         var overlayCols = sameBase && !_clearPlanOnNextFrame ? CurrentOverlayColumns() : null;
         DrawMapPicture(decoded, overlayCols, logTiming: true);
@@ -607,6 +601,11 @@ internal sealed partial class PlannerMode(
 
     public void OnRoadPreview(RoadPreviewResult result)
     {
+        if ((result.Seq & TerrainSeq) != 0)
+        {
+            OnTerrainPreview(result);
+            return;
+        }
         if (result.Seq != (uint)Volatile.Read(ref _previewSeq))
             return;
         _preview = result;
@@ -631,6 +630,7 @@ internal sealed partial class PlannerMode(
                 _clearPlanOnNextFrame = true;
                 if (result.Rest is { } rest) _planToTake = new PlanToTake(rest, KeepOthers: false, GoesOn: true);
             }
+            if (_buildsTerrain) Interlocked.Exchange(ref _terrainBuiltAt, Environment.TickCount64);
             RequestFreshMap();
         }
     }
@@ -660,9 +660,10 @@ internal sealed partial class PlannerMode(
         if (_building) StopWaiting("The server can't be reached right now.");
     }
 
-    private uint StartWork(bool plan)
+    private uint StartWork(bool plan, bool terrain = false)
     {
         _buildsPlan = plan;
+        _buildsTerrain = terrain;
         Interlocked.Exchange(ref _workUntilMs, Environment.TickCount64 + 180_000); // far longer than the largest build takes
         _building = true;
         return (uint)Interlocked.Increment(ref _buildSeq);
@@ -693,6 +694,8 @@ internal sealed partial class PlannerMode(
             _shopping = null;
             _shopDone = false;
             _clearPlanOnNextFrame = true;
+            _planned = null;
+            _dropTerrain = true;
         }
         _worldSession = session;
         if (_building && Environment.TickCount64 > Interlocked.Read(ref _workUntilMs))
@@ -785,10 +788,18 @@ internal sealed partial class PlannerMode(
         if (_map is not { } map) return;
         var cfg = config.Value;
         _renderedContours = cfg.ShowContours;
-        var resLookup = BuildResourceClassLookup();
-        _resourceClassLookup = resLookup;
+        _planned = PlannedNow(map);
+        _basePixels = RenderBase(map, _planned, _resourceClassLookup = BuildResourceClassLookup());
+        _levelQuads3D = _buildLevel is { } level ? BirdsEyeCamera.BuildLevelLine(map, level) : [];
+        RecomputeFootprintAndComposite(map, logTiming: true);
+    }
+
+    /// <summary>The map without a city plan on it. Also called from other threads than the one that draws.</summary>
+    private byte[] RenderBase(DecodedMap map, PlannedGround? planned, SurfaceResourceKind[] resLookup)
+    {
+        var cfg = config.Value;
         var (elevMin, elevMax) = ActiveElevationRange(map, cfg);
-        _basePixels = TopoRenderer.RenderBasePixels(
+        return TopoRenderer.RenderBasePixels(
             map,
             cfg.ShowContours,
             (MapInfoView)Math.Clamp(cfg.MapInfoView, 0, 3),
@@ -796,9 +807,8 @@ internal sealed partial class PlannerMode(
             m => resLookup[m],
             elevMin,
             elevMax,
-            _buildLevel);
-        _levelQuads3D = _buildLevel is { } level ? BirdsEyeCamera.BuildLevelLine(map, level) : [];
-        RecomputeFootprintAndComposite(map, logTiming: true);
+            _buildLevel,
+            planned);
     }
 
     private SurfaceResourceKind[] BuildResourceClassLookup()
@@ -961,6 +971,7 @@ internal sealed partial class PlannerMode(
         // Choosing a tool, also the one in hand, means drawing something new.
         if (IsEditing) EndEditing(config.Value);
         _selectMode = false;
+        LeaveTerrain();
         _drawTool = null;
         if (_tool == next) return;
         // Finish any open chain or polygon smoothly when switching tools so mixed blueprints flow effortlessly.
@@ -1541,11 +1552,11 @@ internal sealed partial class PlannerMode(
         _previewDueMs = 0;
         Interlocked.Increment(ref _previewSeq);
         if (rerender && _map is { } map) DrawMapPicture(map, null);
-        _blueprintQuads3D = _levelQuads3D;
+        _blueprintQuads3D = [.. _levelQuads3D, .. _terrainQuads3D];
     }
 
     private BirdsEyeCamera.BlueprintQuad3D[] Quads3D(DecodedMap map, IReadOnlyDictionary<(int X, int Z), RoadCell>? overlay) =>
-        [.. BirdsEyeCamera.BuildBlueprintQuads(map, overlay), .. _levelQuads3D];
+        [.. BirdsEyeCamera.BuildBlueprintQuads(map, overlay), .. _levelQuads3D, .. _terrainQuads3D];
 
     private void RebuildCombinedFootprint(DecodedMap map)
     {
@@ -1749,6 +1760,7 @@ internal sealed partial class PlannerMode(
     /// <summary>Makes the map's picture with the plan on it. Without a plan the one that is there stays.</summary>
     private void DrawMapPicture(DecodedMap map, IReadOnlyDictionary<(int X, int Z), RoadCell>? plan, bool logTiming = false)
     {
+        Interlocked.Increment(ref _mapPictureNo);
         if (_basePixels is not { } pixels) return;
         var plain = plan is null || plan.Count == 0;
         if (plain && ReferenceEquals(_plainPixels, pixels)) return;

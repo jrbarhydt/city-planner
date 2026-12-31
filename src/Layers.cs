@@ -87,6 +87,7 @@ internal sealed partial class PlannerMode
     {
         if (on)
         {
+            LeaveTerrain();
             FinishActiveChain();
             FinishActivePlot();
         }

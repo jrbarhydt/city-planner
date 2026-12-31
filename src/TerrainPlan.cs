@@ -45,7 +45,8 @@ internal readonly record struct TerrainBrush(TerrainTool Tool, float Radius, Bru
 }
 
 /// <summary>One stroke that was made, and what the ground was planned to be before it.</summary>
-internal sealed record TerrainStep(TerrainTool Tool, string Name, int[] Columns, float[] Before);
+/// <param name="Note">How much, in words.</param>
+internal sealed record TerrainStep(TerrainTool Tool, string Name, int[] Columns, float[] Before, string Note = "");
 
 /// <summary>
 /// The heights that the ground of a base will have, planned with a brush before anything is built. Heights are in world cells:
@@ -135,8 +136,16 @@ internal sealed class TerrainPlan
         Count();
     }
 
+    /// <summary>Works on at the same place. Only smoothing does more that way.</summary>
+    public void Stay()
+    {
+        if (!InStroke || _brush.Tool != TerrainTool.Smooth) return;
+        Dab(_lastX, _lastZ);
+        Count();
+    }
+
     /// <summary>Ends the stroke. It becomes a step under <paramref name="name"/>, unless it changed nothing.</summary>
-    public bool End(string name)
+    public bool End(string name, string note = "")
     {
         if (!InStroke) return false;
         InStroke = false;
@@ -155,7 +164,7 @@ internal sealed class TerrainPlan
         _touched.Clear();
         Count();
         if (columns.Count == 0) return false;
-        Steps.Add(new TerrainStep(_brush.Tool, name, [.. columns], [.. before]));
+        Steps.Add(new TerrainStep(_brush.Tool, name, [.. columns], [.. before], note));
         return true;
     }
 

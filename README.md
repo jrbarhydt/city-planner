@@ -11,6 +11,7 @@ It is still being made: there is no version to download yet.
 - **3D view:** Switch the map to a live bird's-eye camera over your base (`M`, or `3D View` above the map). Plan, drag and build in it just like on the 2D map.
 - **Map navigation & grid:** Zoom (`100%` fit-to-base up to `1200%`), pan with `WASD` or right/middle-drag, and snap to `0.5 m`, `1 m`, `2 m`, `4 m`, or `8 m` grids (`0.5 m` = 1 voxel block).
 - **Interactive road planning:** Place connected road chains (and intersecting branches), click-and-hold any waypoint node to drag it live, adjust width (`1–14 m`), and choose how it lies on the ground: **Slope** (even between its points, with embankments and 3 m headroom cuts), **Contour** (along the ground) or **Flat** (one elevation over its whole length: the build level, or as high as where it starts).
+- **Terrain:** Shape the ground with a brush: raise or lower it, level it to a height, smooth it, or take back what is planned there. Set how large the brush is and how soft its edge. The map shows in orange where ground is filled and in blue where it is dug, with the amounts and the materials in the plan, and nothing changes until you build. Buildings and what the planner built stay as they are. In Survival, filled ground costs its material, and digging costs nothing and gives nothing.
 - **Select and lock:** The drawing tools always draw, also inside a plot or on a road. The Select tool changes what is there: click anywhere on a road, canal, bridge or plot to select the one on top, and click again for the one below it. A right-click lists all that is there. The pencil next to a name, there or at the left while you edit it, gives a piece your own name. The map shows it along the road, and leaves out names that have no room until you zoom in; the Names layer turns the names on and off. The padlock on something built locks it: clicks go through it, and it can't be changed, deleted or undone until you unlock it.
 - **Styles and variants:** A style is the shape: 13 roads, 9 canals, 10 bridges and 18 plots, from a garden path to a royal way, with hedges, flower beds, glowing curbs and walls of roof tiles. A variant is what it's made of: every style has a few of its own, like Cobble or Brick, and one for each of the eight biomes. Pick each from its own list, or go through them with the arrows. The built-in roads, canals and bridges go from narrow to wide, and the plots by what is around them: open ones, gardens, walls, cloisters, castles and temples. In Survival they use the blocks you have learned.
 - **Height:** Raise or lower a road, canal, bridge or plot in the main menu. Raised and sunken roads lead down or up to the ground at their ends by themselves, or stay level to go on from there, and roads that cross meet at the same height.
@@ -38,6 +39,7 @@ It is still being made: there is no version to download yet.
   - Left-click a waypoint while drawing a line: connect the line to it
   - Left-click & hold on a waypoint: drag node (with the Plots tool, hold inside a planned plot to move all of it)
   - `T`: Select, and back to the drawing tool
+  - Terrain: hold the left button and move to shape the ground, let go to end the stroke · `Shift`: lower instead of raise · Right-click with Level: take the height there · `Ctrl` + Mouse wheel: brush size · `Z`: undo the last stroke · `Esc`: give up the one you are drawing
   - `L`: Build level, then click the ground or a piece to take its elevation; `L` again turns it off
   - Select: left-click a road, canal, bridge or plot: select it, click again: what is below it · Right-click: list all that is there, to select, rename or lock it · Hold inside the selected plot to move it
   - `Alt` + Left-click: select while you draw
@@ -71,7 +73,7 @@ It is still being made: there is no version to download yet.
 - **Controller:**
   - `LT` (while holding Planner Hammer): open the menu
   - `LB` / `RB`: previous / next panel, the buttons above the map included. The D-pad and left stick stay in the panel with the gold frame · `B`: back to the map, or close · `Menu`: build, or save the style on the Details page
-  - `View` (the small button left of the middle): from the map to Details, with a plot on to its Interior, and back · Hold it and point a stick: choose a tool, Select, 3D View, Big Map or the grid size, then let go
+  - `View` (the small button left of the middle): from the map to Details, with a plot on to its Interior, and back · Hold it and point a stick: choose a tool, Select, 3D View, Big Map or Terrain, then let go
   - Map: Left stick / D-pad: move the cursor · Right stick: pan, press it for the 3D view or the 2D map · `LT` / `RT`: zoom · `Y`: toggle grid
   - Map: `A`: place a point; hold it to move a point, a gate or a plot · `B`: finish road / stop editing · `X`: undo, or remove the gate under the cursor
   - Map with Select: `A`: select what is on top, again: what is below it · `Y`: list all that is there, to select one or lock it

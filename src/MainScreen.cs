@@ -52,6 +52,7 @@ internal sealed partial class PlannerMode
     private void DrawMenu(UiDraw ui)
     {
         PumpDebouncedPreview();
+        PumpTerrain();
         UploadMapImage(ui);
         LookForOtherScreens(ui);
 
@@ -69,7 +70,7 @@ internal sealed partial class PlannerMode
         FollowAllowedMaterials(s);
         SyncEditing(s);
         FollowLists(s);
-        _altDown = !gamepad && !_behind && _tab == PlannerTab.Map && ui.HeldMods.HasFlag(KeyMods.Alt);
+        _altDown = !gamepad && !_behind && !_terrainMode && _tab == PlannerTab.Map && ui.HeldMods.HasFlag(KeyMods.Alt);
         var padPlace = false;
         if (!_behind && !HandleMenuKeys(ui, s, gamepad, out padPlace)) return;
 
@@ -111,7 +112,8 @@ internal sealed partial class PlannerMode
 
         var creative = _state?.Creative == true;
         var onMap = _tab == PlannerTab.Map;
-        var mapX = _panelsHidden ? 12f : 428f;
+        // With its options on the map, the Terrain tool leaves the left to the map.
+        var mapX = _panelsHidden || TerrainBarShown ? 12f : 428f;
         var mapW = (_panelsHidden ? _w - 12 : _w - 464) - mapX;
         var mapY = PanelTop + 54;
         var mapH = _bottom - 46 - mapY;
@@ -141,9 +143,10 @@ internal sealed partial class PlannerMode
             var viewMenuX = DrawViewBar(s, mapX, mapW, view3D);
             if (!_panelsHidden)
             {
-                DrawLeftPanel(s, creative);
+                if (!TerrainBarShown) DrawLeftPanel(s, creative);
                 DrawRightPanel(s, creative);
             }
+            if (TerrainBarShown) DrawTerrainBar(s, mapX, mapW);
             _g.Inert = covered;
             if (_viewMenuOpen) DrawViewMenu(s, viewMenuX, PanelTop + 48);
         }
@@ -265,6 +268,11 @@ internal sealed partial class PlannerMode
             _dpad = default;
             return true;
         }
+        if (_padDragging && _terrainMode && padB)
+        {
+            CancelStroke();
+            return true;
+        }
         if (_padDragging) padB = padX = padY = padLB = padRB = padStart = back = false;
 
         if ((esc || padB) && CloseList()) return true;
@@ -296,6 +304,7 @@ internal sealed partial class PlannerMode
             _dpad = default;
             return true;
         }
+        if (_terrainMode && (esc || padB) && StopTerrain()) return true;
         if (_pickingLevel && (esc || padB))
         {
             _pickingLevel = false;
@@ -325,7 +334,13 @@ internal sealed partial class PlannerMode
         MoveWithPad(gamepad);
         MoveWithArrows(ui, s, buildKey);
         _savePressed = padStart && !onMap;
-        if (onMap && !IsListOpen && (padStart || (buildKey && !_arrowFocus && !IsDraggingHandle))) TriggerBuildRoad();
+        if (onMap && !IsListOpen && (padStart || (buildKey && !_arrowFocus && !IsDraggingHandle)))
+        {
+            if (_terrainMode) TriggerBuildTerrain();
+            else TriggerBuildRoad();
+        }
+        var brushes = onMap && ShapesGround && gamepad && _padPanel == PadPanel.Middle;
+        if (brushes) BrushWithPad(s, padY);
         _favoritePressed = ui.KeyPressed(UiKey.F, claim: true) | (padY && PadMarksFavorite());
         if (padY && !onMap && _tab != PlannerTab.Interior && _padPanel == PadPanel.Middle) FitCrossSection();
         if (padY && IsOnPartRow && int.TryParse(_g.At["D.part.".Length..], out var row) && HasPart(DraftOf(s, EditTool(s)), row))
@@ -334,7 +349,7 @@ internal sealed partial class PlannerMode
             OpenPartMenuAtPart(_g.At);
         }
         if (padY && onMap && IsChoosing && _padPanel == PadPanel.Middle) _layersWanted = true;
-        else if (padY && onMap && !PadMarksFavorite()) Flip(s.GridEnabled, v => s.GridEnabled = v);
+        else if (padY && onMap && !brushes && !PadMarksFavorite()) Flip(s.GridEnabled, v => s.GridEnabled = v);
         if (ui.KeyPressed(UiKey.G, claim: true)) Flip(s.GridEnabled, v => s.GridEnabled = v);
         if (ui.KeyPressed(UiKey.L, claim: true) && onMap && !IsListOpen && !_building && !IsDraggingHandle) ToggleBuildLevel(s);
         if (ui.KeyPressed(UiKey.T, claim: true) && onMap && !IsDraggingHandle) SetSelectMode(s, !_selectMode);
@@ -346,9 +361,13 @@ internal sealed partial class PlannerMode
         {
             RemoveGate(_hoverChainIdx, _hoverIndex);
         }
+        else if (padX && _terrainMode && CanUndoTerrain)
+        {
+            UndoTerrain();
+        }
         else if (padX)
         {
-            if (CanUndoClear || (TotalWaypointCount() > 0 && !UndoesPart)) UndoLastPoint();
+            if (!_terrainMode && (CanUndoClear || (TotalWaypointCount() > 0 && !UndoesPart))) UndoLastPoint();
             else if (_undoCount > 0) TriggerUndoBuild();
             else if (!_scanning) RequestFreshMap();
         }
@@ -361,6 +380,8 @@ internal sealed partial class PlannerMode
         if (keyZ || backspace)
         {
             if (!onMap) UndoStyleChange(s);
+            else if (_terrainMode && (CanUndoTerrain || !(keyZ && ctrl))) UndoTerrain();
+            else if (_terrainMode) TriggerUndoBuild();
             else if (keyZ && ctrl && !HasPlanToUndo()) TriggerUndoBuild();
             else UndoLastPoint();
         }
@@ -369,8 +390,9 @@ internal sealed partial class PlannerMode
             if (keyC) CopyParts(DraftOf(s, EditTool(s)));
             else if (keyV) PasteParts(s, DraftOf(s, EditTool(s)), _emptySpotX);
         }
-        if (!ctrl && keyC && onMap) ClearRoadPlan();
-        if (!ctrl && keyV && onMap && !_selectMode) SetSecondShape(s, _tool == PlannerTool.Plots ? !s.PolygonPlots : !s.CurvedRoads);
+        if (!ctrl && keyC && onMap && _terrainMode) ClearTerrain();
+        else if (!ctrl && keyC && onMap) ClearRoadPlan();
+        if (!ctrl && keyV && onMap && !_selectMode && !_terrainMode) SetSecondShape(s, _tool == PlannerTool.Plots ? !s.PolygonPlots : !s.CurvedRoads);
         if (ui.KeyPressed(UiKey.O, claim: true) && onMap)
         {
             _mapOptionsTab = _panelsHidden || !_mapOptionsTab;
@@ -467,7 +489,8 @@ internal sealed partial class PlannerMode
     private void OpenTab(PlannerTab tab)
     {
         _tab = tab;
-        _pickingLevel = false;
+        _pickingLevel = _pickingHeight = false;
+        EndStroke();
         _pieceDrag = null;
         _piece = FloorPiece;
         _tryShape = TryShape.ThisPlot;
@@ -523,13 +546,13 @@ internal sealed partial class PlannerMode
         SaveConfigLater();
     }
 
-    private void StepGridSize(PlannerClientConfig s, int step, bool wrap = false)
+    private void StepGridSize(PlannerClientConfig s, int step)
     {
         var at = 0;
         for (var i = 0; i < GridSizes.Length; i++)
             if (MathF.Abs(GridSizes[i] - s.GridSizeMetres) < 0.05f) at = i;
         at += step;
-        s.GridSizeMetres = GridSizes[wrap ? (at + GridSizes.Length) % GridSizes.Length : Math.Clamp(at, 0, GridSizes.Length - 1)];
+        s.GridSizeMetres = GridSizes[Math.Clamp(at, 0, GridSizes.Length - 1)];
         SaveConfigLater();
     }
 
@@ -612,9 +635,10 @@ internal sealed partial class PlannerMode
         // The Details page has the styles, and there is nothing to select.
         var onMap = _tab == PlannerTab.Map;
         // Each as wide as its name needs, with the same room between them.
-        float WidthOf(string name) => g.Measure(name.ToUpperInvariant(), 15.5f, bold: true);
-        const string selectName = "Select";
-        var room = (LeftW - (onMap ? WidthOf(selectName) : 0) - ToolNames.Sum(WidthOf)) / (onMap ? 5 : 4);
+        var size = onMap ? 13.2f : 15.5f;
+        float WidthOf(string name) => g.Measure(name.ToUpperInvariant(), size, bold: true);
+        const string selectName = "Select", terrainName = "Terrain";
+        var room = (LeftW - (onMap ? WidthOf(selectName) + WidthOf(terrainName) : 0) - ToolNames.Sum(WidthOf)) / (onMap ? 6 : 4);
         var tx = LeftX;
         bool Tab(string id, ArtPiece icon, string name, Color color, bool on)
         {
@@ -624,7 +648,7 @@ internal sealed partial class PlannerMode
             else if (hit.Hovered) g.Rect(tx, 97, tw, 74, GameLook.Hover);
             if (on) g.Rect(tx, 170, tw, 4, color);
             g.Icon(icon, tx + tw / 2, 122, 32, on || hit.Hovered ? color : color.WithAlpha(190));
-            g.Text(name.ToUpperInvariant(), tx + tw / 2, 151, 15.5f, on ? GameLook.Ink : GameLook.Muted, bold: true, align: 0.5f);
+            g.Text(name.ToUpperInvariant(), tx + tw / 2, 151, size, on ? GameLook.Ink : GameLook.Muted, bold: true, align: 0.5f);
             if (hit.Focused) g.FocusRing(tx + 3, 100, tw - 6, 68);
             tx += tw;
             return hit.Clicked;
@@ -634,11 +658,14 @@ internal sealed partial class PlannerMode
         if (onMap) g.Tooltip("Select and change what is there", "T");
         for (var i = 0; i < 4; i++)
         {
-            if (Tab($"L.tool.{i}", ToolIcons[i], ToolNames[i], ToolColors[i], (int)_tool == i && !(onMap && _selectMode))) chosen = i;
+            if (Tab($"L.tool.{i}", ToolIcons[i], ToolNames[i], ToolColors[i], (int)_tool == i && !(onMap && (_selectMode || _terrainMode)))) chosen = i;
             g.Tooltip($"{(onMap ? "Draw" : "The styles of")} {ToolNames[i].ToLowerInvariant()}");
         }
+        var terrain = onMap && Tab("L.terrain", Icon.Terrain, terrainName, TerrainColor, _terrainMode);
+        if (onMap) g.Tooltip("Shape the ground");
         g.Line(LeftX, 173, LeftW, GameLook.Rule);
-        if (select) SetSelectMode(config.Value, true);
+        if (terrain) TakeTerrain(config.Value);
+        else if (select) SetSelectMode(config.Value, true);
         else if (chosen >= 0) SetActiveTool((PlannerTool)chosen);
     }
 
@@ -650,6 +677,11 @@ internal sealed partial class PlannerMode
 
         DrawToolTabs();
         var last = _bottom - 67; // the button at the foot
+        if (_terrainMode)
+        {
+            DrawTerrainSide(s, last);
+            return;
+        }
         if (_selectMode && !IsEditing)
         {
             DrawSelectSide(s, last);
@@ -1108,17 +1140,23 @@ internal sealed partial class PlannerMode
         if (picked >= 0) Set3DView(s, picked == 1);
         x += g.SegmentWidth(views, viewIcons) + 8;
 
+        if (TerrainBarShown && !_panelsHidden) x += DrawToolsInBar(s, x, y, h) + 8;
+
         var menuX = x;
         var view = Math.Clamp(s.MapInfoView, 0, 3);
         if (g.Dropdown("B.info", x, y, 172, h, ViewNames[view], _viewMenuOpen, ViewIcons[view])) _viewMenuOpen = true;
         x += 172 + 8;
 
-        if (g.Toggle("B.grid", x, y, 78, h, Icon.Grid, "Grid", s.GridEnabled)) Flip(s.GridEnabled, v => s.GridEnabled = v);
-        g.Tooltip("Points snap to the grid", "G");
-        x += 78;
-        var size = g.Stepper("B.size", x, y, 122, h, $"{s.GridSizeMetres:0.#} m", s.GridSizeMetres > GridSizes[0] + 0.05f, s.GridSizeMetres < GridSizes[^1] - 0.05f, tip: "How far apart the lines of the grid are");
-        if (size != 0) StepGridSize(s, size);
-        x += 122 + 8;
+        // A brush doesn't snap to it, and there is no room with the tools here.
+        if (!TerrainBarShown || _panelsHidden)
+        {
+            if (g.Toggle("B.grid", x, y, 78, h, Icon.Grid, "Grid", s.GridEnabled)) Flip(s.GridEnabled, v => s.GridEnabled = v);
+            g.Tooltip("Points snap to the grid", "G");
+            x += 78;
+            var size = g.Stepper("B.size", x, y, 122, h, $"{s.GridSizeMetres:0.#} m", s.GridSizeMetres > GridSizes[0] + 0.05f, s.GridSizeMetres < GridSizes[^1] - 0.05f, tip: "How far apart the lines of the grid are");
+            if (size != 0) StepGridSize(s, size);
+            x += 122 + 8;
+        }
 
         var full = g.Measure("Contours", 17) + 45;
         var wide = x + full + 10 <= right;
@@ -1183,6 +1221,7 @@ internal sealed partial class PlannerMode
         if (options) _mapOptionsTab = true;
 
         if (_mapOptionsTab) DrawMapOptions(s, x);
+        else if (_terrainMode) DrawTerrainPlan(x, creative);
         else DrawPlan(s, x, creative);
     }
 
@@ -1330,45 +1369,7 @@ internal sealed partial class PlannerMode
         var y = 297f;
         if (mats.Count > 0)
         {
-            var shortOf = 0;
-            foreach (var m in mats)
-                if (!m.Enough) shortOf++;
-            g.Heading("Materials", x, y, RightW, free ? "Free in Creative" : shortOf > 0 ? $"{shortOf} short" : "All in stock",
-                free || shortOf == 0 ? GameLook.Ok : preview.AllAffordable ? GameLook.Warn : GameLook.Bad);
-            g.Text("Name", x + 6, y + 26, 16, GameLook.Muted);
-            // In Creative nothing is needed, and the server doesn't count it.
-            if (!free) g.Text("Need", x + 224, y + 26, 16, GameLook.Muted, align: 1);
-            if (!free)
-            {
-                g.Icon(Icon.Bag, x + 252, y + 26, 19, GameLook.Muted);
-                g.Icon(Icon.Chest, x + 292, y + 26, 19, GameLook.Muted);
-                g.Icon(Icon.House, x + 330, y + 26, 19, GameLook.Muted);
-                g.Text("Have", x + 386, y + 26, 16, GameLook.Muted, align: 1);
-            }
-            y += 40;
-            g.Line(x, y, RightW, GameLook.Rule);
-            y += 1;
-
-            const float rowH = 32, noteH = 27;
-            var need = 0f;
-            foreach (var m in mats) need += rowH + (!free && !m.Enough ? noteH : 0);
-            var room = Math.Max(rowH * 2, end - y - warnH - lastH - pinH - 8);
-            var listH = Math.Min(need, room);
-            var top = g.BeginScroll("R.materials", x, y, RightW, listH);
-            var scrolls = need > room;
-            var ry = top;
-            foreach (var m in mats)
-            {
-                var bad = !free && !m.Enough;
-                var h = rowH + (bad ? noteH : 0);
-                var rowW = RightW - (scrolls ? 14 : 0);
-                g.Hit($"R.material.{m.MaterialId}", x, ry, rowW, h);
-                g.Tooltip(ResolveMaterialName(m.MaterialId), beside: true);
-                if (g.InView(ry, h)) DrawMaterialRow(m, x, ry, rowW, h, free);
-                ry += h;
-            }
-            g.EndScroll(ry);
-            y += listH;
+            y = DrawMaterials(preview, x, y, end - warnH - lastH - pinH - 8, free);
             if (collect)
             {
                 y += 6;
@@ -1395,6 +1396,53 @@ internal sealed partial class PlannerMode
             y += 23;
         }
         if (y + lastH - 24 <= end + 12) DrawLastBuild(x, y);
+    }
+
+    /// <summary>What a plan takes and what of it is there. Returns where it ends; the rows scroll when they don't fit.</summary>
+    private float DrawMaterials(RoadPreviewResult preview, float x, float y, float end, bool free)
+    {
+        var g = _g;
+        var mats = preview.Materials;
+        var shortOf = 0;
+        foreach (var m in mats)
+            if (!m.Enough) shortOf++;
+        g.Heading("Materials", x, y, RightW, free ? "Free in Creative" : shortOf > 0 ? $"{shortOf} short" : "All in stock",
+            free || shortOf == 0 ? GameLook.Ok : preview.AllAffordable ? GameLook.Warn : GameLook.Bad);
+        g.Text("Name", x + 6, y + 26, 16, GameLook.Muted);
+        // In Creative nothing is needed, and the server doesn't count it.
+        if (!free) g.Text("Need", x + 224, y + 26, 16, GameLook.Muted, align: 1);
+        if (!free)
+        {
+            g.Icon(Icon.Bag, x + 252, y + 26, 19, GameLook.Muted);
+            g.Icon(Icon.Chest, x + 292, y + 26, 19, GameLook.Muted);
+            g.Icon(Icon.House, x + 330, y + 26, 19, GameLook.Muted);
+            g.Text("Have", x + 386, y + 26, 16, GameLook.Muted, align: 1);
+        }
+        y += 40;
+        g.Line(x, y, RightW, GameLook.Rule);
+        y += 1;
+
+        const float rowH = 32, noteH = 27;
+        var need = 0f;
+        foreach (var m in mats) need += rowH + (!free && !m.Enough ? noteH : 0);
+        var room = Math.Max(rowH * 2, end - y);
+        var listH = Math.Min(need, room);
+        var top = g.BeginScroll("R.materials", x, y, RightW, listH);
+        var scrolls = need > room;
+        var ry = top;
+        foreach (var m in mats)
+        {
+            var bad = !free && !m.Enough;
+            var h = rowH + (bad ? noteH : 0);
+            var rowW = RightW - (scrolls ? 14 : 0);
+            g.Hit($"R.material.{m.MaterialId}", x, ry, rowW, h);
+            g.Tooltip(ResolveMaterialName(m.MaterialId), beside: true);
+            if (g.InView(ry, h)) DrawMaterialRow(m, x, ry, rowW, h, free);
+            ry += h;
+        }
+        g.EndScroll(ry);
+        y += listH;
+        return y;
     }
 
     private void DrawMaterialRow(MaterialCostLine m, float x, float y, float w, float h, bool free)
@@ -1733,7 +1781,7 @@ internal sealed partial class PlannerMode
     /// <summary>What to do first, while nothing is planned.</summary>
     private void DrawStartHint(PlannerClientConfig s, float x, float y, float w, float h)
     {
-        if (_chains.Count > 0 || _plots.Count > 0 || _activePlotPoints.Count > 0 || _building || _map is null || IsChoosing) return;
+        if (_chains.Count > 0 || _plots.Count > 0 || _activePlotPoints.Count > 0 || _building || _map is null || IsChoosing || _terrainMode) return;
         var g = _g;
         var (first, then) = _tool == PlannerTool.Plots
             ? s.PolygonPlots
@@ -1759,6 +1807,11 @@ internal sealed partial class PlannerMode
     private void DrawHoverCard(float x, float y, float w, float h)
     {
         if (IsDraggingHandle || _layerMenu is not null || (PadOnMap ? _padAt : PointerOf(_g.Ui)) is not { } p) return;
+        if (ShapesGround)
+        {
+            DrawBrushTag(x, y, w, h);
+            return;
+        }
         if (_pickingLevel)
         {
             if (_levelAt is var (levelX, levelZ)) DrawTag(p, PickLevelTag(levelX, levelZ), x, y, w, h);
@@ -1883,6 +1936,19 @@ internal sealed partial class PlannerMode
             }
         }
 
+        // With a brush in hand it's about the ground, not about what is near.
+        var ground = _terrainMode ? GroundUnder(_brushAt) : null;
+        if (ground is var (now, before, _))
+        {
+            height = HeightText(now);
+            near = HeightText(before);
+            nearColor = MathF.Abs(now - before) > TopoRenderer.ShownChange ? GameLook.Ink : GameLook.Sub;
+        }
+        else if (_terrainMode)
+        {
+            (near, nearColor) = ("-", GameLook.Sub);
+        }
+
         DrawBuildLevel(s, x + w - LevelW, y, map is not null && !_building);
         w -= LevelW;
         // Fixed places, so nothing jumps while the pointer moves.
@@ -1897,7 +1963,7 @@ internal sealed partial class PlannerMode
         Cell(0, a, "Position", position, position == "-" ? GameLook.Sub : GameLook.Ink);
         Cell(a, b, "Elevation", height, height == "-" ? GameLook.Sub : GameLook.Ink);
         Cell(b, c1, "Surface", surface, surfaceColor);
-        if (!narrow) Cell(c1, 1f, "Nearby", near, nearColor);
+        if (!narrow) Cell(c1, 1f, _terrainMode ? "Before" : "Nearby", near, nearColor);
     }
 
     /// <summary>The marker within about a metre; landmarks win over trees.</summary>
@@ -1928,6 +1994,7 @@ internal sealed partial class PlannerMode
         if (_tab != PlannerTab.Map)
             return _edited is { } changing ? $"Changes here go to {ItemName(changing)}" : _tab == PlannerTab.Interior ? "What lies inside new plots" : $"The style for new {ToolNames[(int)_tool].ToLowerInvariant()}";
         if (_pickingLevel) return "Click the ground, or a road, canal, bridge or plot, to build at its elevation";
+        if (_terrainMode) return TerrainDoing(s);
         if (_edited is { } item) return IsDraggingHandle ? $"Moving a point of {ItemName(item)}" : $"Editing {ItemName(item)}";
         if (IsChoosing) return "Click a road, canal, bridge or plot to select it";
         if (_tool == PlannerTool.Plots)
@@ -2021,6 +2088,7 @@ internal sealed partial class PlannerMode
         var in3D = Is3DViewActive(s);
         var drawing = _activeChain is not null || _activePlotPoints.Count > 0;
         if (_pickingLevel) return [Mouse(_icons.MouseLeft, "Take this elevation", 0), Mouse(_icons.MouseRight, "Stop, drag to pan", 1), Mouse(_icons.MouseWheel, "Zoom", 2), Key("L", "Stop", 0), CloseHint() with { Keys = ["Esc"], Label = "Stop" }];
+        if (_terrainMode) return TerrainKeyHints(s, in3D);
         if (_layerMenu is not null) return [Mouse(_icons.MouseLeft, "Select", 0), Key("Esc", "Close the list", 0)];
         if (IsChoosing)
         {

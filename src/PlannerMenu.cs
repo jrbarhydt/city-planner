@@ -111,6 +111,8 @@ internal sealed partial class PlannerMode
             _arrowFocus = false;
             CancelNodeDrag();
             CancelCutawayDrag();
+            CancelStroke();
+            _pickingHeight = false;
             _backKeyPressed = false;
             _escPressed = false;
             _closeRequested = false;
@@ -137,6 +139,7 @@ internal sealed partial class PlannerMode
             // The settings kept for next time are the player's own, not those of the item being edited.
             _placing?.PutBack(config.Value);
             _placing = null;
+            CancelStroke();
             _edited = null;
             _justDrawn = null;
             TakeDrawToolBack();
@@ -215,6 +218,13 @@ internal sealed partial class PlannerMode
             return;
         }
 
+        // The wheel is the brush's while Ctrl is down.
+        if (ShapesGround && _wheel != 0 && ui.HeldMods.HasFlag(KeyMods.Ctrl))
+        {
+            StepBrushSize(s, Math.Sign(_wheel));
+            _wheel = 0;
+        }
+
         var k = g.K;
         MapFrame f;
         MapClickAction clickAction;
@@ -264,8 +274,9 @@ internal sealed partial class PlannerMode
         if (PadPress(s, map, f, padPlace) is var byPad and not MapClickAction.None) clickAction = byPad;
 
         // Where a click would land: under the pointer, or under the controller's cursor.
+        // A brush takes hold of nothing.
         Vector2? PickAt(in MapFrame at) =>
-            PadOnMap ? _padAt = PadPointer(s, map, at) : !gamepad && PointerOf(ui) is { } p && !IsOverMapControls(p) ? p : null;
+            ShapesGround ? null : PadOnMap ? _padAt = PadPointer(s, map, at) : !gamepad && PointerOf(ui) is { } p && !IsOverMapControls(p) ? p : null;
 
         var (drawX, drawY, drawW, drawH, u0, v0, u1, v1) = f;
         var mapRight = drawX + drawW;
@@ -275,7 +286,7 @@ internal sealed partial class PlannerMode
             DrawMapMarkersOverlay(ui, s, map, drawX, drawY, drawW, drawH, u0, v0, u1, v1, view3D ? 2.2f : _zoom);
 
         // The pointer counts while it is on the map itself, or while it drags something.
-        Vector2? pointer = PointerOf(ui) is { } ptr && f.Has(ptr) && (IsDraggingHandle || !IsOverMapControls(ptr)) ? ptr : null;
+        Vector2? pointer = PointerOf(ui) is { } ptr && f.Has(ptr) && (IsDraggingHandle || InStroke || !IsOverMapControls(ptr)) ? ptr : null;
         (int LocalX, int LocalZ, int WorldX, int WorldZ)? cursorCell = null;
         int? rawPickX = null, rawPickZ = null;
         if (PadOnMap)
@@ -311,7 +322,7 @@ internal sealed partial class PlannerMode
         {
             var rawCellX = rx;
             var rawCellZ = rz;
-            if (s.GridEnabled)
+            if (s.GridEnabled && !ShapesGround)
             {
                 var stepCells = GridStepCells(s.GridSizeMetres);
                 rawCellX = (int)MathF.Round(rawCellX / (float)stepCells) * stepCells;
@@ -319,7 +330,7 @@ internal sealed partial class PlannerMode
             }
 
             // Hold Shift to constrain placement/dragging: Square for Rectangle plots, Cardinal N/S or E/W for Roads/Canals/Polygons.
-            if (shiftCardinal && _tool == PlannerTool.Plots && TryGetSquareOrigin(s) is { } sqOrig)
+            if (shiftCardinal && !ShapesGround && _tool == PlannerTool.Plots && TryGetSquareOrigin(s) is { } sqOrig)
             {
                 var sdx = rawCellX - sqOrig.CellX;
                 var sdz = rawCellZ - sqOrig.CellZ;
@@ -328,7 +339,7 @@ internal sealed partial class PlannerMode
                 rawCellZ = sqOrig.CellZ + (sdz < 0 ? -side : side);
                 cardinalAxis = "Square";
             }
-            else if (shiftCardinal && TryGetCardinalOrigin() is { } origin)
+            else if (shiftCardinal && !ShapesGround && TryGetCardinalOrigin() is { } origin)
             {
                 var adx = Math.Abs(rawCellX - origin.CellX);
                 var adz = Math.Abs(rawCellZ - origin.CellZ);
@@ -362,13 +373,28 @@ internal sealed partial class PlannerMode
         }
 
         // Where clicks select there is no point to show, but for a controller this is its pointer.
-        var showsPoint = !(IsChoosing || _pickingLevel) || PadOnMap || IsDraggingHandle;
+        var showsPoint = !ShapesGround && (!(IsChoosing || _pickingLevel) || PadOnMap || IsDraggingHandle);
         _levelAt = rawPickX is { } levelX && rawPickZ is { } levelZ ? (levelX, levelZ) : null;
         _cursor3D = view3D && showsPoint && cursorCell is { } gcur ? new CellCoord(gcur.WorldX, gcur.WorldZ) : null;
         _cursor3DCardinal = cardinalAxis is not null;
 
+        _brushAt = null;
+        if (ShapesGround)
+        {
+            if (rawPickX is { } brushX && rawPickZ is { } brushZ)
+                _brushAt = view3D ? new(brushX + 0.5f, brushZ + 0.5f)
+                    : PadOnMap ? new(map.Snapshot.OriginCellX + _padCursorX * map.Width, map.Snapshot.OriginCellZ + (1 - _padCursorY) * map.Depth)
+                    : SpotOf(map, f, pointer!.Value);
+            if (PadOnMap) _padAt = _brushAt is { } under ? ScreenOf(map, f, under) : null;
+            ShapeGround(ui, s, clickAction);
+        }
+
         // Apply active anchor/bend/plot-corner drag (zero PNG flicker during drag), gate click, or click-to-place / finish.
-        if (IsDraggingHandle)
+        if (ShapesGround)
+        {
+            // Done above.
+        }
+        else if (IsDraggingHandle)
         {
             if (!_dragMoving && cursorCell is { } dragAt) _dragMoving = StartsToMove(new RoadPoint(dragAt.WorldX, dragAt.WorldZ), PointerOf(ui));
             if (!_dragMoving)
@@ -469,11 +495,16 @@ internal sealed partial class PlannerMode
 
         // Draw BOTH plot and road/canal/bridge overlays so mixed blueprints stay fully visible and editable together.
         DrawInTheWay(ui, map, drawX, drawY, drawW, drawH, u0, v0, u1, v1, u);
-        DrawPlannedPlotsOverlay(ui, s, map, drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, _tool == PlannerTool.Plots ? cursorCell : null);
-        DrawPlannedRoadsOverlay(ui, s, map, drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, _tool != PlannerTool.Plots ? cursorCell : null);
+        DrawPlannedPlotsOverlay(ui, s, map, drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, _tool == PlannerTool.Plots && !ShapesGround ? cursorCell : null);
+        DrawPlannedRoadsOverlay(ui, s, map, drawX, drawY, drawW, drawH, u0, v0, u1, v1, u, _tool != PlannerTool.Plots && !ShapesGround ? cursorCell : null);
 
         DrawNames(map, f);
         DrawPadlocks(map, f);
+        if (ShapesGround)
+        {
+            _shownFrame = f;
+            DrawBrush(ui, s, map, f);
+        }
 
         if (WorldCellToScreen(map, map.Snapshot.PlayerCellX, map.Snapshot.PlayerCellZ, drawX, drawY, drawW, drawH, u0, v0, u1, v1, out var px, out var py))
         {
@@ -1621,12 +1652,13 @@ internal sealed partial class PlannerMode
                     TryNode(wp);
     }
 
-    private enum MapClickAction { None, Place, FinishChain, EndDrag, LetGo, PickLevel }
+    private enum MapClickAction { None, Place, FinishChain, EndDrag, LetGo, PickLevel, Shape }
 
     /// <summary>The left button went down on the map: takes hold of what is under the pointer, or places a point.</summary>
     private MapClickAction PressMap(Vector2 pointer)
     {
         if (_pickingLevel) return MapClickAction.PickLevel;
+        if (_terrainMode) return MapClickAction.Shape;
         if (IsChoosing && _hoverKind is DragKind.None or DragKind.PlotMove) return PressToSelect(pointer);
         if (_hoverKind == DragKind.PlotMove)
         {
@@ -1714,7 +1746,7 @@ internal sealed partial class PlannerMode
             }
 
             var panJustPressed = (rightDown && !_rightButtonWasDown) || (middleDown && !_middleButtonWasDown);
-            if (!_panning && !IsDraggingHandle && panJustPressed && overMap)
+            if (!_panning && !IsDraggingHandle && !InStroke && panJustPressed && overMap)
             {
                 _panning = true;
                 _panStartPointer = ptr;
@@ -1855,7 +1887,7 @@ internal sealed partial class PlannerMode
             }
 
             var panJustPressed = panDown && !_rightButtonWasDown;
-            if (!_panning && !_orbiting3D && !IsDraggingHandle && panJustPressed && overMap)
+            if (!_panning && !_orbiting3D && !IsDraggingHandle && !InStroke && panJustPressed && overMap)
             {
                 _panning = true;
                 _panStartPointer = ptr;

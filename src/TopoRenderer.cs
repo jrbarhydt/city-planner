@@ -10,6 +10,7 @@ internal sealed class DecodedMap
     public ushort[] HeightsQ { get; }   // 0 = void; otherwise 1 + (cellY - OriginCellY) * 4 + sub(1..4) -> 0.125 m steps
     public byte[] Materials { get; }
     public TopoFlags[] Flags { get; }
+    private readonly byte[]? _fills; // how full the highest cell of the ground is
     public float MinElevMetres { get; }
     public float MaxElevMetres { get; }
 
@@ -46,6 +47,32 @@ internal sealed class DecodedMap
             MinElevMetres = ElevMetresFromQ(minQ);
             MaxElevMetres = ElevMetresFromQ(maxQ);
         }
+        if (snapshot.CompressedFills is { Length: > 0 } fills) _fills = BaseScanner.Decompress(fills, count);
+    }
+
+    /// <summary>The same map with other ground. Colours that go by the elevation keep their range.</summary>
+    private DecodedMap(DecodedMap map, ushort[] heights)
+    {
+        (Snapshot, HeightsQ, Materials, Flags, _fills) = (map.Snapshot, heights, map.Materials, map.Flags, map._fills);
+        (MinElevMetres, MaxElevMetres) = (map.MinElevMetres, map.MaxElevMetres);
+    }
+
+    /// <summary>The map as it will be with the ground that is planned.</summary>
+    public DecodedMap With(PlannedGround planned)
+    {
+        var heights = (ushort[])HeightsQ.Clone();
+        for (var i = 0; i < heights.Length; i++)
+            if (heights[i] != 0 && !float.IsNaN(planned.Heights[i]))
+                heights[i] = (ushort)Math.Clamp(1 + (int)MathF.Round((planned.Heights[i] - Snapshot.OriginCellY) * 4), 2, ushort.MaxValue);
+        return new DecodedMap(this, heights);
+    }
+
+    /// <summary>The exact height of the ground at a place in the arrays, in world cells. NaN where there is none.</summary>
+    public float GroundAt(int i)
+    {
+        var hq = HeightsQ[i];
+        if (hq == 0) return float.NaN;
+        return _fills is null || hq < 2 ? Snapshot.OriginCellY + (hq - 1) * 0.25f : TerrainPlan.HeightOf(Snapshot.OriginCellY + (hq - 2) / 4, _fills[i]);
     }
 
     public float ElevMetresFromQ(int hq) => (float)(Snapshot.GridOriginY + (Snapshot.OriginCellY + (hq - 1) * 0.25) * Snapshot.CellSize);
@@ -104,6 +131,13 @@ internal sealed class DecodedMap
     }
 }
 
+/// <summary>The heights that a terrain plan gives the ground of a map, in world cells: NaN where it stays. Never changed once made.</summary>
+internal sealed record PlannedGround(int OriginX, int OriginZ, int Width, int Depth, float[] Heights)
+{
+    public bool Fits(DecodedMap map) =>
+        OriginX == map.Snapshot.OriginCellX && OriginZ == map.Snapshot.OriginCellZ && Width == map.Width && Depth == map.Depth;
+}
+
 /// <summary>Cities: Skylines style color lenses for the top-down map.</summary>
 internal enum MapInfoView : byte
 {
@@ -144,8 +178,12 @@ internal static class TopoRenderer
         Func<byte, SurfaceResourceKind>? classifyResource = null,
         float? elevRangeMin = null,
         float? elevRangeMax = null,
-        int? buildLevel = null)
+        int? buildLevel = null,
+        PlannedGround? planned = null)
     {
+        var ground = map;
+        if (planned is not null && planned.Fits(map)) map = map.With(planned);
+        else planned = null;
         var w = map.Width;
         var d = map.Depth;
         var pixels = new byte[w * d * 4];
@@ -325,6 +363,15 @@ internal static class TopoRenderer
                     }
                 }
 
+                if (planned is not null && planned.Heights[idx] - ground.GroundAt(idx) is var by && MathF.Abs(by) > ShownChange)
+                {
+                    var to = by < 0 ? Dug : Filled;
+                    var mix = 0.3f + 0.3f * Math.Min(1f, MathF.Abs(by) / 8f);
+                    r = Blend(r, to.R, mix);
+                    g = Blend(g, to.G, mix);
+                    b = Blend(b, to.B, mix);
+                }
+
                 if (buildLevel is { } level && IsOnLevelLine(map, level, wx, wz))
                 {
                     r = Blend(r, LevelLine.R, 0.88f);
@@ -348,6 +395,12 @@ internal static class TopoRenderer
 
         return pixels;
     }
+
+    /// <summary>The colours of ground that is taken away, and added.</summary>
+    public static readonly Color Dug = new(77, 159, 232), Filled = new(255, 157, 77);
+
+    /// <summary>In cells: less than this isn't shown as a change.</summary>
+    public const float ShownChange = 0.06f;
 
     /// <summary>The colour of the line along which the ground has the build level.</summary>
     public static readonly Color LevelLine = new(255, 206, 40);

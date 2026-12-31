@@ -398,6 +398,31 @@ internal sealed class BirdsEyeCamera : IDisposable
         return [.. quads];
     }
 
+    /// <summary>The ground that is planned, where it changes: blue below the ground there is, orange above it.</summary>
+    public static BlueprintQuad3D[] BuildTerrainQuads(DecodedMap map, PlannedGround? planned)
+    {
+        if (planned is null || !planned.Fits(map)) return [];
+        var snap = map.Snapshot;
+        var byRow = new Dictionary<int, List<(int X, RoadCell Cell, Color Color, double Y)>>();
+        for (var z = 0; z < map.Depth; z++)
+            for (var x = 0; x < map.Width; x++)
+            {
+                var i = z * map.Width + x;
+                var by = planned.Heights[i] - map.GroundAt(i);
+                if (float.IsNaN(by) || MathF.Abs(by) <= TopoRenderer.ShownChange) continue;
+                if (!byRow.TryGetValue(z + snap.OriginCellZ, out var row)) byRow[z + snap.OriginCellZ] = row = [];
+                row.Add((x + snap.OriginCellX, default, (by < 0 ? TopoRenderer.Dug : TopoRenderer.Filled).WithAlpha(105), snap.GridOriginY + planned.Heights[i] * snap.CellSize + 0.05));
+            }
+        const int maxQuads = 2500;
+        List<BlueprintQuad3D> quads = [];
+        foreach (var (maxCells, maxStep) in new[] { (4, 0.25), (8, 0.5), (16, 1.0), (32, 3.0) })
+        {
+            quads = MergeQuads(byRow, maxCells, maxStep, snap.GridOriginX, snap.GridOriginZ, snap.CellSize);
+            if (quads.Count <= maxQuads) break;
+        }
+        return [.. quads];
+    }
+
     // Merges cells of one colour and nearly one height into rectangles of at most maxCells x maxCells: runs along each
     // row, then runs with the same ends in the rows after it.
     private static List<BlueprintQuad3D> MergeQuads(

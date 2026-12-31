@@ -167,7 +167,7 @@ internal sealed partial class PlannerMode
         switch (panel)
         {
             case PadPanel.Left when onMap:
-                _g.WantFocus(last, _selectMode ? "L.select" : $"L.tool.{(int)_tool}");
+                _g.WantFocus(last, _terrainMode ? $"T.tool.{(int)Brush}" : _selectMode ? "L.select" : $"L.tool.{(int)_tool}");
                 break;
             case PadPanel.Left:
                 _g.WantFocus(last, _tab == PlannerTab.Interior ? "L.interior" : "L.style", $"L.tool.{(int)_tool}");
@@ -242,14 +242,13 @@ internal sealed partial class PlannerMode
     private WheelEntry[] WheelEntries(PlannerClientConfig s)
     {
         var onMap = _tab == PlannerTab.Map;
-        bool InUse(PlannerTool tool) => _tool == tool && !(onMap && _selectMode);
+        bool InUse(PlannerTool tool) => _tool == tool && !(onMap && (_selectMode || _terrainMode));
         WheelEntry Tool(PlannerTool tool) => new(ToolNames[(int)tool], InUse(tool) ? "In use now" : onMap ? $"Draw {ToolNames[(int)tool].ToLowerInvariant()}" : "Their styles and parts",
             ToolIcons[(int)tool], ToolColors[(int)tool], InUse(tool), () =>
             {
                 SetActiveTool(tool);
                 _padPanel = PadPanel.Middle;
             });
-        var next = GridSizes[(Array.FindIndex(GridSizes, g => MathF.Abs(g - s.GridSizeMetres) < 0.05f) + 1) % GridSizes.Length];
         return
         [
             Tool(PlannerTool.Roads), Tool(PlannerTool.Canals), Tool(PlannerTool.Bridges), Tool(PlannerTool.Plots),
@@ -268,11 +267,12 @@ internal sealed partial class PlannerMode
                 _panelsHidden = !_panelsHidden;
                 _padPanel = PadPanel.Middle;
             } : null),
-            new("Grid Size", s.GridEnabled ? $"{s.GridSizeMetres:0.#} m now, next is {next:0.#} m" : "Turns the grid on", Icon.Grid, GameLook.Trim, false, onMap ? () =>
+            new("Terrain", onMap && _terrainMode ? "In use now" : "Shape the ground", Icon.Terrain, TerrainColor, onMap && _terrainMode, () =>
             {
-                if (s.GridEnabled) StepGridSize(s, 1, wrap: true);
-                else Flip(false, v => s.GridEnabled = v);
-            } : null),
+                if (!onMap) OpenTab(PlannerTab.Map);
+                TakeTerrain(s);
+                _padPanel = PadPanel.Middle;
+            }),
         ];
     }
 
@@ -392,6 +392,7 @@ internal sealed partial class PlannerMode
     /// <summary>What A does on the map: as the left mouse button, also holding it to move something.</summary>
     private MapClickAction PadPress(PlannerClientConfig s, DecodedMap map, in MapFrame f, bool pressed)
     {
+        if (_terrainMode && _padDragging) return MapClickAction.None; // see ShapeGround
         if (_padDragging && !_pad.IsDown(PadButtons.A))
         {
             _padDragging = false;
@@ -399,6 +400,7 @@ internal sealed partial class PlannerMode
         }
         if (!pressed || IsDraggingHandle || PadPointer(s, map, f) is not { } at) return MapClickAction.None;
         var action = PressMap(at);
+        if (action == MapClickAction.Shape) return action;
         _dragPressed = null;
         _padDragging = IsDraggingHandle;
         return action;
@@ -501,8 +503,16 @@ internal sealed partial class PlannerMode
         var list = new List<Hint>();
         if (onMap && middle)
         {
+            if (InStroke) return [Pad(UiPadButton.LeftStick, "Move", 1), Pad(UiPadButton.FaceRight, "Give this stroke up", 0)];
             if (_padDragging) return [Pad(UiPadButton.LeftStick, "Move it", 0), Pad(UiPadButton.FaceBottom, "Let go to put it down", 0)];
             if (_pickingLevel) return [Pad(UiPadButton.LeftStick, "Move", 1), Pad(UiPadButton.FaceBottom, "Take this elevation", 0), Pad(UiPadButton.FaceRight, "Stop", 0)];
+        }
+        if (onMap && middle && _terrainMode)
+        {
+            TerrainPadHints(config.Value, list);
+        }
+        else if (onMap && middle)
+        {
             var drawing = _activeChain is not null || _activePlotPoints.Count > 0;
             var over = _hoverKind != DragKind.None || _hoverPlanEdgeKind != SelectedPlanKind.None || _hoverNetworkEntryId != 0;
             list.Add(Pad(UiPadButton.LeftStick, "Move", 5));

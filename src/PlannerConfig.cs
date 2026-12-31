@@ -161,6 +161,33 @@ public sealed class PlannerClientConfig
     [Comment("Pin the shopping list: it stays on the screen without the Planner Hammer in your hand too, until the plan is built or cleared.")]
     public bool PinShoppingList { get; set; }
 
+    [Comment("Show the Terrain tool's options in a bar on the map instead of the panel on the left.")]
+    public bool TerrainBar { get; set; }
+
+    [Comment("The Terrain tool's brush used last: 0 = Raise, 1 = Level, 2 = Smooth, 3 = Restore.")]
+    public int TerrainTool { get; set; }
+
+    [Comment("How wide the Terrain tool's brush is, in metres (1 to 40).")]
+    public float TerrainSizeMetres { get; set; } = 12f;
+
+    [Comment("The edge of the Terrain tool's brush: 0 = Hard, 1 = Medium, 2 = Soft.")]
+    public int TerrainEdge { get; set; } = 1;
+
+    [Comment("The Terrain tool's brush is square instead of round.")]
+    public bool TerrainSquare { get; set; }
+
+    [Comment("How far one stroke of the Terrain tool raises or lowers the ground, in metres (0.25 to 10).")]
+    public float TerrainStrokeMetres { get; set; } = 2f;
+
+    [Comment("The Terrain tool's Raise lowers the ground. Shift does the other one.")]
+    public bool TerrainLowers { get; set; }
+
+    [Comment("How strongly the Terrain tool smooths: 0 = Light, 1 = Medium, 2 = Strong.")]
+    public int TerrainSmoothing { get; set; } = 1;
+
+    [Comment("What the Terrain tool's Level does: 0 = digs and fills, 1 = only digs, 2 = only fills.")]
+    public int TerrainLevelChange { get; set; }
+
     [Comment("Return reclaimed and undone materials to the base's Magic chests before your bag.")]
     public bool GiveBackToChests { get; set; }
 

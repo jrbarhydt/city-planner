@@ -118,4 +118,18 @@ internal static class Icon
     public static readonly ArtPiece Lock = new(536, 640, 48, 48);
     public static readonly ArtPiece Unlock = new(588, 640, 48, 48);
     public static readonly ArtPiece Names = new(640, 640, 48, 48);
+    public static readonly ArtPiece Terrain = new(692, 640, 48, 48);
+    public static readonly ArtPiece Raise = new(744, 640, 48, 48);
+    public static readonly ArtPiece Lower = new(796, 640, 48, 48);
+    public static readonly ArtPiece Level = new(848, 640, 48, 48);
+    public static readonly ArtPiece Smooth = new(900, 640, 48, 48);
+    public static readonly ArtPiece Restore = new(952, 640, 48, 48);
+    public static readonly ArtPiece Height = new(172, 692, 48, 48);
+    public static readonly ArtPiece Pick = new(224, 692, 48, 48);
+    public static readonly ArtPiece Strength = new(276, 692, 48, 48);
+    public static readonly ArtPiece Size = new(328, 692, 48, 48);
+    public static readonly ArtPiece Edge = new(380, 692, 48, 48);
+    public static readonly ArtPiece Shape = new(432, 692, 48, 48);
+    public static readonly ArtPiece Sidebar = new(484, 692, 48, 48);
+    public static readonly ArtPiece Footbar = new(536, 692, 48, 48);
 }

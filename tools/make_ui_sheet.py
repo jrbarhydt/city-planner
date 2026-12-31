@@ -108,6 +108,20 @@ ICONS = {
     "lock": 'M8 11V7.500a4 4 0 0 1 8 0V11|M5 10.500h14V21H5z',
     "unlock": 'M5 11h14v9.500H5zM8 11V6.500a4 4 0 0 1 7.700-1.500|M11 14h2v4h-2z',
     "names": 'M3 3h9l9.500 9.500-9 9L3 12z|M6 6h3.500v3.500H6z',
+    "terrain": 'M2 19l7-12 4 6 3-4 6 10zM7 11l2 2 2-1',
+    "raise": 'M2 20c5 0 5-8 10-8s5 8 10 8M12 9V2M9 5l3-3 3 3',
+    "lower": 'M2 12c5 0 5 8 10 8s5-8 10-8M12 3v11M9 11l3 3 3-3',
+    "level": 'M2 14h20M5 14v5M19 14v5M12 3v7M9 7l3 3 3-3',
+    "smooth": 'M2 15c4-8 7 3 11-3s5 0 9-3M2 20h20',
+    "restore": 'M4 12a8 8 0 1 0 3-6M4 3v5h5',
+    "height": 'M4 21h16M12 17V4M8 8l4-4 4 4',
+    "pick": 'M4 20l1-4 9-9 3 3-9 9zM13 5l2-2 6 6-2 2',
+    "strength": 'M4 20v-5M10 20v-9M16 20V6M21 20V3',
+    "size": 'M4 12a8 8 0 1 0 16 0a8 8 0 1 0-16 0M8 12h8M10 9.500L7.500 12l2.500 2.500M14 9.500l2.500 2.500-2.500 2.500',
+    "edge": 'M2 19h5c5 0 5-13 10-13h5',
+    "shape": 'M3 3h9v9H3zM11 16a5 5 0 1 0 10 0a5 5 0 1 0-10 0',
+    "sidebar": 'M3 4h18v16H3zM10 4v16|M4 5h6v14H4z',
+    "footbar": 'M3 4h18v16H3zM3 14h18|M4 14h16v5H4z',
 }
 
 pieces = {}      # name: (x, y, w, h)
@@ -134,7 +148,7 @@ for i, (name, d) in enumerate(ICONS.items()):
     body = f'<path d="{lines}" fill="none" stroke="#fff" stroke-width="1.7"/>' if lines else ""
     body += f'<path d="{solid}" fill="#fff"/>' if solid else ""
     # Four rows at the top; what doesn't fit goes beside the person.
-    at = (2 + (i % 19) * 52, 2 + (i // 19) * 52) if i < 76 else (172 + (i - 76) * 52, 640)
+    at = (2 + (i % 19) * 52, 2 + (i // 19) * 52) if i < 76 else (172 + (i - 76) % 16 * 52, 640 + (i - 76) // 16 * 52)
     put("icon_" + name, *at, 48, 48, body, (24, 24))
 
 put("frame", 0, 212, 200, 200, four(
