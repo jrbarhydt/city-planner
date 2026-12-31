@@ -66,7 +66,7 @@ public sealed class KeptCount
 /// </summary>
 internal sealed class PlanKeeper(RoadPlanner planner, RoadRecipes recipes, PlannerRegistry registry, Logger log)
 {
-    private const string Key = "plans";
+    private const string Key = "plans/"; // and who it is
     private const int MaxPlans = 8;
     private const long CountEveryMs = 1_000;
     private const long ChestsEveryMs = 4_000;       // about 5 ms for 30 chests
@@ -91,7 +91,14 @@ internal sealed class PlanKeeper(RoadPlanner planner, RoadRecipes recipes, Plann
     private readonly Dictionary<EntityId, Watch> _watches = [];
     private readonly Dictionary<(EntityId Player, bool Ground), int> _built = [];
     private readonly Dictionary<EntityId, KeptPlans> _unsaved = [];
+    private readonly HashSet<string> _told = [];
     private bool _toldUnsaved;
+
+    /// <summary>Who a player is in the next session too. The tests have no characters.</summary>
+    internal Func<Player, string?> IdOf { get; set; } = p => IdFrom(p.CharacterId, p.SteamId);
+
+    /// <summary>Kiln has no Steam id for the player whose own game the world runs in, only for those who join.</summary>
+    internal static string? IdFrom(Guid character, ulong steamId) => character != Guid.Empty ? character.ToString("N") : steamId != 0 ? steamId.ToString() : null;
 
     public void Forget(EntityId player)
     {
@@ -248,6 +255,7 @@ internal sealed class PlanKeeper(RoadPlanner planner, RoadRecipes recipes, Plann
             }
         }
         var ground = plan.Ground is { } g ? new TerrainRequest(0, false, false, g.OriginX, g.OriginY, g.OriginZ, g.Width, g.Depth, g.Heights) : null;
+        log.Info($"player {player.Entity.Value}: this base has a kept plan: {chains.Count} lines, {plots.Count} plots{(ground is null ? "" : ", terrain")}");
         return chains.Count + plots.Count > 0 || ground is not null ? new KeptPlanResult(seq, chains, plots, ground) : null;
     }
 
@@ -255,18 +263,25 @@ internal sealed class PlanKeeper(RoadPlanner planner, RoadRecipes recipes, Plann
 
     private KeptPlans? Book(Player player, bool create)
     {
-        if (player.SteamId != 0)
+        if (IdOf(player) is { } id)
         {
             try
             {
-                if (create) return PlayerData.Get<KeptPlans>(player.SteamId, Key);
-                return PlayerData.TryGet<KeptPlans>(player.SteamId, Key, out var kept) ? kept : null;
+                if (!create) return WorldData.TryGet<KeptPlans>(Key + id, out var kept) ? kept : null;
+                var plans = WorldData.Get<KeptPlans>(Key + id);
+                if (_told.Add(id)) log.Info($"player {player.Entity.Value}: plans are kept with the world");
+                return plans;
             }
             catch (Exception e) when (e is KilnUnavailableException or InvalidOperationException or InvalidDataException)
             {
                 if (!_toldUnsaved) log.Warn($"plans can't be kept with this world, only until the player leaves: {e.Message}");
                 _toldUnsaved = true;
             }
+        }
+        else if (create && !_toldUnsaved)
+        {
+            log.Warn($"player {player.Entity.Value}: neither the character nor the Steam id is known, so plans are only kept until they leave");
+            _toldUnsaved = true;
         }
         if (!_unsaved.TryGetValue(player.Entity, out var book) && create) _unsaved[player.Entity] = book = new KeptPlans();
         return book;

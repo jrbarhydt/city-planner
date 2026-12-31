@@ -398,10 +398,10 @@ internal sealed partial class PlannerMode
             _mapOptionsTab = _panelsHidden || !_mapOptionsTab;
             _panelsHidden = false;
         }
-        if (ui.KeyPressed(UiKey.H, claim: true) && onMap) _panelsHidden = !_panelsHidden;
+        if (ui.KeyPressed(UiKey.H, claim: true) && onMap) SetMapSize(s, NextSize);
         if (ui.KeyPressed(UiKey.M, claim: true) && onMap) Set3DView(s, !s.View3D);
         if (ui.KeyPressed(UiKey.Q, claim: true) && Is3DViewActive(s)) _cam3D.ToggleTopDownTilt();
-        if (ui.KeyPressed(UiKey.E, claim: true)) OpenTab(NextTab);
+        if (ui.KeyPressed(UiKey.E, claim: true) && NextTab != _tab) OpenTab(NextTab);
         return true;
     }
 
@@ -484,7 +484,10 @@ internal sealed partial class PlannerMode
     private bool IsMenuOver => _partMenu is not null || _layerMenu is not null;
 
     /// <summary>Where E and a tap of View go: from the map to the details, with a plot on to its interior, and back to the map.</summary>
-    private PlannerTab NextTab => _tab == PlannerTab.Map ? DetailsTabOf(_tool) : _tab != PlannerTab.Interior && _tool == PlannerTool.Plots ? PlannerTab.Interior : PlannerTab.Map;
+    /// <summary>The ground has no parts, so the Terrain tool has only the map.</summary>
+    private bool OnlyMap => _terrainMode && _tab == PlannerTab.Map;
+
+    private PlannerTab NextTab => OnlyMap ? PlannerTab.Map : _tab == PlannerTab.Map ? DetailsTabOf(_tool) : _tab != PlannerTab.Interior && _tool == PlannerTool.Plots ? PlannerTab.Interior : PlannerTab.Map;
 
     private void OpenTab(PlannerTab tab)
     {
@@ -571,12 +574,15 @@ internal sealed partial class PlannerMode
         var x = 428f;
         // The key is on the one that it opens next.
         string KeyOf(bool isNext) => isNext ? "E" : "";
-        x += HeaderTab("H.map", x, "MAP", Icon.Map2d, onMap, KeyOf(NextTab == PlannerTab.Map), out var openMap);
+        x += HeaderTab("H.map", x, "MAP", Icon.Map2d, onMap, KeyOf(!onMap && NextTab == PlannerTab.Map), out var openMap);
         if (openMap) OpenTab(PlannerTab.Map);
-        x += HeaderTab("H.details", x, $"{ToolNoun(_tool).ToUpperInvariant()} DETAILS", Icon.Details, !onMap && _tab != PlannerTab.Interior, KeyOf(NextTab == DetailsTabOf(_tool)), out var openDetails);
-        if (openDetails) OpenTab(DetailsTabOf(_tool));
+        if (!OnlyMap)
+        {
+            x += HeaderTab("H.details", x, $"{ToolNoun(_tool).ToUpperInvariant()} DETAILS", Icon.Details, !onMap && _tab != PlannerTab.Interior, KeyOf(NextTab == DetailsTabOf(_tool)), out var openDetails);
+            if (openDetails) OpenTab(DetailsTabOf(_tool));
+        }
         // Only plots have something inside.
-        if (_tool == PlannerTool.Plots)
+        if (_tool == PlannerTool.Plots && !OnlyMap)
         {
             x += HeaderTab("H.interior", x, "PLOT INTERIOR", Icon.House, _tab == PlannerTab.Interior, KeyOf(NextTab == PlannerTab.Interior), out var openInterior);
             if (openInterior) OpenTab(PlannerTab.Interior);
@@ -1117,8 +1123,8 @@ internal sealed partial class PlannerMode
 
         var right = mapX + mapW - 8;
         right -= h;
-        if (g.IconButton("B.big", right, y, h, h, Icon.Bigmap)) _panelsHidden = !_panelsHidden;
-        g.Tooltip(_panelsHidden ? "Show the side panels" : "Hide the side panels for a bigger map", "H");
+        if (g.IconButton("B.big", right, y, h, h, _panelsHidden ? Icon.Shrink : Icon.Fullscreen)) SetMapSize(s, NextSize);
+        g.Tooltip(MapSizeNames[(int)NextSize], "H");
         right -= h + 8;
         if (g.IconButton("B.refresh", right, y, h, h, Icon.Refresh, enabled: !_scanning)) RequestFreshMap();
         g.Tooltip("Look at the base again", "R");
@@ -2095,7 +2101,7 @@ internal sealed partial class PlannerMode
             if (IsEditing) choosing.Add(Key("Del", "Delete", 3));
             if (_selectMode) choosing.Add(Key("T", "Draw", 2));
             choosing.Add(Key("M", in3D ? "2D" : "3D", 5));
-            choosing.Add(Key("H", _panelsHidden ? "Show panels" : "Big map", 4));
+            choosing.Add(SizeHint(4));
             choosing.Add(Key("Space", "Build", 2));
             choosing.Add(CloseHint());
             return choosing;
@@ -2114,7 +2120,7 @@ internal sealed partial class PlannerMode
         list.Add(Key("L", _buildLevel is null ? "Build level" : "Build level off", 7));
         if (in3D) list.Add(Key("Q", "Tilt", 6));
         list.Add(Key("M", in3D ? "2D" : "3D", 4));
-        list.Add(Key("H", _panelsHidden ? "Show panels" : "Big map", 3));
+        list.Add(SizeHint(3));
         if (_panelsHidden && HasPlanToUndo()) list.Add(Key("Z", CanUndoClear ? "Undo clear" : "Undo point", 2));
         else if (_panelsHidden && _undoCount > 0) list.Add(new Hint(null, ["Ctrl", "Z"], null, "Undo build", 2));
         list.Add(Key("Space", "Build", 1));

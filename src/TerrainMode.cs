@@ -42,7 +42,7 @@ internal sealed partial class PlannerMode
     private bool InStroke => _terrain is { InStroke: true };
 
     /// <summary>The tool's options lie on the map, and there is no panel on the left.</summary>
-    private bool TerrainBarShown => _terrainMode && config.Value.TerrainBar;
+    private bool TerrainBarShown => _terrainMode && (config.Value.TerrainBar || _panelsHidden);
 
     private TerrainTool Brush => (TerrainTool)Math.Clamp(config.Value.TerrainTool, 0, 3);
 
@@ -56,7 +56,7 @@ internal sealed partial class PlannerMode
         _pickingLevel = false;
         _picker = Picker.None;
         _terrainMode = true;
-        log.Info($"terrain tool: {(s.TerrainBar ? "large map" : "default")} view");
+        log.Info($"terrain tool: {MapSizeNames[(int)Size]}");
     }
 
     private void LeaveTerrain()

@@ -50,7 +50,7 @@ It is still being made: there is no version to download yet.
   - `WASD` or Right/Middle-drag: pan map
   - Mouse wheel: zoom around cursor
   - `Z` / `Backspace`: undo last waypoint · `C`: clear plan (`Z` brings it back) · `Ctrl` + `Z`: the same, and with nothing left to take back, or right after a part of a plan was built, it undoes the last build · `G`: toggle grid · `R`: refresh map
-  - `H`: hide or show the side panels · `O`: Map Options · `E`: Details, with a plot on to its Interior, and back to the map · `V`: straight or curved lines
+  - `H`: fullscreen map, and back; with Terrain first the Large Map View · `O`: Map Options · `E`: Details, with a plot on to its Interior, and back to the map · `V`: straight or curved lines
 - **Details page (keyboard & mouse):**
   - Drag a part, or its edge, to move or resize it · Right-drag: move the picture · Mouse wheel: zoom
   - Right-click a part: rename it with the pencil next to its name, give it a material of this style, a recent one or a favorite, duplicate or copy it, move it to the front or back, reset it to how the style had it, or delete it · Right-click an empty spot: add or paste a part there
@@ -73,7 +73,7 @@ It is still being made: there is no version to download yet.
 - **Controller:**
   - `LT` (while holding Planner Hammer): open the menu
   - `LB` / `RB`: previous / next panel, the buttons above the map included. The D-pad and left stick stay in the panel with the gold frame · `B`: back to the map, or close · `Menu`: build, or save the style on the Details page
-  - `View` (the small button left of the middle): from the map to Details, with a plot on to its Interior, and back · Hold it and point a stick: choose a tool, Select, 3D View, Big Map or Terrain, then let go
+  - `View` (the small button left of the middle): from the map to Details, with a plot on to its Interior, and back · Hold it and point a stick: choose a tool, Select, 3D View, Fullscreen Map or Terrain, then let go
   - Map: Left stick / D-pad: move the cursor · Right stick: pan, press it for the 3D view or the 2D map · `LT` / `RT`: zoom · `Y`: toggle grid
   - Map: `A`: place a point; hold it to move a point, a gate or a plot · `B`: finish road / stop editing · `X`: undo, or remove the gate under the cursor
   - Map with Select: `A`: select what is on top, again: what is below it · `Y`: list all that is there, to select one or lock it

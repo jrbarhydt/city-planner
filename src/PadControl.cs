@@ -148,7 +148,7 @@ internal sealed partial class PlannerMode
         var at = Array.IndexOf(order, _padPanel) + step + order.Length;
         if (order[at % order.Length] == PadPanel.Materials && !ChosenHasMaterial(s)) at += step;
         var next = order[at % order.Length];
-        if (next is PadPanel.Left or PadPanel.Right) _panelsHidden = false;
+        if (next == PadPanel.Right || (next == PadPanel.Left && !TerrainBarShown)) _panelsHidden = false;
         UsePanel(s, next);
     }
 
@@ -262,9 +262,9 @@ internal sealed partial class PlannerMode
                     : new("Interior", "What lies inside the plot", Icon.House, GameLook.Trim, false, () => OpenTab(PlannerTab.Interior))
                 : s.View3D ? new("2D Map", "The drawn map", Icon.Map2d, GameLook.Trim, false, onMap ? () => Set3DView(s, false) : null)
                 : new("3D View", "Your base from above", Icon.View3d, GameLook.Trim, false, onMap && BirdsEyeCamera.Available ? () => Set3DView(s, true) : null),
-            new(_panelsHidden ? "Show Panels" : "Big Map", _panelsHidden ? "Brings the sides back" : "Hides the sides", Icon.Bigmap, GameLook.Trim, false, onMap ? () =>
+            new(MapSizeNames[(int)NextSize], NextSize switch { MapSize.Large => "Hides the left side", MapSize.Fullscreen => "Hides the sides", _ => "Brings the sides back" }, _panelsHidden ? Icon.Shrink : Icon.Fullscreen, GameLook.Trim, false, onMap ? () =>
             {
-                _panelsHidden = !_panelsHidden;
+                SetMapSize(s, NextSize);
                 _padPanel = PadPanel.Middle;
             } : null),
             new("Terrain", onMap && _terrainMode ? "In use now" : "Shape the ground", Icon.Terrain, TerrainColor, onMap && _terrainMode, () =>
@@ -306,7 +306,7 @@ internal sealed partial class PlannerMode
         if (off) return true;
         if (!open)
         {
-            OpenTab(NextTab);
+            if (NextTab != _tab) OpenTab(NextTab);
         }
         else if (chosen >= 0)
         {
@@ -554,7 +554,7 @@ internal sealed partial class PlannerMode
             list.Add(Pad(UiPadButton.FaceRight, IsListOver ? "Close the list" : "Back to the map", 0));
         }
         list.Add(Pad(UiPadButton.ShoulderLeft, "Other panels", 0, UiPadButton.ShoulderRight));
-        list.Add(Pad(UiPadButton.View, NextTab switch { PlannerTab.Map => "Map, hold for tools", PlannerTab.Interior => "Interior, hold for tools", _ => "Details, hold for tools" }, 1));
+        list.Add(Pad(UiPadButton.View, NextTab switch { _ when OnlyMap => "Hold for tools", PlannerTab.Map => "Map, hold for tools", PlannerTab.Interior => "Interior, hold for tools", _ => "Details, hold for tools" }, 1));
         list.Add(Pad(UiPadButton.Menu, onMap ? "Build" : "Save", 0));
         return list;
     }

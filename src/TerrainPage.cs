@@ -85,12 +85,36 @@ internal sealed partial class PlannerMode
         if (_pickingHeight && _menuPad) UsePanel(s, PadPanel.Middle);
     }
 
-    private void SwitchTerrainBar(PlannerClientConfig s)
+    // ---- how large the map is ----
+
+    /// <summary>Large leaves out the left side, which only the Terrain tool can do without: its options lie on the map then.</summary>
+    private enum MapSize { Default, Large, Fullscreen }
+
+    private static readonly string[] MapSizeNames = ["Default View", "Large Map View", "Fullscreen Map"];
+
+    private MapSize Size => _panelsHidden ? MapSize.Fullscreen : TerrainBarShown ? MapSize.Large : MapSize.Default;
+
+    private MapSize NextSize => Size switch
     {
-        s.TerrainBar = !s.TerrainBar;
-        if (!s.TerrainBar) _panelsHidden = false; // the side has the options now
-        SaveConfigLater();
-        log.Info($"terrain tool: {(s.TerrainBar ? "large map" : "default")} view");
+        MapSize.Fullscreen => MapSize.Default,
+        MapSize.Default when _terrainMode => MapSize.Large,
+        _ => MapSize.Fullscreen,
+    };
+
+    private void SetMapSize(PlannerClientConfig s, MapSize size)
+    {
+        _panelsHidden = size == MapSize.Fullscreen;
+        if (_terrainMode && !_panelsHidden && s.TerrainBar != (size == MapSize.Large))
+        {
+            s.TerrainBar = !s.TerrainBar;
+            SaveConfigLater();
+        }
+        log.Info($"map: {MapSizeNames[(int)size]}");
+    }
+
+    private void SwitchOptions(PlannerClientConfig s, MapSize size)
+    {
+        SetMapSize(s, size);
         if (_menuPad) UsePanel(s, PadPanel.Left);
     }
 
@@ -129,7 +153,7 @@ internal sealed partial class PlannerMode
         y += 13;
         foreach (var option in BrushShape(s)) DrawTerrainRow(s, option, ref y);
 
-        if (g.Button("T.layout", LeftX, last, LeftW, 44, "Large Map View", icon: Icon.Fullscreen)) SwitchTerrainBar(s);
+        if (g.Button("T.layout", LeftX, last, LeftW, 44, "Large Map View", icon: Icon.Fullscreen)) SwitchOptions(s, MapSize.Large);
         g.Tooltip("Moves these options onto the map");
     }
 
@@ -179,7 +203,7 @@ internal sealed partial class PlannerMode
             if (g.Toggle($"T.tool.{i}", x, y + pad, each, high - pad * 2, BrushIcons[i], BrushNames[i], (int)Brush == i)) TakeBrush(s, (TerrainTool)i);
             g.Tooltip(BrushTips[i]);
         }
-        if (g.IconButton("T.layout", x, y + pad, 40, high - pad * 2, Icon.Shrink)) SwitchTerrainBar(s);
+        if (g.IconButton("T.layout", x, y + pad, 40, high - pad * 2, Icon.Shrink)) SwitchOptions(s, MapSize.Default);
         g.Tooltip("Default View");
 
         List<TerrainOption> options = [.. BrushOptions(s), .. BrushShape(s)];
@@ -449,6 +473,8 @@ internal sealed partial class PlannerMode
         };
     }
 
+    private Hint SizeHint(int rank) => new(null, ["H"], null, NextSize switch { MapSize.Large => "Large map", MapSize.Fullscreen => "Fullscreen map", _ => "Default view" }, rank);
+
     private List<Hint> TerrainKeyHints(PlannerClientConfig s, bool in3D)
     {
         static Hint Key(string key, string label, int rank) => new(null, [key], null, label, rank);
@@ -466,7 +492,7 @@ internal sealed partial class PlannerMode
         list.Add(new Hint(null, ["W", "A", "S", "D"], null, "Pan", 8));
         if (CanUndoTerrain) list.Add(Key("Z", TerrainSteps > 0 ? "Undo step" : "Undo clear", 2));
         list.Add(Key("M", in3D ? "2D" : "3D", 5));
-        list.Add(Key("H", _panelsHidden ? "Show panels" : "Big map", 6));
+        list.Add(SizeHint(6));
         list.Add(Key("Space", "Build", 1));
         list.Add(CloseHint());
         return list;
