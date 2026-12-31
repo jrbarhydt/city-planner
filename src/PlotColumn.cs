@@ -19,16 +19,18 @@ internal sealed class PlotColumn
     public int CheckLo, CheckHi;
 
     private int _minY, _maxY, _deepest;
+    private bool _hangs;
     private Func<int, bool> _solid = null!;
 
     /// <param name="solid">Whether a cell between <paramref name="minY"/> and <paramref name="maxY"/> has ground or a building in it now.</param>
     /// <param name="deepest">How far down the space under it gets filled.</param>
-    public void Build(PlotColumnEntry col, PlotProfile p, int minY, int maxY, Func<int, bool> solid, int deepest = RoadGeometry.MaxEmbankmentCells)
+    /// <param name="hangs">A pond in a plot that isn't filled down to the ground.</param>
+    public void Build(PlotColumnEntry col, PlotProfile p, int minY, int maxY, Func<int, bool> solid, int deepest = RoadGeometry.MaxEmbankmentCells, bool hangs = false)
     {
         Cells.Clear();
         CarveLo = WaterLo = CheckLo = int.MaxValue;
         CarveHi = WaterHi = CheckHi = int.MinValue;
-        (_minY, _maxY, _solid, _deepest) = (minY, maxY, solid, deepest);
+        (_minY, _maxY, _solid, _deepest, _hangs) = (minY, maxY, solid, deepest, hangs);
 
         if (col.Part == PlotPart.Pond)
         {
@@ -136,7 +138,9 @@ internal sealed class PlotColumn
                 var full = y < top || MaterialAt(y - 1) >= 128;
                 Put(y, MaterialAt(y), full ? (byte)255 : (byte)Math.Clamp((int)MathF.Round(136f + (col.SurfaceY + 1 - top) * 119f), 136, 255));
             }
-            FillDown(col.Low - 1, Block(Fill.PondBed));
+            if (p.FillPadToGround) FillDown(col.Low - 1, Block(Fill.PondBed));
+            else
+                for (var y = col.Low - 1; y >= PadBottom(pad, p) - p.FoundationCells; y--) Put(y, p.EffectiveFoundationMaterial);
             for (var y = top + 1; y <= pad || y < col.Level; y++) Set(y, 0, 0);
             if (col.IsLaidWater) (WaterLo, WaterHi) = (Math.Max(_minY, top + 1), Math.Min(_maxY + 1, col.Level));
             if (p.CarvePadAbove) Clear(pad + 1, pad + PlotGeometry.HeadroomCells(p));
@@ -168,9 +172,11 @@ internal sealed class PlotColumn
         Clear(Math.Max(col.PadY, col.PartTop) + 1, col.PadY + parts[^1].To + 1);
     }
 
+    private static int PadBottom(int top, PlotProfile p) => top - Math.Clamp(p.PadThicknessCells, 1, 4) + 1;
+
     private void Pad(int top, PlotProfile p)
     {
-        var bottom = top - Math.Clamp(p.PadThicknessCells, 1, 4) + 1;
+        var bottom = PadBottom(top, p);
         for (var y = bottom; y <= top; y++) Put(y, p.EffectivePadMaterial);
         var under = bottom - p.FoundationCells;
         for (var y = under; y < bottom; y++) Put(y, p.EffectiveFoundationMaterial);
@@ -261,6 +267,7 @@ internal sealed class PlotColumn
     /// <summary>From here down to the ground.</summary>
     private void FillDown(int y, byte material)
     {
+        if (_hangs) return;
         for (var end = Math.Max(_minY, y - _deepest + 1); y >= end; y--)
         {
             if (y > _maxY || Cells.ContainsKey(y)) continue;

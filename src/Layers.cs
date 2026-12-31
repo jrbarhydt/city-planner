@@ -337,7 +337,9 @@ internal sealed partial class PlannerMode
         _clicked = OpenUnder();
         var height = LevelAt(_under, x, z);
         if (_under.Count == 0 && height is null) return;
-        _layerMenu = new LayerMenu([.. _under], at / _g.K + new Vector2(6, 6), height);
+        var menu = new LayerMenu([.. _under], at / _g.K + new Vector2(6, 6), height);
+        if (_under.Count == 0 && LevelThings(menu).Count == 0) return;
+        _layerMenu = menu;
         _layerMenuBox = default;
         _layerInMenu = null;
         _g.WantFocus(_under.Count > 0 ? "A.row.0" : "A.do.0");
@@ -356,7 +358,8 @@ internal sealed partial class PlannerMode
     {
         if (_layerMenu is not { } menu) return;
         var gone = menu.Layers.RemoveAll(l => ItemOf(l) is null);
-        if (menu.Layers.Count == 0 && (gone > 0 || menu.At is null))
+        var things = LevelThings(menu);
+        if (menu.Layers.Count == 0 && (gone > 0 || things.Count == 0))
         {
             CloseLayerMenu();
             return;
@@ -365,7 +368,6 @@ internal sealed partial class PlannerMode
         var ui = g.Ui;
         const float w = LayerMenuW, rowH = 46;
         const float doH = 38;
-        var things = LevelThings(menu);
         var top = menu.Layers.Count > 0 ? 46 + menu.Layers.Count * rowH : 0;
         var h = top + (things.Count > 0 ? 34 + things.Count * doH : 0) + 6;
         var x = Math.Clamp(menu.Spot.X, 12, _w - w - 12);

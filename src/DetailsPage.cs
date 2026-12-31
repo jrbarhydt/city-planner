@@ -1306,7 +1306,10 @@ internal sealed partial class PlannerMode
         }
         CancelCutawayDrag();
         var plot = from.Plot!.Clone();
-        if (tool == PlannerTool.Plots && PlotProfile.FromConfig(s) is { Pond: { } pond } now) (plot.Pond, plot.Interior) = (pond, now.Interior);
+        // What lies in the plot is changed on its own page, so it stays.
+        var now = PlotProfile.FromConfig(s);
+        if (tool == PlannerTool.Plots && now.Pond is { } pond) (plot.Pond, plot.Interior) = (pond, now.Interior);
+        if (tool == PlannerTool.Plots && now.Layout is { } layout) (plot.Pond, plot.Layout, plot.PadMaterial, plot.Interior) = (null, layout.Clone(), now.PadMaterial, now.Interior);
         ApplyDraft(s, new(tool, null, plot), name: from.FullName);
         if (from.Variant.Own is not null) EnsureSelectedMaterialAllowed();
     }

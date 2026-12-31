@@ -111,6 +111,13 @@ internal sealed partial class PlannerMode
             p.StyleName = Now(PlannerTool.Plots, p.StyleName);
             p.Profile.Interior = Now(PlannerTool.Interiors, p.Profile.Interior);
         }
+        if (tool == PlannerTool.Interiors)
+            Replace(s.CustomPlotPresets, _ => true, kept =>
+            {
+                if (!PlotPreset.TryParse(kept, 0, out var saved) || Now(tool, saved!.Profile.Interior) is var inside && inside == saved.Profile.Interior) return kept;
+                saved.Profile.Interior = inside;
+                return saved.Format();
+            });
         FollowRenames(s, _networkItems);
         _nameTyped = false;
         SaveConfigLater();

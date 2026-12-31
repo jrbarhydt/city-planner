@@ -193,7 +193,7 @@ internal sealed class MapNamePictures : IDisposable
     }
 
     private readonly Dictionary<string, Made> _made = [];
-    private readonly Dictionary<object, Made> _shown = new(ReferenceEqualityComparer.Instance); // what each piece has on the map
+    private readonly Dictionary<object, (Made Made, ulong At)> _shown = new(ReferenceEqualityComparer.Instance); // what each piece has on the map, and when it last was there
     private bool _tried;
 
     public MapLetters? Letters
@@ -220,8 +220,10 @@ internal sealed class MapNamePictures : IDisposable
             _made[key] = made = new(Ui.LoadImage(PngEncoder.EncodeRgba(w, h, pixels)), x, y, w, h) { MadeAt = now };
         }
         made.UsedAt = now;
-        if (now - made.MadeAt <= Ready && _shown.TryGetValue(piece, out var last)) (made = last).UsedAt = now;
-        else _shown[piece] = made;
+        if (now - made.MadeAt <= Ready && _shown.TryGetValue(piece, out var last)) (made = last.Made).UsedAt = now;
+        if (_shown.Count >= Most * 2)
+            foreach (var gone in _shown.Where(p => p.Value.At + StillShown < now).Select(p => p.Key).ToList()) _shown.Remove(gone);
+        _shown[piece] = (made, now);
         if (made.Image is { } image)
             g.Picture(image, (MathF.Round(middle.X) + made.X) / g.K, (MathF.Round(middle.Y) + made.Y) / g.K, made.W / g.K, made.H / g.K);
     }
@@ -234,7 +236,7 @@ internal sealed class MapNamePictures : IDisposable
             if (made.UsedAt + StillShown > now) continue;
             made.Image?.Dispose();
             _made.Remove(key);
-            foreach (var piece in _shown.Where(s => s.Value == made).Select(s => s.Key).ToList()) _shown.Remove(piece);
+            foreach (var piece in _shown.Where(s => s.Value.Made == made).Select(s => s.Key).ToList()) _shown.Remove(piece);
         }
     }
 

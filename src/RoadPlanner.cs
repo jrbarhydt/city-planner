@@ -696,6 +696,9 @@ internal sealed partial class RoadPlanner(
         // A plan as the game's own screens make it lies on the map. This also keeps the sums below within bounds.
         if (PointsOf(chains, plots).Any(p => p.CellX < 0 || p.CellZ < 0 || p.CellX >= grid.CellsX || p.CellZ >= grid.CellsZ))
             return Error("Part of the plan lies outside the world.", creative);
+        // One far too large isn't measured, that could take forever. A curve can stay well inside of its handles.
+        if (!IsInBounds(chains, plots, MaxSpanCells * 2))
+            return Error("Planned blueprint spans too large an area for a single build.", creative);
 
         var drainingMats = new List<string>();
         void NoteDrain(byte material)
@@ -1918,11 +1921,12 @@ internal sealed partial class RoadPlanner(
             {
                 bool IsFilled(int y) => voxels[colOffset + (y - minY) * spanX] is var old && (IsSolid(old) || old.IsBuilding);
                 int DeepestFill(PlotColumnEntry of) => plots[of.PlotIndex].Level is null ? RoadGeometry.MaxEmbankmentCells : RoadGeometry.DeepestFillCells;
+                bool HangsInAir(PlotColumnEntry of) => of.Inner && !plots[of.PlotIndex].Profile.FillPadToGround;
                 // The plot that a pond lies in comes first, as if it had been there before.
                 if (plotFp.UnderPonds?.TryGetValue((cx, cz), out var uCol) == true)
                 {
                     plotUnderSlot = -(uCol.PlotIndex + 1);
-                    plotColumn.Build(uCol, uCol.ProfileIn(plots), minY, maxY, IsFilled, DeepestFill(uCol));
+                    plotColumn.Build(uCol, uCol.ProfileIn(plots), minY, maxY, IsFilled, DeepestFill(uCol), HangsInAir(uCol));
                     plotUnderByY = [];
                     foreach (var (y, (material, fill)) in plotColumn.Cells)
                     {
@@ -1938,7 +1942,7 @@ internal sealed partial class RoadPlanner(
                 var overCanal = pCol is { InsidePlot: true, Part: PlotPart.None or PlotPart.Laid or PlotPart.Walk } && canals.Contains((cx, cz));
                 plotColumn.Build(pCol, pCol.ProfileIn(plots), minY, maxY, y =>
                     here is null ? IsFilled(y) && !(overCanal && shared[colOffset + (y - minY) * spanX])
-                    : here.TryGetValue(y, out var made) ? IsSolid(made) : IsFilled(y) && !(y >= plotUnderLo && y <= plotUnderHi), DeepestFill(pCol));
+                    : here.TryGetValue(y, out var made) ? IsSolid(made) : IsFilled(y) && !(y >= plotUnderLo && y <= plotUnderHi), DeepestFill(pCol), HangsInAir(pCol));
                 if (overCanal)
                 {
                     // Only what the plot has below the canal's bed.
@@ -2449,7 +2453,7 @@ internal sealed partial class RoadPlanner(
             pads ??= PlotGeometry.RasterizeMulti([.. plots.Select(p => p.Profile.IsPond ? new PlannedPlot(p.Profile, new PlotShape(false)) : p)], (_, _) => 0f).Columns;
             var columns = PlotGeometry.RasterizeMulti([pond], (_, _) => 0f).Columns;
             if (columns.Count == 0 || !columns.Keys.All(key => pads.TryGetValue(key, out var pad) && pad.InsidePlot)) continue;
-            found.Add((new PlannedPlot(pond.Profile, pond.Shape, pond.StyleName, item.EntryId), pads[columns.Keys.First()].PlotIndex));
+            found.Add((new PlannedPlot(pond.Profile, pond.Shape, pond.StyleName, item.EntryId) { Name = pond.Name }, pads[columns.Keys.First()].PlotIndex));
         }
         return found;
     }

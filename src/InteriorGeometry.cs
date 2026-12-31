@@ -652,7 +652,11 @@ internal sealed partial class InteriorGeometry
             if (place < 0) continue;
             var step = from < 0 ? -by : by;
             whole[i] = true;
-            for (var n = 0; n < wide; n++) whole[i] &= room[i + (n - place) * step];
+            for (var n = 0; n < wide; n++)
+            {
+                var j = i + (n - place) * step;
+                whole[i] &= j >= 0 && j < room.Length && room[j];
+            }
         }
         return cells.FindAll(i =>
         {

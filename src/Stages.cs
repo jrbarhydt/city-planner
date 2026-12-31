@@ -67,12 +67,12 @@ internal sealed partial class RoadPlanner
         chains.SelectMany(c => c.Chain.Points.Concat(c.Chain.Controls.OfType<RoadPoint>())).Concat(plots.SelectMany(p => p.Shape.Points));
 
     /// <summary>False for a plan too large to be built. Measuring that could take forever, so it's left to the evaluation to refuse it.</summary>
-    private static bool IsInBounds(List<PlannedChain> chains, List<PlannedPlot> plots)
+    private static bool IsInBounds(List<PlannedChain> chains, List<PlannedPlot> plots, int most = MaxSpanCells)
     {
         long minX = long.MaxValue, maxX = long.MinValue, minZ = long.MaxValue, maxZ = long.MinValue;
         foreach (var p in PointsOf(chains, plots))
             (minX, maxX, minZ, maxZ) = (Math.Min(minX, p.CellX), Math.Max(maxX, p.CellX), Math.Min(minZ, p.CellZ), Math.Max(maxZ, p.CellZ));
-        return maxX - minX < MaxSpanCells && maxZ - minZ < MaxSpanCells;
+        return maxX - minX < most && maxZ - minZ < most;
     }
 
     private static PlannedItems PlanOf(BlueprintBuildRequest req) =>

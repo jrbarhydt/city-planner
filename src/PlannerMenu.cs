@@ -119,6 +119,7 @@ internal sealed partial class PlannerMode
             _picker = Picker.None;
             _viewMenuOpen = false;
             _partMenu = null;
+            _pieceNaming = null;
             CloseLayerMenu();
             _selectMode = _altDown = _layersWanted = false;
             _typing = null;

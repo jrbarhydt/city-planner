@@ -60,7 +60,6 @@ internal sealed partial class PlannerMode
         list.AddRange(inOrder);
     }
 
-    /// <summary>A block's name, and its biomes while there is a filter for them.</summary>
     /// <summary>The name of the material drawn last, and its biomes while those are gone through.</summary>
     private void TellMaterial(byte material)
     {

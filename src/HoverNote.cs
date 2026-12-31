@@ -27,10 +27,13 @@ internal sealed partial class GameLook
     public void Tooltip(string text, string key = "", string title = "", bool beside = false)
     {
         if (_lastId.Length == 0 || text.Length == 0) return;
-        if (Pad ? At.Length == 0 || !IsPartOf(_lastId, At) : _hoveredId != _lastId) return;
+        if (Pad ? !IsAt(_lastId) : _hoveredId != _lastId) return;
         var (x, y, w, h) = _lastPlace;
         _note = new(_lastId, x, y, w, h, title, text, key, [], -1, -1, "", beside || title.Length > 0);
     }
+
+    /// <summary>Whether the focus is on this control, or on the option's row that it is in. A button that only lies in another one has its own.</summary>
+    private bool IsAt(string id) => At.Length > 0 && (id == At || (_row == At && IsPartOf(id, At)));
 
     /// <summary>What something of more than one part is for: the same wherever the pointer is on it. After its parts.</summary>
     public void TipArea(string id, float x, float y, float w, float h, string text, string key = "") =>
@@ -50,7 +53,7 @@ internal sealed partial class GameLook
         if (Inert) return;
         if (Pad)
         {
-            if (At.Length > 0 && (IsPartOf(At, note.Id) || IsPartOf(note.Id, At))) _note = note;
+            if (IsAt(note.Id) || (At.Length > 0 && IsPartOf(At, note.Id))) _note = note;
             return;
         }
         Place(Px(note.X), Px(note.Y));

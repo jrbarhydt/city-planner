@@ -336,7 +336,7 @@ internal sealed partial class PlannerMode
         if (padY && onMap && IsChoosing && _padPanel == PadPanel.Middle) _layersWanted = true;
         else if (padY && onMap && !PadMarksFavorite()) Flip(s.GridEnabled, v => s.GridEnabled = v);
         if (ui.KeyPressed(UiKey.G, claim: true)) Flip(s.GridEnabled, v => s.GridEnabled = v);
-        if (ui.KeyPressed(UiKey.L, claim: true) && onMap && !_building && !IsDraggingHandle) ToggleBuildLevel(s);
+        if (ui.KeyPressed(UiKey.L, claim: true) && onMap && !IsListOpen && !_building && !IsDraggingHandle) ToggleBuildLevel(s);
         if (ui.KeyPressed(UiKey.T, claim: true) && onMap && !IsDraggingHandle) SetSelectMode(s, !_selectMode);
         if (padX && !onMap)
         {

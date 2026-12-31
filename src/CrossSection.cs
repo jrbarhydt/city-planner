@@ -85,6 +85,7 @@ internal sealed partial class PlannerMode
         _cutDragMirroredSide = false;
         _cutDragGroup.Clear();
         _cutPanning = false;
+        _pieceDrag = null;
     }
 
     private bool IsChosen(int part) => part == _part || _alsoParts.Contains(part);

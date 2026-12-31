@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using Kiln;
 
 namespace CityPlanner;
@@ -1635,16 +1636,27 @@ internal sealed partial class PlannerMode(
     private static Func<int, int, float?> Lowered(DecodedMap map, Dictionary<(int X, int Z), float> by) =>
         by.Count == 0 ? map.SampleWorldSurfaceCellY : (x, z) => map.SampleWorldSurfaceCellY(x, z) - by.GetValueOrDefault((x, z));
 
-    /// <summary>Adds how high the posts, arches and roof of a built road stand above the road itself, and those in a plot above its floor.</summary>
-    private static void AddRoof(Dictionary<(int X, int Z), float> lift, BuiltNetworkItem item)
+    private readonly ConditionalWeakTable<object, Dictionary<(int X, int Z), float>> _roofsOfBuilt = [];
+
+    /// <summary>Adds how high the posts, arches and roof of a built road stand above the road itself, and those in a plot above its floor.
+    /// Kept for each, as every change to the plan asks for all of them.</summary>
+    private void AddRoof(Dictionary<(int X, int Z), float> lift, BuiltNetworkItem item)
     {
+        if (item.Plot is not { Profile.HasRoofs: true } && !(item.Chain is { } road && road.Profile.Boxes.Exists(road.Profile.StandsOnRoad))) return;
+        foreach (var (key, above) in _roofsOfBuilt.GetValue((object?)item.Plot ?? item.Chain!, _ => RoofOf(item))) lift[key] = above;
+    }
+
+    private static Dictionary<(int X, int Z), float> RoofOf(BuiltNetworkItem item)
+    {
+        var lift = new Dictionary<(int X, int Z), float>();
         if (item.Plot is { Profile.HasRoofs: true } plot && PlotGeometry.RasterizeMulti([plot], (_, _) => 0f).Columns is { } floor)
             foreach (var (key, at) in floor)
                 if (at.Over is { } over) lift[key] = over[^1].To - at.FloorTop;
         if (item.Chain is not { } road || !road.Profile.Boxes.Exists(road.Profile.StandsOnRoad) ||
-            PartSpans.Lay(RoadGeometry.RasterizeMulti([road], (_, _) => 0f), [road]).Columns is not { } columns) return;
+            PartSpans.Lay(RoadGeometry.RasterizeMulti([road], (_, _) => 0f), [road]).Columns is not { } columns) return lift;
         foreach (var (key, col) in columns)
             if (PartSpans.RoofOver(road.Profile, col.Primary) is > 0 and var above) lift[key] = above;
+        return lift;
     }
 
     private (DecodedMap Map, object Items, Func<int, int, float?> At)? _roadSurface;

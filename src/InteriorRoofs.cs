@@ -21,7 +21,16 @@ internal sealed partial class InteriorGeometry
 
     private static bool IsInTheWay(InteriorPiece p) => p is { Kind: PieceKind.Roof, Sides: not RoofSides.Posts };
 
-    private List<FloorBox> Apart(List<FloorBox> boxes, int k) => boxes.FindAll(b => !_roofs.Any(r => r.Key != k && r.Value.Exists(Grown(b, BetweenRoofs).Meets)));
+    private static bool Touches(List<FloorBox> others, FloorBox b) => others.Exists(Grown(b, BetweenRoofs).Meets);
+
+    /// <summary>Those that have room beside the roofs of other pieces, and beside each other.</summary>
+    private List<FloorBox> Apart(List<FloorBox> boxes, int k)
+    {
+        var kept = new List<FloorBox>();
+        foreach (var b in boxes)
+            if (!_roofs.Any(r => r.Key != k && Touches(r.Value, b)) && !Touches(kept, b)) kept.Add(b);
+        return kept;
+    }
 
     /// <summary>The roofs that have a place of their own. If one has no room beside another, all of them get smaller first.</summary>
     private void PlanRoofs()
@@ -29,7 +38,7 @@ internal sealed partial class InteriorGeometry
         var own = new List<int>();
         for (var k = 0; k < _layout.Pieces.Count; k++)
             if (_layout.Pieces[k] is { Kind: PieceKind.Roof, Hidden: false } p && p[PieceNumber.Over] == 0) own.Add(k);
-        var most = own.Count > 1 ? _room / 2 : 0;
+        var most = own.Count > 1 || own.Exists(k => _layout.Pieces[k].Place != PiecePlace.Middle) ? _room / 2 : 0;
         for (var smaller = 0; !Plan(smaller, isLast: false); smaller += 2)
         {
             if (smaller <= most) continue;
@@ -85,19 +94,33 @@ internal sealed partial class InteriorGeometry
             Note(k, "what it stands over isn't here");
             return [];
         }
-        var boxes = new List<FloorBox>();
-        foreach (var (_, box) in under)
-            for (var room = p[PieceNumber.Around]; room >= 0; room--)
-            {
-                var b = Grown(box, room);
-                if (Math.Min(b.Width, b.Depth) < LeastOver) break;
-                if (b.X < 1 || b.Z < 1 || b.X + b.Width >= _w || b.Z + b.Depth >= _h || !In(b).All(i => _free[i] && !_taken[i])) continue;
-                boxes.Add(b);
-                break;
-            }
+        // With less room around each where they would touch.
+        List<FloorBox> boxes = [];
+        for (var most = p[PieceNumber.Around]; most >= 0; most--)
+        {
+            var fewer = WithRoom(most);
+            if (most < p[PieceNumber.Around] && fewer.Count < boxes.Count) break;
+            boxes = fewer;
+            if (!boxes.Where((b, i) => Touches(boxes[..i], b)).Any()) break;
+        }
         var kept = Apart(boxes, k);
         if (kept.Count == 0) Note(k, boxes.Count > 0 ? "no room beside the other roofs" : "no room around it");
         return kept;
+
+        List<FloorBox> WithRoom(int most)
+        {
+            var found = new List<FloorBox>();
+            foreach (var (_, box) in under)
+                for (var room = most; room >= 0; room--)
+                {
+                    var b = Grown(box, room);
+                    if (Math.Min(b.Width, b.Depth) < LeastOver) break;
+                    if (b.X < 1 || b.Z < 1 || b.X + b.Width >= _w || b.Z + b.Depth >= _h || !In(b).All(i => _free[i] && !_taken[i])) continue;
+                    found.Add(b);
+                    break;
+                }
+            return found;
+        }
     }
 
     // ---- a covered building ----
@@ -320,7 +343,7 @@ internal sealed partial class InteriorGeometry
                 var i = along ? (box.Z + n) * _w + box.X + (atEnd ? box.Width - 1 : 0) : (box.Z + (atEnd ? box.Depth - 1 : 0)) * _w + box.X + n;
                 var from = beam + 1;
                 if (p is { Roof: RoofKind.Vault, Sides: not RoofSides.Walls } && MathF.Abs(n + 0.5f - length / 2f) / inner is var u and < 1) from += (int)MathF.Round(rise * MathF.Sqrt(1 - u * u));
-                Stand(i, from, roof[i] - 1, Fill.House);
+                if (roof.TryGetValue(i, out var top)) Stand(i, from, top - 1, Fill.House);
             }
     }
 
