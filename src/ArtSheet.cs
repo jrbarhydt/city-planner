@@ -130,6 +130,6 @@ internal static class Icon
     public static readonly ArtPiece Size = new(328, 692, 48, 48);
     public static readonly ArtPiece Edge = new(380, 692, 48, 48);
     public static readonly ArtPiece Shape = new(432, 692, 48, 48);
-    public static readonly ArtPiece Sidebar = new(484, 692, 48, 48);
-    public static readonly ArtPiece Footbar = new(536, 692, 48, 48);
+    public static readonly ArtPiece Fullscreen = new(484, 692, 48, 48);
+    public static readonly ArtPiece Shrink = new(536, 692, 48, 48);
 }

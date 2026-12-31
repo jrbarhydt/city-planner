@@ -161,7 +161,7 @@ public sealed class PlannerClientConfig
     [Comment("Pin the shopping list: it stays on the screen without the Planner Hammer in your hand too, until the plan is built or cleared.")]
     public bool PinShoppingList { get; set; }
 
-    [Comment("Show the Terrain tool's options in a bar on the map instead of the panel on the left.")]
+    [Comment("The Terrain tool's Large Map View: its options are in a bar on the map instead of the panel on the left.")]
     public bool TerrainBar { get; set; }
 
     [Comment("The Terrain tool's brush used last: 0 = Raise, 1 = Level, 2 = Smooth, 3 = Restore.")]

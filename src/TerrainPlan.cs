@@ -281,7 +281,7 @@ internal sealed class TerrainPlan
     public void TakeOver(TerrainPlan old)
     {
         old.Cancel();
-        if (old.OriginX != OriginX || old.OriginZ != OriginZ || old.Width != Width || old.Depth != Depth || old.Steps.Count == 0) return;
+        if (!old.IsOf(this) || old.Steps.Count == 0) return;
         for (var i = 0; i < Now.Length; i++)
             if (old.IsChanged(i) && !Keep[i]) Now[i] = MathF.Abs(old.Now[i] - Ground[i]) <= Least ? Ground[i] : old.Now[i];
         foreach (var step in old.Steps)
@@ -296,6 +296,30 @@ internal sealed class TerrainPlan
         }
         Count();
         if (IsEmpty) Steps.Clear();
+    }
+
+    /// <summary>Both are for the same base.</summary>
+    public bool IsOf(TerrainPlan other) => OriginX == other.OriginX && OriginZ == other.OriginZ && Width == other.Width && Depth == other.Depth;
+
+    /// <summary>Takes heights that were kept, as one step. False when they change nothing here.</summary>
+    public bool Take(TerrainRequest kept)
+    {
+        Cancel();
+        var heights = kept.Heights();
+        var columns = new List<int>();
+        var before = new List<float>();
+        for (var k = 0; k < heights.Length; k++)
+        {
+            if (heights[k] is not { } height || At(kept.OriginX + k % kept.Width, kept.OriginZ + k / kept.Width) is not (>= 0 and var i) || Keep[i]) continue;
+            if (MathF.Abs(height - Ground[i]) <= Least) continue;
+            columns.Add(i);
+            before.Add(Now[i]);
+            Now[i] = height;
+        }
+        if (columns.Count == 0) return false;
+        Steps.Add(new TerrainStep(TerrainTool.Restore, "Planned before", [.. columns], [.. before]));
+        Count();
+        return true;
     }
 
     /// <summary>The bounds of what is changed, as places in the arrays. Null when nothing is.</summary>

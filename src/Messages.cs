@@ -514,6 +514,11 @@ public sealed record TerrainRequest(
         return new(seq, build, giveBackToChests, plan.OriginX + x0, plan.OriginY, plan.OriginZ + z0, width, depth, BaseScanner.Compress(raw));
     }
 
+    /// <summary>Nothing is planned any more, so the server keeps nothing either.</summary>
+    internal static TerrainRequest Nothing(uint seq) => new(seq, false, false, 0, 0, 0, 0, 0, []);
+
+    internal bool IsNothing => Width == 0;
+
     /// <summary>The height of each column in world cells, null where nothing changes. Empty when it can't be read.</summary>
     internal float?[] Heights()
     {
@@ -778,17 +783,20 @@ public sealed record BlueprintPreviewRequest(
 }
 
 /// <summary>Server to player: the plan kept for this base. Comes before the map that was asked for with this number.</summary>
-public sealed record KeptPlanResult(uint Seq, List<PlannedChain> Chains, List<PlannedPlot> Plots) : INetMessage<KeptPlanResult>
+/// <param name="Ground">What was planned with the Terrain tool.</param>
+public sealed record KeptPlanResult(uint Seq, List<PlannedChain> Chains, List<PlannedPlot> Plots, TerrainRequest? Ground = null) : INetMessage<KeptPlanResult>
 {
     public void Encode(NetWriter w)
     {
         w.UInt32(Seq);
         BlueprintWire.WritePlannedChains(w, Chains);
         BlueprintWire.WritePlannedPlots(w, Plots);
+        w.Bool(Ground is not null);
+        Ground?.Encode(w);
     }
 
     public static KeptPlanResult Decode(ref NetReader r) =>
-        new(r.UInt32(), BlueprintWire.ReadPlannedChains(ref r), BlueprintWire.ReadPlannedPlots(ref r));
+        new(r.UInt32(), BlueprintWire.ReadPlannedChains(ref r), BlueprintWire.ReadPlannedPlots(ref r), r.Bool() ? TerrainRequest.Decode(ref r) : null);
 }
 
 /// <summary>An item there isn't enough of for the plan.</summary>

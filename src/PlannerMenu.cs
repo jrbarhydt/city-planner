@@ -155,6 +155,7 @@ internal sealed partial class PlannerMode
             CancelCutawayDrag();
             // The server keeps the plan as it last saw it.
             if (_previewDueMs != 0 && !_clearPlanOnNextFrame && !_awaitingOpenScan) SendPreview();
+            if (!_awaitingOpenScan && !_dropTerrain && _terrain is { } ground) AskForTerrain(ground, atOnce: true);
             if (_configDirty)
             {
                 _configDirty = false;

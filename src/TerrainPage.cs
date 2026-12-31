@@ -90,7 +90,7 @@ internal sealed partial class PlannerMode
         s.TerrainBar = !s.TerrainBar;
         if (!s.TerrainBar) _panelsHidden = false; // the side has the options now
         SaveConfigLater();
-        log.Info($"terrain tool: options {(s.TerrainBar ? "on the map" : "at the side")}");
+        log.Info($"terrain tool: {(s.TerrainBar ? "large map" : "default")} view");
         if (_menuPad) UsePanel(s, PadPanel.Left);
     }
 
@@ -129,8 +129,8 @@ internal sealed partial class PlannerMode
         y += 13;
         foreach (var option in BrushShape(s)) DrawTerrainRow(s, option, ref y);
 
-        if (g.Button("T.layout", LeftX, last, LeftW, 44, "Options on the Map", icon: Icon.Footbar, size: 18)) SwitchTerrainBar(s);
-        g.Tooltip("Puts them in a bar under the map, which gets wider");
+        if (g.Button("T.layout", LeftX, last, LeftW, 44, "Large Map View", icon: Icon.Fullscreen)) SwitchTerrainBar(s);
+        g.Tooltip("Moves these options onto the map");
     }
 
     private void DrawTerrainRow(PlannerClientConfig s, TerrainOption o, ref float y)
@@ -179,8 +179,8 @@ internal sealed partial class PlannerMode
             if (g.Toggle($"T.tool.{i}", x, y + pad, each, high - pad * 2, BrushIcons[i], BrushNames[i], (int)Brush == i)) TakeBrush(s, (TerrainTool)i);
             g.Tooltip(BrushTips[i]);
         }
-        if (g.IconButton("T.layout", x, y + pad, 40, high - pad * 2, Icon.Sidebar)) SwitchTerrainBar(s);
-        g.Tooltip("Options at the side");
+        if (g.IconButton("T.layout", x, y + pad, 40, high - pad * 2, Icon.Shrink)) SwitchTerrainBar(s);
+        g.Tooltip("Default View");
 
         List<TerrainOption> options = [.. BrushOptions(s), .. BrushShape(s)];
         float WidthOf(TerrainOption o) => g.Measure(o.Label, 16.5f) + 8 + (o.Choices.Length > 0 ? g.SegmentWidth(o.Choices) : 140 + (o.Picks ? 42 : 0));
@@ -338,7 +338,7 @@ internal sealed partial class PlannerMode
 
     // ---- the plan on the right ----
 
-    private void DrawTerrainPlan(float x, bool creative)
+    private void DrawTerrainPlan(PlannerClientConfig s, float x, bool creative)
     {
         var g = _g;
         var plan = _terrain;
@@ -422,9 +422,9 @@ internal sealed partial class PlannerMode
             var lastH = LastBuildHeight();
             const string stays = "Where something is built, the ground stays as it is.";
             var staysH = preview.BuildingConflicts > 0 ? g.WrappedHeight(stays, RightW - 29, 17) + 14 : 0;
-            if (preview.Materials.Count > 0) y = DrawMaterials(preview, x, y, end - lastH - staysH - 8, free) + 30;
+            if (preview.Materials.Count > 0) y = DrawMaterials(s, preview, x, y, end - lastH - staysH - 8, free);
             else g.Text("Digging takes no materials.", x, y - 4, 17, GameLook.Sub);
-            if (preview.Materials.Count == 0) y += 30;
+            y += 30;
             if (staysH > 0)
             {
                 g.Icon(Icon.Info, x + 10, y - 5, 19, GameLook.Info);

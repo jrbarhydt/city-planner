@@ -1221,7 +1221,7 @@ internal sealed partial class PlannerMode
         if (options) _mapOptionsTab = true;
 
         if (_mapOptionsTab) DrawMapOptions(s, x);
-        else if (_terrainMode) DrawTerrainPlan(x, creative);
+        else if (_terrainMode) DrawTerrainPlan(s, x, creative);
         else DrawPlan(s, x, creative);
     }
 
@@ -1362,27 +1362,8 @@ internal sealed partial class PlannerMode
         if (warnings.Count > 0) warnH += 40;
         var lastH = LastBuildHeight();
 
-        var mats = preview.Materials;
-        // What is missing and can't be crafted either is what the shopping list has.
-        var collect = !free && mats.Any(m => !m.Enough && !m.CanCraftMissing);
-        var pinH = collect ? GameLook.RowHeight + 6 : 0;
         var y = 297f;
-        if (mats.Count > 0)
-        {
-            y = DrawMaterials(preview, x, y, end - warnH - lastH - pinH - 8, free);
-            if (collect)
-            {
-                y += 6;
-                var pinned = s is { ShowShoppingList: true, PinShoppingList: true };
-                if (SwitchedRow("R.pin", x, ref y, RightW, Icon.Pin, "Pin Shopping List", pinned, "Keeps the list on your screen without the hammer in your hand"))
-                    Flip(pinned, v =>
-                    {
-                        s.PinShoppingList = v;
-                        if (v) s.ShowShoppingList = true;
-                    });
-            }
-            y += 30;
-        }
+        if (preview.Materials.Count > 0) y = DrawMaterials(s, preview, x, y, end - warnH - lastH - 8, free) + 30;
 
         if (warnings.Count > 0)
         {
@@ -1398,11 +1379,15 @@ internal sealed partial class PlannerMode
         if (y + lastH - 24 <= end + 12) DrawLastBuild(x, y);
     }
 
-    /// <summary>What a plan takes and what of it is there. Returns where it ends; the rows scroll when they don't fit.</summary>
-    private float DrawMaterials(RoadPreviewResult preview, float x, float y, float end, bool free)
+    /// <summary>What a plan takes and what of it is there, and the switch that pins the shopping list while something has to be
+    /// collected. Returns where it ends; the rows scroll when they don't fit.</summary>
+    private float DrawMaterials(PlannerClientConfig s, RoadPreviewResult preview, float x, float y, float end, bool free)
     {
         var g = _g;
         var mats = preview.Materials;
+        // What is missing and can't be crafted either is what the shopping list has.
+        var collect = !free && mats.Any(m => !m.Enough && !m.CanCraftMissing);
+        if (collect) end -= GameLook.RowHeight + 6;
         var shortOf = 0;
         foreach (var m in mats)
             if (!m.Enough) shortOf++;
@@ -1442,6 +1427,16 @@ internal sealed partial class PlannerMode
         }
         g.EndScroll(ry);
         y += listH;
+        if (!collect) return y;
+
+        y += 6;
+        var pinned = s is { ShowShoppingList: true, PinShoppingList: true };
+        if (SwitchedRow("R.pin", x, ref y, RightW, Icon.Pin, "Pin Shopping List", pinned, "Keeps the list on your screen without the hammer in your hand"))
+            Flip(pinned, v =>
+            {
+                s.PinShoppingList = v;
+                if (v) s.ShowShoppingList = true;
+            });
         return y;
     }
 

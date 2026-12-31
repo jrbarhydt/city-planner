@@ -591,7 +591,8 @@ internal sealed partial class PlannerMode(
     {
         if (_keptPlan is not { } kept || _map is not { } map || map.Snapshot.Seq != kept.Seq) return;
         _keptPlan = null;
-        if (TotalWaypointCount() > 0) return;
+        _groundToTake = kept.Ground;
+        if (TotalWaypointCount() > 0 || kept.Chains.Count + kept.Plots.Count == 0) return;
         _chains.AddRange(kept.Chains);
         _plots.AddRange(kept.Plots);
         _serverHasPlan = true;
@@ -695,6 +696,7 @@ internal sealed partial class PlannerMode(
             _shopDone = false;
             _clearPlanOnNextFrame = true;
             _planned = null;
+            _groundToTake = null;
             _dropTerrain = true;
         }
         _worldSession = session;
@@ -1790,7 +1792,7 @@ internal sealed partial class PlannerMode(
         if (_dropWhenMapIsHere)
         {
             _dropWhenMapIsHere = false;
-            _keptPlan = null; // sent before the server knew
+            if (_keptPlan is { } kept) _keptPlan = kept with { Chains = [], Plots = [] }; // sent before the server knew
             DropKeptPlan();
         }
         TakePlan();

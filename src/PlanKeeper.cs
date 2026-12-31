@@ -19,11 +19,29 @@ public sealed class KeptPlan
     public double Y { get; set; }
     public double Z { get; set; }
     public List<KeptItem> Items { get; set; } = [];
-    /// <summary>What it takes in Survival.</summary>
+    /// <summary>What they take in Survival.</summary>
     public List<KeptCount> Needs { get; set; } = [];
+    /// <summary>What was planned with the Terrain tool, and what that takes.</summary>
+    public KeptGround? Ground { get; set; }
+    public List<KeptCount> GroundNeeds { get; set; } = [];
     /// <summary>What was in the chests when they were last read, of what the plan can use, and how many chests that were.</summary>
     public List<KeptCount> InChests { get; set; } = [];
     public int Chests { get; set; }
+
+    /// <summary>What all of it takes together.</summary>
+    internal List<KeptCount> AllNeeds() => GroundNeeds.Count == 0 ? Needs
+        : [.. Needs.Concat(GroundNeeds).GroupBy(n => n.Item).Select(g => new KeptCount { Item = g.Key, Count = g.Sum(n => n.Count) })];
+}
+
+/// <summary>Planned heights, as <see cref="TerrainRequest"/> has them.</summary>
+public sealed class KeptGround
+{
+    public int OriginX { get; set; }
+    public int OriginY { get; set; }
+    public int OriginZ { get; set; }
+    public int Width { get; set; }
+    public int Depth { get; set; }
+    public byte[] Heights { get; set; } = [];
 }
 
 public sealed class KeptItem
@@ -71,19 +89,21 @@ internal sealed class PlanKeeper(RoadPlanner planner, RoadRecipes recipes, Plann
     }
 
     private readonly Dictionary<EntityId, Watch> _watches = [];
-    private readonly Dictionary<EntityId, int> _built = [];
+    private readonly Dictionary<(EntityId Player, bool Ground), int> _built = [];
     private readonly Dictionary<EntityId, KeptPlans> _unsaved = [];
     private bool _toldUnsaved;
 
     public void Forget(EntityId player)
     {
         _watches.Remove(player);
-        _built.Remove(player);
+        _built.Remove((player, false));
+        _built.Remove((player, true));
         _unsaved.Remove(player);
     }
 
     /// <summary>Goes up when a plan is built. A preview that was started before doesn't bring the plan back.</summary>
-    public int BuiltCount(EntityId player) => _built.GetValueOrDefault(player);
+    /// <param name="ground">Of the Terrain tool, which has a plan of its own.</param>
+    public int BuiltCount(EntityId player, bool ground = false) => _built.GetValueOrDefault((player, ground));
 
     // ---- the plans ----
 
@@ -97,14 +117,28 @@ internal sealed class PlanKeeper(RoadPlanner planner, RoadRecipes recipes, Plann
 
         var items = ToKeep(plan.Chains.Where(c => c.ReplacingEntryId == 0 || c.ReplacingEntryId != plan.Untouched),
             plan.Plots.Where(p => p.ReplacingEntryId == 0 || p.ReplacingEntryId != plan.Untouched));
-        if (items.Count == 0)
+        Change(player, zone, at, plan => (plan.Items, plan.Needs) = (items, items.Count == 0 ? [] : Counts(needs)));
+    }
+
+    /// <summary>The same for what was planned with the Terrain tool.</summary>
+    public void KeepGround(Player player, TerrainRequest ground, List<(uint Item, int Count)> needs, int builtCount)
+    {
+        if (builtCount != BuiltCount(player.Entity, ground: true) || player.Position is not { } at || RoadPlanner.FindBase(at) is not { } zone) return;
+        if (ground.IsNothing)
         {
-            Drop(player, zone);
+            Change(player, zone, at, plan => (plan.Ground, plan.GroundNeeds) = (null, []));
             return;
         }
-
-        Put(player, zone, at, items, [.. needs.Select(n => new KeptCount { Item = n.Item, Count = n.Count })]);
+        var (min, max) = CellsOf(zone);
+        if (ground.Heights().Length == 0 || ground.OriginX > max.X || ground.OriginZ > max.Z || ground.OriginX + ground.Width <= min.X || ground.OriginZ + ground.Depth <= min.Z) return;
+        var kept = new KeptGround
+        {
+            OriginX = ground.OriginX, OriginY = ground.OriginY, OriginZ = ground.OriginZ, Width = ground.Width, Depth = ground.Depth, Heights = ground.CompressedHeights,
+        };
+        Change(player, zone, at, plan => (plan.Ground, plan.GroundNeeds) = (kept, Counts(needs)));
     }
+
+    private static List<KeptCount> Counts(IEnumerable<(uint Item, int Count)> needs) => [.. needs.Select(n => new KeptCount { Item = n.Item, Count = n.Count })];
 
     /// <summary>Keeps a plan again after a part of it was undone from outside its base, with what is planned there since.</summary>
     public void Restore(Player player, UndonePlan undone)
@@ -119,7 +153,7 @@ internal sealed class PlanKeeper(RoadPlanner planner, RoadRecipes recipes, Plann
             foreach (var need in had.Needs) needs[need.Item] = needs.GetValueOrDefault(need.Item) + need.Count;
         }
         // Until the planner is opened there again and works it out anew.
-        Put(player, zone, undone.At, items, [.. needs.Select(n => new KeptCount { Item = n.Key, Count = n.Value })]);
+        Change(player, zone, undone.At, plan => (plan.Items, plan.Needs) = (items, Counts(needs.Select(n => (n.Key, n.Value)))));
         log.Info($"player {player.Entity.Value}: the plan of another base is back as it was: {undone.Plan.Chains.Count} lines, {undone.Plan.Plots.Count} plots");
     }
 
@@ -131,35 +165,53 @@ internal sealed class PlanKeeper(RoadPlanner planner, RoadRecipes recipes, Plann
 
     private static bool IsAnyIn(BlueprintPreviewRequest plan, PlayerBase zone)
     {
-        var min = Build.CellOf(new WorldPosition(zone.Center.X - zone.Half.X, zone.Center.Y, zone.Center.Z - zone.Half.Z));
-        var max = Build.CellOf(new WorldPosition(zone.Center.X + zone.Half.X, zone.Center.Y, zone.Center.Z + zone.Half.Z));
+        var (min, max) = CellsOf(zone);
         return plan.Chains.SelectMany(c => c.Chain.Points).Concat(plan.Plots.SelectMany(p => p.Shape.Points))
             .Any(p => p.CellX >= min.X && p.CellX <= max.X && p.CellZ >= min.Z && p.CellZ <= max.Z);
     }
 
-    private void Put(Player player, PlayerBase zone, WorldPosition at, List<KeptItem> items, List<KeptCount> needs)
+    private static (CellPos Min, CellPos Max) CellsOf(PlayerBase zone) =>
+        (Build.CellOf(new WorldPosition(zone.Center.X - zone.Half.X, zone.Center.Y, zone.Center.Z - zone.Half.Z)),
+         Build.CellOf(new WorldPosition(zone.Center.X + zone.Half.X, zone.Center.Y, zone.Center.Z + zone.Half.Z)));
+
+    /// <summary>Changes a part of what is kept for a base. When nothing is left of it, it goes.</summary>
+    private void Change(Player player, PlayerBase zone, WorldPosition at, Action<KeptPlan> change)
     {
-        var book = Book(player, create: true)!;
-        var had = book.Plans.FindLast(p => IsIn(p, zone));
-        book.Plans.RemoveAll(p => IsIn(p, zone));
-        book.Plans.Add(new KeptPlan
+        var had = Book(player, create: false)?.Plans.FindLast(p => IsIn(p, zone));
+        var plan = new KeptPlan
         {
             X = at.X, Y = at.Y, Z = at.Z,
-            Items = items,
-            Needs = needs,
+            Items = had?.Items ?? [],
+            Needs = had?.Needs ?? [],
+            Ground = had?.Ground,
+            GroundNeeds = had?.GroundNeeds ?? [],
             InChests = had?.InChests ?? [],
             Chests = had?.Chests ?? 0,
-        });
+        };
+        change(plan);
+        if (plan.Items.Count == 0 && plan.Ground is null)
+        {
+            if (had is not null) Drop(player, zone);
+            return;
+        }
+        var book = Book(player, create: true)!;
+        book.Plans.RemoveAll(p => IsIn(p, zone));
+        book.Plans.Add(plan);
         if (book.Plans.Count > MaxPlans) book.Plans.RemoveAt(0);
         book.Working = true;
         CountAgain(player.Entity);
     }
 
     /// <summary>The plan of the base that the player is in was built.</summary>
-    public void Built(Player player)
+    public void Built(Player player, bool ground = false)
     {
-        _built[player.Entity] = BuiltCount(player.Entity) + 1;
-        if (player.Position is { } at && RoadPlanner.FindBase(at) is { } zone) Drop(player, zone);
+        _built[(player.Entity, ground)] = BuiltCount(player.Entity, ground) + 1;
+        if (player.Position is not { } at || RoadPlanner.FindBase(at) is not { } zone) return;
+        Change(player, zone, at, plan =>
+        {
+            if (ground) (plan.Ground, plan.GroundNeeds) = (null, []);
+            else (plan.Items, plan.Needs) = ([], []);
+        });
     }
 
     private void Drop(Player player, PlayerBase zone)
@@ -195,7 +247,8 @@ internal sealed class PlanKeeper(RoadPlanner planner, RoadRecipes recipes, Plann
                 plots.Add(plot);
             }
         }
-        return chains.Count + plots.Count > 0 ? new KeptPlanResult(seq, chains, plots) : null;
+        var ground = plan.Ground is { } g ? new TerrainRequest(0, false, false, g.OriginX, g.OriginY, g.OriginZ, g.Width, g.Depth, g.Heights) : null;
+        return chains.Count + plots.Count > 0 || ground is not null ? new KeptPlanResult(seq, chains, plots, ground) : null;
     }
 
     private static bool IsIn(KeptPlan plan, PlayerBase zone) => zone.Contains(new WorldPosition(plan.X, plan.Y, plan.Z));
@@ -239,7 +292,7 @@ internal sealed class PlanKeeper(RoadPlanner planner, RoadRecipes recipes, Plann
         {
             var plan = Current(player);
             if (watch.Plan != plan) (watch.Plan, watch.ChestsReadAt) = (plan, 0);
-            var list = plan is { Needs.Count: > 0 } ? Count(player, plan, watch, now, inHand ? ChestsEveryMs : ChestsWhenPinnedMs) : new ShoppingList(false, false, [], []);
+            var list = plan?.Needs.Count + plan?.GroundNeeds.Count > 0 ? Count(player, plan!, watch, now, inHand ? ChestsEveryMs : ChestsWhenPinnedMs) : new ShoppingList(false, false, [], []);
             if ((!list.SameAs(watch.Sent) || now - watch.SentAt > TellAgainMs) && send(list)) (watch.Sent, watch.SentAt) = (list, now);
         }
         catch (Exception e)
@@ -272,15 +325,16 @@ internal sealed class PlanKeeper(RoadPlanner planner, RoadRecipes recipes, Plann
         int Have(uint item) => bag.GetValueOrDefault(item) + watch.Chests.GetValueOrDefault(item);
 
         // Blocks that the plan takes as they are aren't there to craft others from.
+        var needs = plan.AllNeeds();
         var free = new Dictionary<uint, int>();
-        foreach (var need in plan.Needs) free[need.Item] = Math.Max(0, Have(need.Item) - need.Count);
+        foreach (var need in needs) free[need.Item] = Math.Max(0, Have(need.Item) - need.Count);
         int Free(uint item) => free.TryGetValue(item, out var left) ? left : Have(item);
 
         var stock = new Dictionary<uint, int>(free);
         var blocks = new List<ShoppingLine>();
         var wanted = new List<uint>();
         var amounts = new Dictionary<uint, int>();
-        foreach (var need in plan.Needs)
+        foreach (var need in needs)
         {
             var have = Have(need.Item);
             if (have >= need.Count) continue;
@@ -301,6 +355,7 @@ internal sealed class PlanKeeper(RoadPlanner planner, RoadRecipes recipes, Plann
     private void ReadChests(Player player, KeptPlan plan, Watch watch)
     {
         var clock = Stopwatch.StartNew();
+        var needs = plan.AllNeeds();
         var at = new WorldPosition(plan.X, plan.Y, plan.Z);
         var found = new Dictionary<uint, int>();
         var read = 0;
@@ -309,7 +364,7 @@ internal sealed class PlanKeeper(RoadPlanner planner, RoadRecipes recipes, Plann
 
         var isThere = player.Position is { } pos && RoadPlanner.FindBase(pos) is { } zone && IsIn(plan, zone);
         var lastSeen = !isThere && read < plan.Chests;
-        watch.Useful = plan.Needs.SelectMany(n => recipes.InputItems(n.Item).Prepend(n.Item)).ToHashSet();
+        watch.Useful = needs.SelectMany(n => recipes.InputItems(n.Item).Prepend(n.Item)).ToHashSet();
         if (lastSeen)
         {
             found = plan.InChests.ToDictionary(c => c.Item, c => c.Count);
@@ -322,7 +377,7 @@ internal sealed class PlanKeeper(RoadPlanner planner, RoadRecipes recipes, Plann
         watch.Chests = found;
         if (watch.AsLastSeen == lastSeen && watch.IsThere == isThere) return;
         (watch.AsLastSeen, watch.IsThere) = (lastSeen, isThere);
-        log.Info($"player {player.Entity.Value}: shopping list for {plan.Needs.Count} materials, {(isThere ? "in the base" : "away from the base")}, " +
+        log.Info($"player {player.Entity.Value}: shopping list for {needs.Count} materials, {(isThere ? "in the base" : "away from the base")}, " +
                  $"{read} chests read of {plan.Chests}{(lastSeen ? ", so as last seen" : "")}, in {clock.Elapsed.TotalMilliseconds:0.0} ms");
     }
 

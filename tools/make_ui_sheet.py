@@ -120,8 +120,8 @@ ICONS = {
     "size": 'M4 12a8 8 0 1 0 16 0a8 8 0 1 0-16 0M8 12h8M10 9.500L7.500 12l2.500 2.500M14 9.500l2.500 2.500-2.500 2.500',
     "edge": 'M2 19h5c5 0 5-13 10-13h5',
     "shape": 'M3 3h9v9H3zM11 16a5 5 0 1 0 10 0a5 5 0 1 0-10 0',
-    "sidebar": 'M3 4h18v16H3zM10 4v16|M4 5h6v14H4z',
-    "footbar": 'M3 4h18v16H3zM3 14h18|M4 14h16v5H4z',
+    "fullscreen": 'M9 3H3v6M15 3h6v6M9 21H3v-6M15 21h6v-6',
+    "shrink": 'M3 9h6V3M21 9h-6V3M3 15h6v6M21 15h-6v6',
 }
 
 pieces = {}      # name: (x, y, w, h)

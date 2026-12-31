@@ -56,7 +56,7 @@ public sealed class CityPlannerMod : Mod
         }
 
         // Register in the same order on both sides; raise the version whenever a message changes.
-        _channel = Network.Channel(ChannelName, "37", maxMessageBytes: 512 * 1024)
+        _channel = Network.Channel(ChannelName, "38", maxMessageBytes: 512 * 1024)
             .Register<PlannerState>((m, _) => _mode?.OnState(m), NetDirection.ToClient)
             .Register<MaterialList>((m, _) => _mode?.OnMaterials(m), NetDirection.ToClient)
             .Register<LearnedMaterials>((m, _) => _mode?.OnLearnedMaterials(m), NetDirection.ToClient)
@@ -368,7 +368,17 @@ public sealed class CityPlannerMod : Mod
         {
             while (Players.Find(playerId) is { } player)
             {
-                _channel!.SendTo(playerId, await _planner!.PreviewTerrainAsync(player, current));
+                var built = _plans!.BuiltCount(playerId, ground: true);
+                if (current.IsNothing)
+                {
+                    _plans.KeepGround(player, current, [], built);
+                }
+                else
+                {
+                    var (result, needs) = await _planner!.PreviewTerrainAsync(player, current);
+                    _channel!.SendTo(playerId, result);
+                    _plans.KeepGround(player, current, needs, built);
+                }
                 if (!_queuedTerrain.Remove(playerId, out var next)) break;
                 current = next;
             }
@@ -399,7 +409,9 @@ public sealed class CityPlannerMod : Mod
                 _channel!.SendTo(playerId, new RoadBuildResult(request.Seq, false, NotFound, 0, 0, 0, 0));
                 return;
             }
-            _channel!.SendTo(playerId, await _planner!.BuildTerrainAsync(player, request));
+            var result = await _planner!.BuildTerrainAsync(player, request);
+            if (result.Ok) _plans!.Built(player, ground: true);
+            _channel!.SendTo(playerId, result);
         }
         catch (Exception e)
         {

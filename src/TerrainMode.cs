@@ -28,6 +28,8 @@ internal sealed partial class PlannerMode
     private long _stayedAt;
     private Vector2? _brushAt;          // the pointer on the map, in world cells with fractions
 
+    private volatile TerrainRequest? _groundToTake; // what the server kept of this base's plan, until it's on the map again
+    private bool _serverHasGround;                  // the server keeps the plan that is here, as far as is known
     private volatile bool _dropTerrain;
     private long _terrainBuiltAt;       // built, and not on the map yet; 0 otherwise
     private volatile bool _buildsTerrain;
@@ -54,7 +56,7 @@ internal sealed partial class PlannerMode
         _pickingLevel = false;
         _picker = Picker.None;
         _terrainMode = true;
-        log.Info($"terrain tool: options {(s.TerrainBar ? "on the map" : "at the side")}");
+        log.Info($"terrain tool: {(s.TerrainBar ? "large map" : "default")} view");
     }
 
     private void LeaveTerrain()
@@ -268,7 +270,7 @@ internal sealed partial class PlannerMode
 
         // The plan stays until the map with what was built is there, so that the ground doesn't jump back meanwhile.
         if (Interlocked.Read(ref _terrainBuiltAt) is not 0 and var builtAt && (!ReferenceEquals(_terrainOf.Map, map) || Environment.TickCount64 - builtAt > 20_000)) DropTerrain();
-        if (_terrain is null && !_terrainMode)
+        if (_terrain is null && !_terrainMode && _groundToTake is null)
         {
             if (_planned is not null) RequestBaseMapRerender(); // it's still on the picture
             return;
@@ -278,9 +280,20 @@ internal sealed partial class PlannerMode
         if (_terrain is null || !ReferenceEquals(_terrainOf.Map, map) || !ReferenceEquals(_terrainOf.Built, items))
         {
             var next = PlanFor(map);
-            if (_terrain is { } old) next.TakeOver(old);
+            if (_terrain is { } old && old.IsOf(next)) next.TakeOver(old);
+            else _serverHasGround = false; // that was another base's
             (_terrain, _clearedTerrain, _terrainOf) = (next, null, (map, items));
             if (BaseKey(map) is var key && key != _levelToOf) (_levelTo, _levelToOf) = (null, key);
+        }
+        if (_groundToTake is { } kept)
+        {
+            _groundToTake = null;
+            // A plan that was emptied before the server knew stays empty.
+            if (_terrain.IsEmpty && !_serverHasGround && _terrain.Take(kept))
+            {
+                _serverHasGround = true;
+                log.Info($"the terrain plan of this base is back: {_terrain.ChangedColumns} columns");
+            }
         }
         DrawTerrainPicture(map, _terrain);
         AskForTerrain(_terrain);
@@ -290,13 +303,17 @@ internal sealed partial class PlannerMode
     {
         CancelStroke();
         (_terrain, _clearedTerrain, _terrainPreview, _terrainAsking, _terrainAsked) = (null, null, null, false, default);
+        _serverHasGround = false;
         Interlocked.Increment(ref _terrainSeq);
         Interlocked.Exchange(ref _terrainBuiltAt, 0);
     }
 
-    private void AskForTerrain(TerrainPlan plan)
+    /// <summary>Asks what the plan takes, a moment after its last change. The server also keeps it for later.</summary>
+    /// <param name="atOnce">The menu closes.</param>
+    private void AskForTerrain(TerrainPlan plan, bool atOnce = false)
     {
-        if (plan.InStroke) return;
+        // One that is being built, or was, would be kept as if it were still to do.
+        if (plan.InStroke || _building || Interlocked.Read(ref _terrainBuiltAt) != 0) return;
         if (_askTerrainAgain)
         {
             _askTerrainAgain = false;
@@ -308,11 +325,17 @@ internal sealed partial class PlannerMode
             Interlocked.Increment(ref _terrainSeq); // what is still on its way is for the plan before
             _terrainAsking = !plan.IsEmpty;
             _terrainDue = plan.IsEmpty ? 0 : Environment.TickCount64 + 160;
-            if (plan.IsEmpty) _terrainPreview = null;
+            if (plan.IsEmpty)
+            {
+                _terrainPreview = null;
+                if (_serverHasGround) Client.Post(() => requestTerrain(TerrainRequest.Nothing(TerrainSeq)));
+                _serverHasGround = false;
+            }
         }
-        if (_terrainDue == 0 || Environment.TickCount64 < _terrainDue) return;
+        if (_terrainDue == 0 || (!atOnce && Environment.TickCount64 < _terrainDue)) return;
         _terrainDue = 0;
         if (TerrainRequest.Of(plan, (uint)Interlocked.Increment(ref _terrainSeq) | TerrainSeq, build: false, config.Value.GiveBackToChests) is not { } request) return;
+        _serverHasGround = true;
         Client.Post(() => requestTerrain(request));
     }
 

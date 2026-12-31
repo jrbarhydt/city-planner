@@ -22,11 +22,11 @@ internal sealed partial class RoadPlanner
             (FilledCubicMetres >= 0.05f ? $", {FilledCubicMetres:0.#} m³ filled" : "");
     }
 
-    public async Task<RoadPreviewResult> PreviewTerrainAsync(Player player, TerrainRequest req)
+    public async Task<(RoadPreviewResult Result, List<(uint Item, int Count)> Needs)> PreviewTerrainAsync(Player player, TerrainRequest req)
     {
         var sw = Stopwatch.StartNew();
         var eval = await EvaluateTerrainAsync(player, req, build: false);
-        return PreviewEvaluated(player, req.Seq, eval.Plan, "terrain", sw);
+        return (PreviewEvaluated(player, req.Seq, eval.Plan, "terrain", sw), eval.Plan.Needs);
     }
 
     public async Task<RoadBuildResult> BuildTerrainAsync(Player player, TerrainRequest req)
@@ -68,6 +68,7 @@ internal sealed partial class RoadPlanner
         int sizeY = maxY - minY + 1, columns = 0, outside = 0, stays = 0, placed = 0, carved = 0, ticks = 1;
         long dug = 0, filled = 0; // in fill, 255 a cell
         var costs = new Dictionary<byte, long>();
+        var owed = new Dictionary<byte, long>(); // the same in Survival, also when it's planned in Creative
         var paid = new List<PaidCell>();
         var patches = build ? new BuildPatchSet(grid) : null;
         int? lowest = null, highest = null;
@@ -157,7 +158,8 @@ internal sealed partial class RoadPlanner
             }
             else
             {
-                var material = creative || catalog.ItemIdFor(surface.Material) != 0 ? surface.Material : PayableUnder(cells, At, top);
+                var payable = catalog.ItemIdFor(surface.Material) != 0 ? surface.Material : PayableUnder(cells, At, top);
+                var material = creative ? surface.Material : payable;
                 for (var y = top; y <= toCell; y++)
                 {
                     var old = cells[At(y)];
@@ -166,6 +168,7 @@ internal sealed partial class RoadPlanner
                     if (fill <= had) continue;
                     filled += fill - had;
                     costs[material] = costs.GetValueOrDefault(material) + fill - had;
+                    owed[payable] = owed.GetValueOrDefault(payable) + fill - had;
                     placed++;
                     changed = true;
                     if (!build) continue;
@@ -188,15 +191,14 @@ internal sealed partial class RoadPlanner
         }
 
         var demands = new List<MaterialDemand>(costs.Count);
-        var needs = new List<(uint Item, int Count)>(costs.Count);
         foreach (var (material, fill) in costs.OrderByDescending(c => c.Value))
         {
             var item = catalog.ItemIdFor(material);
             if (!creative && item == 0) return Stop($"Material {material} cannot be placed in survival mode.", creative);
             var needed = ItemsFor(material, 0, fill);
-            if (item != 0) needs.Add((item, needed));
             demands.Add(new MaterialDemand(material, item, creative ? 0 : needed));
         }
+        var needs = owed.Where(o => catalog.ItemIdFor(o.Key) != 0).OrderByDescending(o => o.Value).Select(o => (Item: catalog.ItemIdFor(o.Key), Count: ItemsFor(o.Key, 0, o.Value))).ToList();
 
         if (columns + stays > 0)
             log.Info($"player {player.Entity.Value}: terrain {(build ? "to build" : "planned")}: {columns} columns, {placed} cells to fill, {carved} to dig, Y {lowest}..{highest}, " +
