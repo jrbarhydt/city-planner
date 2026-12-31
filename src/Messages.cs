@@ -108,7 +108,8 @@ public readonly record struct MapMarker(int CellX, int CellZ, MapMarkerKind Kind
 /// <summary>
 /// Server to player: top-down topographic scan of the player's current Flame Altar base.
 /// <see cref="CompressedColumns"/> is Deflate-compressed: Width * Depth records of 4 bytes each
-/// (ushort HeightQ in 0.125 m steps above MinY, byte Material, byte Flags).
+/// (ushort HeightQ in 0.125 m steps above MinY, byte Material, byte Flags). <see cref="CompressedFills"/> has a byte for each
+/// column: how full its highest cell is, for heights finer than those steps.
 /// </summary>
 public sealed record MapSnapshot(
     uint Seq,
@@ -132,7 +133,8 @@ public sealed record MapSnapshot(
     double GridOriginZ,
     float CellSize,
     byte[] CompressedColumns,
-    List<MapMarker> Markers) : INetMessage<MapSnapshot>
+    List<MapMarker> Markers,
+    byte[]? CompressedFills = null) : INetMessage<MapSnapshot>
 {
     private const int MaxPayloadBytes = 400 * 1024;
     private const int MaxMarkers = 2048;
@@ -168,6 +170,7 @@ public sealed record MapSnapshot(
             var m = Markers[i];
             w.Int32(m.CellX).Int32(m.CellZ).Byte((byte)m.Kind).Text(m.Name, Names.MaxPartSent);
         }
+        w.Bytes(CompressedFills ?? []);
     }
 
     public static MapSnapshot Decode(ref NetReader r)
@@ -206,7 +209,7 @@ public sealed record MapSnapshot(
             markers.Add(new MapMarker(cx, cz, kind, name));
         }
 
-        return new MapSnapshot(seq, ok, msg, baseName, ox, oy, oz, w, d, bMinX, bMaxX, bMinZ, bMaxZ, px, py, pz, gox, goy, goz, cellSize, cols, markers);
+        return new MapSnapshot(seq, ok, msg, baseName, ox, oy, oz, w, d, bMinX, bMaxX, bMinZ, bMaxZ, px, py, pz, gox, goy, goz, cellSize, cols, markers, r.Bytes(MaxPayloadBytes));
     }
 }
 
@@ -483,6 +486,58 @@ public sealed record RoadBuildResult(
 
     public static RoadBuildResult Decode(ref NetReader r) =>
         new(r.UInt32(), r.Bool(), r.String(Names.MaxTextSent), r.Int32(), r.Int32(), r.Int32(), r.Int32(), PlannedItems.Read(ref r));
+}
+
+/// <summary>Player to server: the heights the ground should have. With <paramref name="Build"/> it's built, without only worked out.</summary>
+/// <param name="OriginY">The lowest cell of the map it was planned on.</param>
+/// <param name="CompressedHeights">Width * Depth ushorts: 0 where nothing changes, else 1 and the height above OriginY in 1/64 cells.</param>
+public sealed record TerrainRequest(
+    uint Seq, bool Build, bool GiveBackToChests, int OriginX, int OriginY, int OriginZ, int Width, int Depth, byte[] CompressedHeights) : INetMessage<TerrainRequest>
+{
+    private const int MaxSpanCells = 320; // as the scanned map
+    private const float Steps = 64;
+
+    /// <summary>The part of a plan that changes something. Null when nothing does.</summary>
+    internal static TerrainRequest? Of(TerrainPlan plan, uint seq, bool build, bool giveBackToChests)
+    {
+        if (plan.ChangedBounds() is not var (x0, z0, x1, z1)) return null;
+        int width = x1 - x0 + 1, depth = z1 - z0 + 1;
+        var raw = new byte[width * depth * 2];
+        for (var z = 0; z < depth; z++)
+            for (var x = 0; x < width; x++)
+            {
+                var i = (z0 + z) * plan.Width + x0 + x;
+                if (!plan.IsChanged(i)) continue;
+                var q = (ushort)Math.Clamp(1 + MathF.Round((plan.Now[i] - plan.OriginY) * Steps), 1, ushort.MaxValue);
+                BitConverter.TryWriteBytes(raw.AsSpan((z * width + x) * 2), q);
+            }
+        return new(seq, build, giveBackToChests, plan.OriginX + x0, plan.OriginY, plan.OriginZ + z0, width, depth, BaseScanner.Compress(raw));
+    }
+
+    /// <summary>The height of each column in world cells, null where nothing changes. Empty when it can't be read.</summary>
+    internal float?[] Heights()
+    {
+        if (Width is < 1 or > MaxSpanCells || Depth is < 1 or > MaxSpanCells) return [];
+        byte[] raw;
+        try
+        {
+            raw = BaseScanner.Decompress(CompressedHeights, Width * Depth * 2);
+        }
+        catch (InvalidDataException)
+        {
+            return [];
+        }
+        var heights = new float?[Width * Depth];
+        for (var i = 0; i < heights.Length; i++)
+            if (BitConverter.ToUInt16(raw, i * 2) is not 0 and var q) heights[i] = OriginY + (q - 1) / Steps;
+        return heights;
+    }
+
+    public void Encode(NetWriter w) =>
+        w.UInt32(Seq).Bool(Build).Bool(GiveBackToChests).Int32(OriginX).Int32(OriginY).Int32(OriginZ).UInt16((ushort)Width).UInt16((ushort)Depth).Bytes(CompressedHeights);
+
+    public static TerrainRequest Decode(ref NetReader r) =>
+        new(r.UInt32(), r.Bool(), r.Bool(), r.Int32(), r.Int32(), r.Int32(), r.UInt16(), r.UInt16(), r.Bytes(400 * 1024));
 }
 
 /// <summary>Player to server: undo the player's most recent build and refund paid materials.</summary>

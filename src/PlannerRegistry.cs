@@ -163,6 +163,27 @@ internal sealed class PlannerRegistry(Logger log)
                         blocks[(z * box.SizeY + y) * box.SizeX + x] = true;
     }
 
+    /// <summary>The columns of a box in which a built item changed a cell.</summary>
+    public HashSet<(int X, int Z)> ColumnsIn(CellBox box)
+    {
+        EnsureLoaded();
+        var columns = new HashSet<(int X, int Z)>();
+        foreach (var rec in _networkCache.Values)
+        {
+            if (!Near(rec, box)) continue;
+            if (!_rawCells.TryGetValue(rec, out var raw)) _rawCells[rec] = raw = RawCells(rec);
+            for (var off = 0; off + CellBytes <= raw.Length; off += CellBytes)
+            {
+                var x = rec.DiffOriginX + (raw[off] | (raw[off + 1] << 8));
+                var z = rec.DiffOriginZ + (raw[off + 4] | (raw[off + 5] << 8));
+                if (x >= box.X && z >= box.Z && x < box.X + box.SizeX && z < box.Z + box.SizeZ) columns.Add((x, z));
+            }
+        }
+        foreach (var (x, z) in _oldColumns.Keys)
+            if (x >= box.X && z >= box.Z && x < box.X + box.SizeX && z < box.Z + box.SizeZ) columns.Add((x, z));
+        return columns;
+    }
+
     /// <summary>Whether the cells of a built item are known. Earlier versions left them out when there were very many.</summary>
     public bool KnowsCells(long entryId)
     {

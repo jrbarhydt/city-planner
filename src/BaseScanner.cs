@@ -70,6 +70,7 @@ internal sealed class BaseScanner(MaterialCatalog catalog, Scheduler scheduler, 
 
         // 4 bytes per column: ushort heightQ (little-endian), byte material, byte flags.
         var raw = new byte[width * depth * 4];
+        var fills = new byte[width * depth];
         var swTotal = Stopwatch.StartNew();
         var slice = Stopwatch.StartNew();
         double workMs = 0;
@@ -155,6 +156,7 @@ internal sealed class BaseScanner(MaterialCatalog catalog, Scheduler scheduler, 
                             roadCols++;
                         }
 
+                        fills[wz * width + wx] = top.IsBuilding ? (byte)255 : top.Fill;
                         raw[off] = (byte)(hq & 0xFF);
                         raw[off + 1] = (byte)(hq >> 8);
                         raw[off + 2] = top.Material;
@@ -243,7 +245,8 @@ internal sealed class BaseScanner(MaterialCatalog catalog, Scheduler scheduler, 
             playerCell.X, playerCell.Y, playerCell.Z,
             grid.Origin.X, grid.Origin.Y, grid.Origin.Z, (float)grid.CellSize,
             compressed,
-            markers);
+            markers,
+            Compress(fills));
     }
 
     private List<MapMarker> ScanMarkers(CellBox scanBox)
@@ -483,7 +486,7 @@ internal sealed class BaseScanner(MaterialCatalog catalog, Scheduler scheduler, 
         return (start, maxSpan);
     }
 
-    private static byte[] Compress(byte[] data)
+    public static byte[] Compress(byte[] data)
     {
         using var ms = new MemoryStream();
         using (var deflate = new DeflateStream(ms, CompressionLevel.Fastest, leaveOpen: true))

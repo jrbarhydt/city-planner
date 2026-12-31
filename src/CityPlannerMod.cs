@@ -29,6 +29,8 @@ public sealed class CityPlannerMod : Mod
     private readonly HashSet<EntityId> _scanning = [];
     private readonly HashSet<EntityId> _previewing = [];
     private readonly Dictionary<EntityId, BlueprintPreviewRequest> _queuedPreview = [];
+    private readonly HashSet<EntityId> _previewingTerrain = [];
+    private readonly Dictionary<EntityId, TerrainRequest> _queuedTerrain = [];
     private readonly HashSet<EntityId> _acting = [];
     private readonly Dictionary<EntityId, long> _swapHintAt = [];
     private readonly HashSet<EntityId> _pinned = []; // the shopping list stays on their screen without the hammer
@@ -54,7 +56,7 @@ public sealed class CityPlannerMod : Mod
         }
 
         // Register in the same order on both sides; raise the version whenever a message changes.
-        _channel = Network.Channel(ChannelName, "36", maxMessageBytes: 512 * 1024)
+        _channel = Network.Channel(ChannelName, "37", maxMessageBytes: 512 * 1024)
             .Register<PlannerState>((m, _) => _mode?.OnState(m), NetDirection.ToClient)
             .Register<MaterialList>((m, _) => _mode?.OnMaterials(m), NetDirection.ToClient)
             .Register<LearnedMaterials>((m, _) => _mode?.OnLearnedMaterials(m), NetDirection.ToClient)
@@ -73,7 +75,8 @@ public sealed class CityPlannerMod : Mod
             .Register<ShoppingList>((m, _) => _mode?.OnShoppingList(m), NetDirection.ToClient)
             .Register<ShoppingPin>((m, ctx) => Context.Scheduler.Post(() => Pin(ctx.Player, m.Pinned)), NetDirection.ToServer)
             .Register<NetworkLockRequest>((m, ctx) => Context.Scheduler.Post(() => HandleNetworkLockRequest(ctx.Player, m)), NetDirection.ToServer)
-            .Register<NetworkRenameRequest>((m, ctx) => Context.Scheduler.Post(() => HandleNetworkRenameRequest(ctx.Player, m)), NetDirection.ToServer);
+            .Register<NetworkRenameRequest>((m, ctx) => Context.Scheduler.Post(() => HandleNetworkRenameRequest(ctx.Player, m)), NetDirection.ToServer)
+            .Register<TerrainRequest>((m, ctx) => Context.Scheduler.Post(() => _ = m.Build ? HandleTerrainBuild(ctx.Player, m) : HandleTerrainPreview(ctx.Player, m)), NetDirection.ToServer);
 
         Commands.Register("cityplanner", ctx =>
         {
@@ -116,6 +119,8 @@ public sealed class CityPlannerMod : Mod
         _scanning.Remove(e.Player.Entity);
         _previewing.Remove(e.Player.Entity);
         _queuedPreview.Remove(e.Player.Entity);
+        _previewingTerrain.Remove(e.Player.Entity);
+        _queuedTerrain.Remove(e.Player.Entity);
         _acting.Remove(e.Player.Entity);
         _swapHintAt.Remove(e.Player.Entity);
         _pinned.Remove(e.Player.Entity);
@@ -343,6 +348,62 @@ public sealed class CityPlannerMod : Mod
         catch (Exception e)
         {
             Log.Warn($"blueprint build failed for player {playerId.Value}: {e}");
+            _channel!.SendTo(playerId, new RoadBuildResult(request.Seq, false, "Build failed. See kiln.log.", 0, 0, 0, _planner!.UndoCount(playerId)));
+        }
+        finally
+        {
+            _acting.Remove(playerId);
+        }
+    }
+
+    private async Task HandleTerrainPreview(EntityId playerId, TerrainRequest request)
+    {
+        if (!_previewingTerrain.Add(playerId))
+        {
+            _queuedTerrain[playerId] = request;
+            return;
+        }
+        var current = request;
+        try
+        {
+            while (Players.Find(playerId) is { } player)
+            {
+                _channel!.SendTo(playerId, await _planner!.PreviewTerrainAsync(player, current));
+                if (!_queuedTerrain.Remove(playerId, out var next)) break;
+                current = next;
+            }
+        }
+        catch (Exception e)
+        {
+            Log.Warn($"terrain preview failed for player {playerId.Value}: {e}");
+            _channel!.SendTo(playerId, new RoadPreviewResult(current.Seq, false, "Preview failed. See kiln.log.", false, 0, 0, 0, 0, 0, 0, 0f, 0f, false, false, "", []));
+        }
+        finally
+        {
+            _previewingTerrain.Remove(playerId);
+            _queuedTerrain.Remove(playerId);
+        }
+    }
+
+    private async Task HandleTerrainBuild(EntityId playerId, TerrainRequest request)
+    {
+        if (!_acting.Add(playerId))
+        {
+            _channel!.SendTo(playerId, new RoadBuildResult(request.Seq, false, "Another build or undo is still finishing.", 0, 0, 0, _planner!.UndoCount(playerId)));
+            return;
+        }
+        try
+        {
+            if (Players.Find(playerId) is not { } player)
+            {
+                _channel!.SendTo(playerId, new RoadBuildResult(request.Seq, false, NotFound, 0, 0, 0, 0));
+                return;
+            }
+            _channel!.SendTo(playerId, await _planner!.BuildTerrainAsync(player, request));
+        }
+        catch (Exception e)
+        {
+            Log.Warn($"terrain build failed for player {playerId.Value}: {e}");
             _channel!.SendTo(playerId, new RoadBuildResult(request.Seq, false, "Build failed. See kiln.log.", 0, 0, 0, _planner!.UndoCount(playerId)));
         }
         finally
