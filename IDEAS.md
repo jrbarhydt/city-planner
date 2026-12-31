@@ -98,3 +98,5 @@ An idea starts under Open Ideas. Once it's chosen it moves to To Do, with what t
 - **Street blocks:** Drag a rectangle over the map and get a whole grid of streets with plots between them, in the styles that are chosen. Goes well with plots that snap along roads.
 - **Pick a material from the world:** Point at anything on the map or in the 3D view and use its material for the selected part.
 
+### Added 31 December 2026
+- **Overwriting defaults:** A player can overwrite a built-in style or variant with their own version. The built-in one isn't really overwritten: their variation is only shown in its place, so it can be brought back at any time.
