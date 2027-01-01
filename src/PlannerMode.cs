@@ -541,6 +541,8 @@ internal sealed partial class PlannerMode(
             prev.Snapshot.BaseMaxCellZ == snapshot.BaseMaxCellZ;
 
         var decoded = new DecodedMap(snapshot);
+        // What was just built is in this map, and no longer planned. The thread that draws forgets it once it sees the map.
+        var built = Interlocked.Read(ref _terrainBuiltAt) != 0;
         _map = decoded;
         _scanStatus = null;
         if (!sameBase)
@@ -560,9 +562,7 @@ internal sealed partial class PlannerMode(
             cfg.ElevationRangeAuto = true;
         }
         _renderedContours = cfg.ShowContours;
-        // What was just built is in this map, and no longer planned.
-        if (_terrainBuiltAt != 0) _planned = null;
-        _basePixels = RenderBase(decoded, _planned, _resourceClassLookup = BuildResourceClassLookup());
+        ShowPlannedGround(decoded, built ? null : _planned);
         _levelQuads3D = _buildLevel is { } level ? BirdsEyeCamera.BuildLevelLine(decoded, level) : [];
         var overlayCols = sameBase && !_clearPlanOnNextFrame ? CurrentOverlayColumns() : null;
         DrawMapPicture(decoded, overlayCols, logTiming: true);
@@ -790,10 +790,17 @@ internal sealed partial class PlannerMode(
         if (_map is not { } map) return;
         var cfg = config.Value;
         _renderedContours = cfg.ShowContours;
-        _planned = PlannedNow(map);
-        _basePixels = RenderBase(map, _planned, _resourceClassLookup = BuildResourceClassLookup());
+        ShowPlannedGround(map, PlannedNow(map));
         _levelQuads3D = _buildLevel is { } level ? BirdsEyeCamera.BuildLevelLine(map, level) : [];
         RecomputeFootprintAndComposite(map, logTiming: true);
+    }
+
+    /// <summary>The map with the planned ground, for the flat map and for the 3D view.</summary>
+    private void ShowPlannedGround(DecodedMap map, PlannedGround? planned)
+    {
+        _planned = planned;
+        _basePixels = RenderBase(map, planned, _resourceClassLookup = BuildResourceClassLookup());
+        _terrainQuads3D = BirdsEyeCamera.Available ? BirdsEyeCamera.BuildTerrainQuads(map, planned) : [];
     }
 
     /// <summary>The map without a city plan on it. Also called from other threads than the one that draws.</summary>
